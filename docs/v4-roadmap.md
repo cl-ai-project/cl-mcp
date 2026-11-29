@@ -25,9 +25,12 @@ The existing `cl-mcp/specs` system checks cl-mcp's own contracts. Its purpose di
 the proposed `cl-mcp-spec` adapter. [Contract bundle](specs.md)
 
 Measure the loaded systems in fresh parent and worker images with extensions off and on.
+At `e22cf9e`, `asdf:already-loaded-systems` in a fresh worker included 52 `cl-mcp/src/`
+systems, among them `worker-client`, `inspect`, `tools/registry`, `utils/clgrep`, and
+`tools/spec-entry`. Eclector was also loaded.
 With the adapter enabled, check discovery, instructions, and a real worker call for the six
 `spec-*` tools. Decide where the extension ships and which Lisp exports, launch options, and
-standalone file tools existing clients can continue to use. [Optional tool groups](tools.md#optional-tool-groups)
+standalone file tools existing clients can continue to use. [Phase 1 tracker](https://github.com/cl-ai-project/cl-mcp/issues/488) · [Optional tool groups](tools.md#optional-tool-groups)
 
 ## Phase 2 · Execution and transport
 
@@ -41,7 +44,7 @@ For stdio, deliver a cancellation while a call is running and check the next cal
 REPL and on a second session. Test cooperative interruption as well as state-loss notification
 after escalation. Benchmark source-loaded and pre-dumped workers with cold caches before
 choosing a startup policy. Exercise the documented TCP bridge workflow when deciding its
-deprecation and migration path. [TCP bridge](../README.md#tcp-transport-with-stdio-bridge)
+deprecation and migration path. [Phase 2 tracker](https://github.com/cl-ai-project/cl-mcp/issues/489) · [TCP bridge](../README.md#tcp-transport-with-stdio-bridge)
 
 Choose the MCP revisions before designing root discovery. The 2025-11-25 revision lets a server
 request roots from a capable client. The 2026-07-28 revision deprecates Roots and removes HTTP
@@ -65,4 +68,4 @@ tools in 65,505 UTF-8 bytes, or 30 in 96,018 bytes with the cl-spec group enable
 counts include the JSON-RPC envelope and exclude the transport newline. Repeat the same
 request in a fresh image for each profile.
 Exercise retained tool names and the negotiated response shape on older clients. Decide the
-alias lifetime and announce any replacements before removing public names. [Versioned test reports](https://github.com/cl-ai-project/cl-mcp/pull/403)
+alias lifetime and announce any replacements before removing public names. [Phase 3 tracker](https://github.com/cl-ai-project/cl-mcp/issues/490) · [Versioned test reports](https://github.com/cl-ai-project/cl-mcp/pull/403)

@@ -312,6 +312,38 @@ Host header's value, which is 127.0.0.1:PORT otherwise."
              (check 415 "text/plain" "Bearer test")))
       (stop-http-server))))
 
+(deftest http-non-post-body-framing
+  (unwind-protect
+       (multiple-value-bind (acceptor port)
+           (start-http-server :port 0 :worker-pool nil)
+         (declare (ignore acceptor))
+         (flet ((reply-and-close (method expected &rest arguments)
+                  (multiple-value-bind (status headers)
+                      (handler-case
+                          (sb-ext:with-timeout 1
+                            (apply #'send-http-request port method "/mcp"
+                                   :connection "keep-alive" arguments))
+                        (sb-ext:timeout () (values :timeout "")))
+                    (ok (eql expected status))
+                    (ok (equalp "close" (%header-value headers "Connection"))))))
+           (testing "methods with unread data keep their status and close immediately"
+             (reply-and-close "GET" 405 :headers '(("Content-Length" . "1")))
+             (reply-and-close "OPTIONS" 204 :chunks (list (sb-ext:string-to-octets "x"))))
+           (testing "invalid framing is a client error"
+             (reply-and-close "OPTIONS" 400 :headers '(("Content-Length" . "-1")))
+             (reply-and-close "POST" 400 :headers '(("Content-Length" . "1x")
+                                                    ("Content-Type" . "application/json")))))
+         (testing "unframed and explicitly empty methods reuse the same socket"
+           (let ((socket (usocket:socket-connect "127.0.0.1" port :element-type '(unsigned-byte 8))))
+             (unwind-protect
+                  (sb-ext:with-timeout 3
+                    (dolist (headers '(nil (("Content-Length" . "00"))))
+                      (ok (eql 204 (send-http-request port "OPTIONS" "/mcp" :headers headers
+                                                      :connection "keep-alive" :socket socket))))
+                    (ok (eql 405 (send-http-request port "GET" "/mcp" :socket socket))))
+               (usocket:socket-close socket)))))
+    (stop-http-server)))
+
 (deftest http-reuses-connection-after-chunk-trailers
   (unwind-protect
        (multiple-value-bind (acceptor port)
@@ -340,6 +372,21 @@ Host header's value, which is 127.0.0.1:PORT otherwise."
                           (ok (gethash "result" reply)))))))
              (usocket:socket-close socket))))
     (stop-http-server)))
+
+(deftest http-chunk-metadata-syntax
+  (flet ((read-body (size-line &optional trailer)
+           (let* ((crlf (coerce '(#\Return #\Newline) 'string))
+                  (wire (format nil "~A~A~@[~A~A~]~A" size-line crlf trailer crlf crlf))
+                  (stream (flexi-streams:make-in-memory-input-stream
+                           (sb-ext:string-to-octets wire :external-format :ascii))))
+             (handler-case (cl-mcp/src/http::%read-chunked-body stream 8)
+               (cl-mcp/src/http::http-body-error (e)
+                 (cl-mcp/src/http::body-error-status e))))))
+    (ok (equalp #() (read-body "0;flag; value=\"a; \\\"b\\\"\"" "Example: ok")))
+    (dolist (size-line '("0;" "0;=x" "0;name=;" "0;name=\"unfinished"))
+      (ok (eql 400 (read-body size-line))))
+    (dolist (trailer '("missing-colon" "bad name: value" ": unnamed"))
+      (ok (eql 400 (read-body "0" trailer))))))
 
 (deftest http-chunked-body-checks-the-size-before-payload
   (flet ((stream-for (wire)

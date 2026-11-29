@@ -32,5 +32,7 @@
                "eclector"
                "named-readtables"
                "hunchentoot"
+               "flexi-streams"
+               "chunga"
                "cl-mcp/main")
   :in-order-to ((test-op (test-op "cl-mcp/tests"))))

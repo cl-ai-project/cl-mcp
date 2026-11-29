@@ -296,15 +296,30 @@ Sessions with active in-flight requests are skipped even when expired."
 (defvar *max-http-body-bytes* +max-json-line-bytes+
   "Maximum decoded transfer payload in octets, captured when the HTTP server starts.")
 
-(defvar *post-body-stream* nil
-  "Claimed POST stream for this request until its complete body has been consumed.")
+(defvar *request-body-stream* nil
+  "Claimed request stream until the complete HTTP body has been consumed.")
 
 (defclass mcp-request (hunchentoot:request) ())
 
+(defvar *request-body-framing* nil
+  "Framing of the current HTTP request, independent of the request method.")
+
+(defun %request-body-framing (request)
+  "Classify the framing before any method reads a request body."
+  (let ((content-length (hunchentoot:header-in :content-length request))
+        (transfer (hunchentoot:header-in :transfer-encoding request)))
+    (cond
+      (transfer (if (and (null content-length) (string-equal transfer "chunked")) :chunked :invalid))
+      ((null content-length) :empty)
+      ((or (zerop (length content-length)) (not (every #'digit-char-p content-length))) :invalid)
+      ((every (lambda (ch) (char= ch #\0)) content-length) :empty)
+      (t :fixed))))
+
 (defmethod hunchentoot:process-request :around ((request mcp-request))
   ;; SEND-RESPONSE otherwise fetches and buffers the body even for a refusal.
-  (let ((*post-body-stream*
-          (when (eq (hunchentoot:request-method request) :post)
+  (let* ((*request-body-framing* (%request-body-framing request))
+         (*request-body-stream*
+          (unless (eq *request-body-framing* :empty)
             (hunchentoot:raw-post-data :request request :want-stream t :force-binary t))))
     (call-next-method)))
 
@@ -324,6 +339,45 @@ Sessions with active in-flight requests are skipped even when expired."
                     (error 'http-body-error :status 400))
                    (t (write-char (code-char octet) out))))))
 
+(defun %field-value-char-p (ch)
+  ;; HTAB, space, visible ASCII and obs-text are permitted in field values.
+  (and ch (or (char= ch #\Tab) (and (char>= ch #\Space) (/= (char-code ch) 127)))))
+
+(defun %check-chunk-extensions (line start)
+  "Validate token names and optional token or quoted-string values in bounded LINE."
+  (with-input-from-string (in line :start start)
+    (labels ((peek () (peek-char nil in nil))
+             (skip-spaces () (loop while (member (peek) '(#\Space #\Tab)) do (read-char in)))
+             (bad () (error 'http-body-error :status 400))
+             (token ()
+               (unless (and (peek) (chunga:token-char-p (peek))) (bad))
+               (loop while (and (peek) (chunga:token-char-p (peek))) do (read-char in)))
+             (quoted-value ()
+               (read-char in)
+               (loop for ch = (read-char in nil)
+                     until (eql ch #\")
+                     do (when (eql ch #\\) (setf ch (read-char in nil)))
+                        (unless (%field-value-char-p ch) (bad)))))
+      (loop do (skip-spaces)
+            while (peek)
+            do (unless (char= (read-char in) #\;) (bad))
+               (skip-spaces)
+               (token)
+               (skip-spaces)
+               (when (eql (peek) #\=)
+                 (read-char in)
+                 (skip-spaces)
+                 (if (eql (peek) #\") (quoted-value) (token)))))))
+
+(defun %check-trailer (line)
+  "Validate a trailer field before discarding it."
+  (let ((colon (position #\: line)))
+    (unless (and colon (plusp colon)
+                 (loop for i below colon always (chunga:token-char-p (char line i)))
+                 (loop for i from (1+ colon) below (length line)
+                       always (%field-value-char-p (char line i))))
+      (error 'http-body-error :status 400))))
+
 (defun %chunk-size (line remaining)
   "Read a hexadecimal chunk size, stopping as soon as it exceeds REMAINING."
   (let ((end (or (position-if (lambda (ch) (member ch '(#\; #\Space #\Tab))) line)
@@ -335,10 +389,7 @@ Sessions with active in-flight requests are skipped even when expired."
           do (unless digit (error 'http-body-error :status 400))
              (setf size (+ (* size 16) digit))
              (when (> size remaining) (error 'http-body-error :status 413)))
-    (let ((extension (position-if-not (lambda (ch) (member ch '(#\Space #\Tab))) line
-                                      :start end)))
-      (when (and extension (char/= (char line extension) #\;))
-        (error 'http-body-error :status 400)))
+    (when (< end (length line)) (%check-chunk-extensions line end))
     size))
 
 (defun %read-chunked-body (stream limit)
@@ -356,31 +407,28 @@ Chunga allocates a buffer of the declared chunk size before its first payload re
                           (= 13 (read-byte stream)) (= 10 (read-byte stream)))
                (error 'http-body-error :status 400)))
     ;; Trailers end with an empty line. Consume them before allowing reuse.
-    (loop until (zerop (length (%read-framing-line stream))))
+    (loop for line = (%read-framing-line stream)
+          until (zerop (length line))
+          do (%check-trailer line))
     body))
 
 (defun %read-post-text ()
   "Read a complete bounded HTTP body, then decode it as strict UTF-8."
-  (let* ((length-header (get-header :content-length))
-         (transfer (get-header :transfer-encoding))
-         (limit (http-body-limit hunchentoot:*acceptor*))
+  (let* ((limit (http-body-limit hunchentoot:*acceptor*))
          (octets
-           (cond
-             (transfer
-              (unless (and (null length-header) (string-equal transfer "chunked"))
-                (error 'http-body-error :status 400))
-              (%read-chunked-body (chunked-stream-stream (flexi-stream-stream *post-body-stream*))
-                                  limit))
-             (length-header
-              (unless (and (plusp (length length-header)) (every #'digit-char-p length-header))
-                (error 'http-body-error :status 400))
-              (let ((size (flexi-stream-bound *post-body-stream*)))
+           (ecase *request-body-framing*
+             (:empty nil)
+             (:chunked
+              (%read-chunked-body
+               (chunked-stream-stream (flexi-stream-stream *request-body-stream*)) limit))
+             (:fixed
+              (let ((size (flexi-stream-bound *request-body-stream*)))
                 (when (> size limit) (error 'http-body-error :status 413))
                 (let ((body (make-array size :element-type '(unsigned-byte 8))))
-                  (unless (= size (read-sequence body *post-body-stream*))
+                  (unless (= size (read-sequence body *request-body-stream*))
                     (error 'http-body-error :status 400))
                   body))))))
-    (setf *post-body-stream* nil)
+    (setf *request-body-stream* nil)
     (when octets (sb-ext:octets-to-string octets :external-format :utf-8))))
 
 (defun parse-json-body ()
@@ -611,6 +659,8 @@ rebinding domain resolves to 127.0.0.1 and is same-origin to itself.
       ((and (%bound-to-loopback-p) (not (%loopback-host-p host)))
        (values 403 (format nil "Forbidden: Host ~A does not name this machine's ~
 loopback interface." (or host "(none)"))))
+      ((eq *request-body-framing* :invalid)
+       (values 400 "Invalid HTTP request body framing."))
       ((and (eq (hunchentoot:request-method hunchentoot:*request*) :post)
             (not (%json-media-type-p (get-header :content-type))))
        (values 415 "Unsupported Media Type: a POST must be Content-Type: application/json.")))))
@@ -649,7 +699,7 @@ loopback interface." (or host "(none)"))))
 
 (defmethod hunchentoot:acceptor-persistent-connections-p :around ((acceptor mcp-acceptor))
   ;; An unread or partially read body cannot start the next request.
-  (and (null *post-body-stream*) (call-next-method)))
+  (and (null *request-body-stream*) (call-next-method)))
 
 (defmethod hunchentoot:acceptor-dispatch-request ((acceptor mcp-acceptor) request)
   "Dispatch incoming requests."
