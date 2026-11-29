@@ -20,7 +20,7 @@
                 #:request-debugger-result-status
                 #:request-debugger-result-values
                 #:request-debugger-result-error)
-  (:import-from #:cl-mcp/src/worker-client
+  (:import-from #:cl-mcp/src/wire/framing
                 #:%read-line-limited
                 #:+max-json-line-bytes+)
   (:import-from #:usocket)

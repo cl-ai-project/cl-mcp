@@ -17,7 +17,7 @@
   (:import-from #:hunchentoot)
   (:import-from #:flexi-streams #:flexi-stream-stream #:flexi-stream-bound)
   (:import-from #:chunga #:chunked-stream-stream)
-  (:import-from #:cl-mcp/src/worker-client #:+max-json-line-bytes+)
+  (:import-from #:cl-mcp/src/wire/framing #:+max-json-line-bytes+)
   (:import-from #:cl-mcp/src/utils/sanitize #:decode-json-text #:encode-json-line)
   (:import-from #:cl-mcp/src/utils/random #:generate-random-hex-string)
   (:import-from #:cl-mcp/src/utils/nesting #:json-too-deep-p #:+max-json-nesting+)

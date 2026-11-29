@@ -121,7 +121,11 @@ in the cleanup form regardless of success or failure."
         (ok (hash-table-p result)
             "ping returns a hash-table")
         (ok (gethash "pong" result)
-            "ping result contains pong=true")))))
+            "ping result contains pong=true"))
+      (let* ((params (make-ht "code" "(null (find-package :cl-mcp/src/worker-client))"))
+             (result (worker-rpc worker "worker/eval" params)))
+        (ok (string-equal "T" (gethash "text" (elt (gethash "content" result) 0)))
+            "the worker reads its requests without loading the parent process client")))))
 
 (deftest worker-rpc-eval
   (testing "worker-rpc worker/eval returns result"

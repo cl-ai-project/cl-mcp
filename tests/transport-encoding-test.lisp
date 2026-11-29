@@ -71,6 +71,21 @@ in its parse unchanged but for the surrogate."
               (with-output-to-string (s) (yason:encode (string (code-char 0)) s)))
         "yason writes the NUL as itself")))
 
+(deftest line-reader-preserves-framing-and-limit
+  (flet ((read-line-at-limit (text limit)
+           (with-input-from-string (stream text)
+             (cl-mcp/src/worker-client:%read-line-limited stream :eof limit))))
+    (ok (eq :eof (read-line-at-limit "" 0)))
+    (ok (eq :eof (read-line-at-limit (string #\Return) 0)))
+    (ok (equal "" (read-line-at-limit (string #\Newline) 0)))
+    (ok (equal "λ猫" (read-line-at-limit "λ猫" 2)))
+    (with-input-from-string (stream (format nil "a~Cb~C~%c" #\Return #\Return))
+      (ok (equal "ab" (cl-mcp/src/worker-client:%read-line-limited stream :eof 2)))
+      (ok (equal "c" (cl-mcp/src/worker-client:%read-line-limited stream :eof 1)))
+      (ok (eq :eof (cl-mcp/src/worker-client:%read-line-limited stream :eof 0))))
+    (ok (signals (read-line-at-limit "abc" 2) 'cl-mcp/src/worker-client:line-too-long))
+    (ok (= (* 16 1024 1024) cl-mcp/src/worker-client:+max-json-line-bytes+))))
+
 (deftest encode-json-line-is-safe-on-yason-0.7
   (with-yason-0.7-escaping
     (let ((object (make-hash-table :test 'equal)))
