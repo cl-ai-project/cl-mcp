@@ -18,6 +18,8 @@
   (:import-from #:usocket)
   (:import-from #:cl-mcp/src/utils/random #:generate-random-hex-string)
   (:import-from #:cl-mcp/src/utils/nesting #:json-too-deep-p #:+max-json-nesting+)
+  (:shadowing-import-from #:cl-mcp/src/wire/framing
+                         #:%read-line-limited #:+max-json-line-bytes+ #:line-too-long)
   (:import-from #:cl-mcp/src/utils/sanitize #:decode-json-text #:encode-json-line)
   (:import-from #:cl-mcp/src/utils/deadline
                 #:*retired-leaked-thread-reason*
@@ -152,45 +154,6 @@ were: the request did not run."))
 to publish an answer the worker gave -- because a cancellation stopped the
 worker first.  The request reached the worker; the answer is not delivered,
 and the cancellation stands."))
-
-(define-condition line-too-long (error)
-  ((limit :initarg :limit :reader line-too-long-limit))
-  (:report (lambda (c s)
-             (format s "JSON-RPC line exceeds ~D byte limit"
-                     (line-too-long-limit c))))
-  (:documentation "Signaled by %READ-LINE-LIMITED when input exceeds the byte limit.
-Allows callers to distinguish size-limit violations from other I/O errors."))
-
-;;; ---------------------------------------------------------------------------
-;;; Message size limit
-;;; ---------------------------------------------------------------------------
-
-(defconstant +max-json-line-bytes+ (* 16 1024 1024)
-  "Maximum bytes for a single JSON-RPC line (16 MB).
-Guards against memory exhaustion from malformed or malicious input.")
-
-(defun %read-line-limited (stream eof-value limit)
-  "Read a line from STREAM up to LIMIT characters.
-Returns the line as a string, or EOF-VALUE on end-of-file.
-Signals an error if the line exceeds LIMIT characters.
-Handles both LF and CRLF line endings."
-  (let ((buf (make-array 256 :element-type 'character
-                             :adjustable t :fill-pointer 0))
-        (count 0))
-    (loop (let ((ch (read-char stream nil nil)))
-            (cond
-              ((null ch)
-               (return (if (zerop count) eof-value buf)))
-              ((char= ch #\Newline)
-               (return buf))
-              ((char= ch #\Return)
-               ;; Skip CR in CRLF
-               nil)
-              (t
-               (incf count)
-               (when (> count limit)
-                 (error 'line-too-long :limit limit))
-               (vector-push-extend ch buf)))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Worker struct

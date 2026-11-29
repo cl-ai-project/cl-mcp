@@ -15,9 +15,9 @@
   (:import-from #:cl-mcp/src/project-root #:forget-session-project-root)
   (:import-from #:cl-mcp/src/tools/repl-session #:close-repl-sessions)
   (:import-from #:bordeaux-threads #:thread-alive-p #:make-thread #:destroy-thread #:join-thread)
-  (:import-from #:cl-mcp/src/worker-client
-                #:%read-line-limited #:+max-json-line-bytes+
-                #:line-too-long)
+  (:shadowing-import-from #:cl-mcp/src/wire/framing
+                         #:%read-line-limited #:+max-json-line-bytes+
+                         #:line-too-long)
   (:import-from #:usocket)
   (:import-from #:cl-mcp/src/utils/sanitize #:encode-json-line)
   (:import-from #:cl-mcp/src/tools/helpers #:rpc-error)
