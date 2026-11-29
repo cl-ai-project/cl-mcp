@@ -1340,3 +1340,17 @@ writes) rather than raw with-open-file."
         (ok (equal (uiop:native-namestring parsed) (uiop:native-namestring dir))
             (format nil "the worker must land on the same directory, got ~S"
                     (uiop:native-namestring parsed)))))))
+
+(deftest line-too-long-retains-reinitialized-limits-on-upgrade
+  (let* ((fixture (asdf:system-relative-pathname
+                   "cl-mcp" "tests/fixtures/upgrade-line-too-long.lisp"))
+         (component (asdf:find-component "cl-mcp/src/wire/framing" "lisp"))
+         (fasl (first (asdf:output-files 'asdf:compile-op component))))
+    (multiple-value-bind (output stderr status)
+        (uiop:run-program (list (uiop:native-namestring sb-ext:*runtime-pathname*)
+                                "--noinform" "--no-sysinit" "--no-userinit" "--script"
+                                (uiop:native-namestring fixture) (uiop:native-namestring fasl))
+                          :output :string :error-output :output :ignore-error-status t)
+      (declare (ignore stderr))
+      (ok (eql status 0)
+          (if (eql status 0) "saved conditions report their current limits" output)))))
