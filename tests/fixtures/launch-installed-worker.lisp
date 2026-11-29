@@ -14,8 +14,20 @@
      (unwind-protect
           (progn
             (setf (gethash "code" params)
-                  (if clean "(if (find-package :ql) 0 (+ 40 2))" "(+ 40 2)"))
+                  (write-to-string
+                   `(progn
+                      (assert (null (find-package :cl-mcp/src/utils/clgrep)))
+                      (let ((file (truename (asdf:system-relative-pathname
+                                             :cl-mcp "src/worker/main.lisp"))))
+                        (assert (equal (list file)
+                                       (uiop:symbol-call :cl-mcp/src/utils/file-discovery
+                                                         :collect-target-files file))))
+                      ,@(when clean '((assert (null (find-package :ql)))))
+                      (+ 40 2))
+                   :readably t))
             (let* ((reply (cl-mcp/src/worker-client:worker-rpc worker "worker/eval" params))
                    (text (gethash "text" (aref (gethash "content" reply) 0))))
+              (when (gethash "error_context" reply)
+                (error "Installed worker probe failed: ~A" text))
               (parse-integer text)))
        (cl-mcp/src/worker-client:kill-worker worker)))))

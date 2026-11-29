@@ -23,8 +23,8 @@
                 #:*package-spec-discovery-cache*)
   (:import-from #:cl-mcp/src/lisp-edit-form-core
                 #:%definition-candidates)
-  (:import-from #:cl-mcp/src/utils/clgrep
-                #:collect-target-files)
+  (:shadowing-import-from #:cl-mcp/src/utils/file-discovery
+                          #:collect-target-files)
   (:import-from #:cl-mcp/src/fs
                 #:fs-read-source-text)
   (:import-from #:cl-mcp/src/utils/paths
