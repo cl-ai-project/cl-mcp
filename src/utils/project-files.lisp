@@ -6,9 +6,9 @@
                 #:*project-root*)
   (:import-from #:cl-mcp/src/utils/paths
                 #:path-inside-p)
-  (:import-from #:cl-mcp/src/utils/clgrep
-                #:root-ignore-patterns
-                #:path-ignored-p)
+  (:shadowing-import-from #:cl-mcp/src/utils/file-discovery
+                          #:root-ignore-patterns
+                          #:path-ignored-p)
   (:export #:project-file-predicate
            #:project-ignored-predicate
            #:vendored-project-path-p))

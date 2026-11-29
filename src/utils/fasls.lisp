@@ -6,8 +6,8 @@
 
 (defpackage #:cl-mcp/src/utils/fasls
   (:use #:cl)
-  (:import-from #:cl-mcp/src/utils/clgrep
-                #:collect-target-files)
+  (:shadowing-import-from #:cl-mcp/src/utils/file-discovery
+                          #:collect-target-files)
   (:import-from #:cl-mcp/src/utils/project-files
                 #:project-ignored-predicate
                 #:vendored-project-path-p)
