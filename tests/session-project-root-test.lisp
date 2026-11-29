@@ -32,7 +32,7 @@
   ;; is internal and found by name where it is used.
   (:import-from #:cl-mcp/src/http)
   (:import-from #:cl-mcp/src/run)
-  (:import-from #:yason #:parse))
+  (:shadowing-import-from #:cl-mcp/tests/client-json #:parse))
 
 (in-package #:cl-mcp/tests/session-project-root-test)
 

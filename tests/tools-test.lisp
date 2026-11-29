@@ -23,7 +23,8 @@
                 #:make-ht)
   (:import-from #:uiop #:getcwd #:ensure-directory-pathname)
   (:import-from #:asdf #:system-source-directory)
-  (:import-from #:yason #:parse #:encode))
+  (:import-from #:yason #:encode)
+  (:shadowing-import-from #:cl-mcp/tests/client-json #:parse))
 
 (in-package #:cl-mcp/tests/tools-test)
 
@@ -730,7 +731,7 @@
                  "\"params\":{\"name\":\"lisp_mcp.repl-eval\","
                  "\"arguments\":{\"code\":\"(+ 2 3)\"}}}")))
       (let* ((resp (%pjl req))
-             (obj (yason:parse resp))
+             (obj (parse resp))
              (result (gethash "result" obj))
              (content (and result (gethash "content" result)))
              (first (and (arrayp content) (> (length content) 0) (aref content 0))))
@@ -747,7 +748,7 @@
                  "\"params\":{\"name\":\"lisp-check-parens\","
                  "\"arguments\":{\"code\":\"(defun foo () (list 1 2))\"}}}")))
       (let* ((resp (%pjl req))
-             (obj (yason:parse resp))
+             (obj (parse resp))
              (result (gethash "result" obj)))
         (ok (eql (gethash "ok" result) t))
         (multiple-value-bind (val presentp)
@@ -770,7 +771,7 @@
                  "\"params\":{\"name\":\"lisp-check-parens\","
                  "\"arguments\":{\"code\":\"(defun foo () [1 2))\"}}}")))
       (let* ((resp (%pjl req))
-             (obj (yason:parse resp))
+             (obj (parse resp))
              (result (gethash "result" obj))
              (required (gethash "required_args" result)))
         (ok (string= (gethash "kind" result) "mismatch"))
@@ -2100,7 +2101,7 @@
                             "\"dry_run\":true,"
                             "\"content\":\"(defstruct (my-node (:print-object t)) value children next)\"}}}") tmp-path))
                     (resp (%pjl req))
-                    (obj (yason:parse resp))
+                    (obj (parse resp))
                     (result (gethash "result" obj)))
                (ok (not (%tool-call-failed-p obj))
                    "defstruct with options syntax should be found")
@@ -2136,7 +2137,7 @@
                                "\"dry_run\":true,"
                                "\"content\":\"(defpackage #:test-hash-colon-pkg (:use #:cl) (:export #:hello))\"}}}") tmp-path))
                       (resp (%pjl req))
-                      (obj (yason:parse resp))
+                      (obj (parse resp))
                       (result (gethash "result" obj)))
                  (ok (not (%tool-call-failed-p obj))
                      "form_name with #: prefix should match defpackage")
@@ -2154,7 +2155,7 @@
                                 "\"dry_run\":true,"
                                 "\"content\":\"(defpackage #:test-hash-colon-pkg (:use #:cl) (:export #:hello))\"}}}") tmp-path))
                       (resp2 (%pjl req2))
-                      (obj2 (yason:parse resp2)))
+                      (obj2 (parse resp2)))
                  (ok (not (%tool-call-failed-p obj2))
                      "bare form_name without prefix must still match")))
           (ignore-errors (delete-file abs-path)))))))
@@ -2181,7 +2182,7 @@
                              "\"new_text\":\"(:use #:cl) (:export #:my-sym)\","
                              "\"dry_run\":true}}}") tmp-path))
                     (resp (%pjl req))
-                    (obj (yason:parse resp))
+                    (obj (parse resp))
                     (result (gethash "result" obj)))
                (ok (not (%tool-call-failed-p obj))
                    "lisp-patch-form with #: prefix form_name should succeed")
@@ -2210,7 +2211,7 @@
                              "\"old_text\":\"(let ((y 1))\","
                              "\"new_text\":\"(let ((y 1)\"}}}") tmp-path))
                     (resp (%pjl req))
-                    (obj (yason:parse resp))
+                    (obj (parse resp))
                     (msg (%tool-call-message obj)))
                (ok (%tool-call-failed-p obj) "the patch must be refused")
                (ok (search "fewer \")\"" msg) "the depth message is there")
@@ -2242,7 +2243,7 @@
                              "\"dry_run\":true,"
                              "\"content\":\"(defun my-fn () :replaced)\"}}}") tmp-path))
                     (resp (%pjl req))
-                    (obj (yason:parse resp))
+                    (obj (parse resp))
                     (msg (%tool-call-message obj)))
                (ok (%tool-call-failed-p obj)
                    "form_name '#:' should produce an error")
@@ -2424,7 +2425,7 @@
                  "\"params\":{\"name\":\"lisp-check-parens\","
                  "\"arguments\":{\"code\":\"(defun foo () nil)\\n(+ 1 #?(+ 1 2))\"}}}")))
       (let* ((resp (%pjl req))
-             (obj (yason:parse resp))
+             (obj (parse resp))
              (result (gethash "result" obj))
              (pos (gethash "position" result)))
         (ok (not (gethash "ok" result))
@@ -2447,7 +2448,7 @@
                  "\"params\":{\"name\":\"lisp-check-parens\","
                  "\"arguments\":{\"code\":\"(defun foo (x) (* x 2))\"}}}")))
       (let* ((resp (%pjl req))
-             (obj (yason:parse resp))
+             (obj (parse resp))
              (result (gethash "result" obj)))
         (ok (eql t (gethash "ok" result))
             "ok should be true for valid code")))))
@@ -2459,7 +2460,7 @@
                   "\"params\":{\"name\":\"lisp-check-parens\","
                   "\"arguments\":{\"path\":\"/nonexistent/does-not-exist.lisp\"}}}"))
            (resp (%pjl req))
-           (obj  (yason:parse resp)))
+           (obj  (parse resp)))
       (ok (hash-table-p (gethash "result" obj))
           "should return a result (not a JSON-RPC error)")
       (ok (%tool-call-failed-p obj)

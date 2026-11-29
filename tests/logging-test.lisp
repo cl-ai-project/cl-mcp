@@ -14,6 +14,19 @@
 
 (in-package #:cl-mcp/tests/logging-test)
 
+(deftest loading-cl-mcp-preserves-the-hosts-json-array-setting
+  (let ((yason:*parse-json-arrays-as-vectors* nil)
+        (*log-level* *log-level*)
+        (*log-context* nil)
+        (*log-stream* *log-stream*)
+        (*log-file-stream* nil))
+    (unwind-protect
+         (progn
+           (load (asdf:system-relative-pathname "cl-mcp" "src/log.lisp")
+                 :verbose nil :print nil)
+           (ok (equal '(1 2) (yason:parse "[1,2]"))))
+      (when *log-file-stream* (close *log-file-stream*)))))
+
 (deftest logging-rpc-dispatch
   (testing "process-json-line emits debug logs when level=debug"
     (let ((req "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}")

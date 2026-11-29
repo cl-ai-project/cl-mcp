@@ -3,7 +3,6 @@
 (defpackage #:cl-mcp/src/log
   (:use #:cl)
   (:import-from #:uiop #:getenv)
-  (:import-from #:yason #:*parse-json-arrays-as-vectors*)
   (:import-from #:bordeaux-threads #:make-lock #:with-lock-held)
   (:import-from #:cl-mcp/src/utils/sanitize #:encode-json-line)
   (:export
@@ -125,7 +124,3 @@ where 12345 is the process ID."
 
 ;; setup file logging from env at load
 (setup-log-file)
-
-;; Ensure JSON arrays are decoded as vectors so downstream consumers (tests and
-;; tools) see ARRAYP results from `yason:parse`.
-(setf yason:*parse-json-arrays-as-vectors* t)

@@ -160,9 +160,9 @@ CLOS.LISP's inline (worker pool disabled) path does."
                                         "were computed without finalizing the class"))))
 
 (defun %round-trip (report)
-  "Return REPORT as it arrives from the worker: JSON-encoded and parsed back,
-so arrays are lists and false is NIL."
-  (yason:parse (with-output-to-string (out) (yason:encode report out))))
+  "Decode REPORT with list arrays and NIL for false to exercise the builder's list input."
+  (yason:parse (with-output-to-string (out) (yason:encode report out))
+               :json-arrays-as-vectors nil))
 
 (defun %lines (&rest lines)
   "Return LINES joined, each ended by a newline."
@@ -204,7 +204,7 @@ so arrays are lists and false is NIL."
                              "without finalizing the class"))
                (%text (build-clos-describe-response (%class-report) #'%verify-inline))))))
 
-(deftest clos-text-is-the-same-after-the-worker-round-trip
+(deftest clos-text-is-the-same-with-list-arrays
   (testing "lists for vectors and NIL for false render the same text"
     (dolist (make (list #'%gf-report #'%class-report))
       (ok (equal (%text (build-clos-describe-response (funcall make) #'%verify-inline))

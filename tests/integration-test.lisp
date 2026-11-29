@@ -7,7 +7,7 @@
   (:import-from #:cl-mcp/src/protocol #:process-json-line)
   (:import-from #:cl-mcp/src/proxy
                 #:*use-worker-pool*)
-  (:import-from #:yason #:parse))
+  (:shadowing-import-from #:cl-mcp/tests/client-json #:parse))
 
 (in-package #:cl-mcp/tests/integration-test)
 

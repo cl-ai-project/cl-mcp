@@ -360,23 +360,6 @@ Returns a downcased local tool name (string)."
   (let ((local (%normalize-tool-name name)))
     (substitute #\- #\_ local)))
 
-(defun handle-asdf-tools-call (id params)
-  ;; TODO: Temporarily disabled due to unresolved "Transport closed" errors.
-  ;;
-  ;; Issue:
-  ;; Executing this tool causes the MCP client to disconnect with "Transport closed"
-  ;; or timeout, even though the server logs show immediate and successful JSON response
-  ;; transmission.
-  ;;
-  ;; Investigation Status:
-  ;; 1. ASDF Output: Stdout noise is already suppressed via `with-silenced-output`.
-  ;; 2. TCP Timeout: Keep-alive logic is implemented; server does not close the socket.
-  ;; 3. Server Logs: Show `rpc.result` and `tcp.flushed` occurring immediately.
-  "Handle ASDF-related tool calls.
-Returns a JSON-RPC response hash-table when handled, or NIL to defer."
-  (declare (ignore id params))
-  nil)
-
 (defun handle-tools-call (state id params)
   "Dispatch a tool call to the appropriate handler from the registry."
   (let* ((name (and params (gethash "name" params)))
@@ -410,9 +393,7 @@ MCP_ENABLE_TOOL_GROUPS=~A in the server's environment, or by passing ~
     (cond
       ((string= method "initialize") (handle-initialize state id params))
       ((string= method "tools/list") (handle-tools-list id))
-      ((string= method "tools/call")
-       (or (handle-asdf-tools-call id params)
-           (handle-tools-call state id params)))
+      ((string= method "tools/call") (handle-tools-call state id params))
       ((string= method "ping") (result id (make-ht)))
       (t (rpc-error id -32601 (format nil "Method ~A not found" method))))))
 

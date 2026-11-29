@@ -268,7 +268,8 @@ test structure crosses the same JSON boundary VERIFY-ENTRIES sees from the
 worker's wire in production -- in particular turning YASON:FALSE (as an
 in-process CLOS-DESCRIBE-REPORT result carries it) into plain NIL, the
 shape a real request carries after crossing the wire once."
-  (yason:parse (with-output-to-string (out) (yason:encode value out))))
+  (yason:parse (with-output-to-string (out) (yason:encode value out))
+               :json-arrays-as-vectors t))
 
 (defun %verify (entries)
   "Round-trip ENTRIES through JSON and return VERIFY-ENTRIES' results list."

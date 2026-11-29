@@ -15,7 +15,7 @@
   (:import-from #:cl-mcp/src/tools/helpers #:make-ht)
   (:import-from #:cl-mcp/src/utils/sanitize #:encode-json-line)
   (:import-from #:cl-mcp/tests/test-helpers #:spawn-available-p)
-  (:import-from #:yason #:parse)
+  (:shadowing-import-from #:cl-mcp/tests/client-json #:parse)
   (:import-from #:usocket))
 
 (in-package #:cl-mcp/tests/tcp-test)

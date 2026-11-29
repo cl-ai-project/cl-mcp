@@ -15,6 +15,9 @@
   (:import-from #:cl-mcp/src/project-root #:forget-session-project-root)
   (:import-from #:bordeaux-threads #:make-lock #:with-lock-held)
   (:import-from #:hunchentoot)
+  (:import-from #:flexi-streams #:flexi-stream-stream #:flexi-stream-bound)
+  (:import-from #:chunga #:chunked-stream-stream)
+  (:import-from #:cl-mcp/src/worker-client #:+max-json-line-bytes+)
   (:import-from #:cl-mcp/src/utils/sanitize #:decode-json-text #:encode-json-line)
   (:import-from #:cl-mcp/src/utils/random #:generate-random-hex-string)
   (:import-from #:cl-mcp/src/utils/nesting #:json-too-deep-p #:+max-json-nesting+)
@@ -290,9 +293,150 @@ Sessions with active in-flight requests are skipped even when expired."
   (and (hash-table-p body)
        (equal (gethash "method" body) "initialize")))
 
+(defvar *max-http-body-bytes* +max-json-line-bytes+
+  "Maximum decoded transfer payload in octets, captured when the HTTP server starts.")
+
+(defvar *request-body-stream* nil
+  "Claimed request stream until the complete HTTP body has been consumed.")
+
+(defclass mcp-request (hunchentoot:request) ())
+
+(defvar *request-body-framing* nil
+  "Framing of the current HTTP request, independent of the request method.")
+
+(defun %request-body-framing (request)
+  "Classify the framing before any method reads a request body."
+  (let ((content-length (hunchentoot:header-in :content-length request))
+        (transfer (hunchentoot:header-in :transfer-encoding request)))
+    (cond
+      (transfer (if (and (null content-length) (string-equal transfer "chunked")) :chunked :invalid))
+      ((null content-length) :empty)
+      ((or (zerop (length content-length)) (not (every #'digit-char-p content-length))) :invalid)
+      ((every (lambda (ch) (char= ch #\0)) content-length) :empty)
+      (t :fixed))))
+
+(defmethod hunchentoot:process-request :around ((request mcp-request))
+  ;; SEND-RESPONSE otherwise fetches and buffers the body even for a refusal.
+  (let* ((*request-body-framing* (%request-body-framing request))
+         (*request-body-stream*
+          (unless (eq *request-body-framing* :empty)
+            (hunchentoot:raw-post-data :request request :want-stream t :force-binary t))))
+    (call-next-method)))
+
+(define-condition http-body-error (error)
+  ((status :initarg :status :reader body-error-status))
+  (:documentation "An HTTP body with invalid framing or a payload over the byte limit."))
+
+(defun %read-framing-line (stream)
+  "Read one CRLF-terminated chunk header or trailer with bounded storage."
+  (with-output-to-string (out)
+    (loop for octet = (read-byte stream)
+          for count from 0
+          do (cond ((= octet 13)
+                    (unless (= 10 (read-byte stream)) (error 'http-body-error :status 400))
+                    (return))
+                   ((or (= octet 10) (>= count 8192))
+                    (error 'http-body-error :status 400))
+                   (t (write-char (code-char octet) out))))))
+
+(defun %field-value-char-p (ch)
+  ;; HTAB, space, visible ASCII and obs-text are permitted in field values.
+  (and ch (or (char= ch #\Tab) (and (char>= ch #\Space) (/= (char-code ch) 127)))))
+
+(defun %check-chunk-extensions (line start)
+  "Validate token names and optional token or quoted-string values in bounded LINE."
+  (with-input-from-string (in line :start start)
+    (labels ((peek () (peek-char nil in nil))
+             (skip-spaces () (loop while (member (peek) '(#\Space #\Tab)) do (read-char in)))
+             (bad () (error 'http-body-error :status 400))
+             (token ()
+               (unless (and (peek) (chunga:token-char-p (peek))) (bad))
+               (loop while (and (peek) (chunga:token-char-p (peek))) do (read-char in)))
+             (quoted-value ()
+               (read-char in)
+               (loop for ch = (read-char in nil)
+                     until (eql ch #\")
+                     do (when (eql ch #\\) (setf ch (read-char in nil)))
+                        (unless (%field-value-char-p ch) (bad)))))
+      (loop do (skip-spaces)
+            while (peek)
+            do (unless (char= (read-char in) #\;) (bad))
+               (skip-spaces)
+               (token)
+               (skip-spaces)
+               (when (eql (peek) #\=)
+                 (read-char in)
+                 (skip-spaces)
+                 (if (eql (peek) #\") (quoted-value) (token)))))))
+
+(defun %check-trailer (line)
+  "Validate a trailer field before discarding it."
+  (let ((colon (position #\: line)))
+    (unless (and colon (plusp colon)
+                 (loop for i below colon always (chunga:token-char-p (char line i)))
+                 (loop for i from (1+ colon) below (length line)
+                       always (%field-value-char-p (char line i))))
+      (error 'http-body-error :status 400))))
+
+(defun %chunk-size (line remaining)
+  "Read a hexadecimal chunk size, stopping as soon as it exceeds REMAINING."
+  (let ((end (or (position-if (lambda (ch) (member ch '(#\; #\Space #\Tab))) line)
+                 (length line)))
+        (size 0))
+    (when (zerop end) (error 'http-body-error :status 400))
+    (loop for i below end
+          for digit = (digit-char-p (char line i) 16)
+          do (unless digit (error 'http-body-error :status 400))
+             (setf size (+ (* size 16) digit))
+             (when (> size remaining) (error 'http-body-error :status 413)))
+    (when (< end (length line)) (%check-chunk-extensions line end))
+    size))
+
+(defun %read-chunked-body (stream limit)
+  "Read the transfer payload from the binary socket below Chunga's chunk decoder.
+Chunga allocates a buffer of the declared chunk size before its first payload read."
+  (let ((body (make-array 0 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0)))
+    (loop for start = (length body)
+          for size = (%chunk-size (%read-framing-line stream) (- limit start))
+          for end = (+ start size)
+          until (zerop size)
+          do (when (> end (array-total-size body))
+               (adjust-array body (min limit (max end (* 2 (array-total-size body))))))
+             (setf (fill-pointer body) end)
+             (unless (and (= end (read-sequence body stream :start start))
+                          (= 13 (read-byte stream)) (= 10 (read-byte stream)))
+               (error 'http-body-error :status 400)))
+    ;; Trailers end with an empty line. Consume them before allowing reuse.
+    (loop for line = (%read-framing-line stream)
+          until (zerop (length line))
+          do (%check-trailer line))
+    body))
+
+(defun %read-post-text ()
+  "Read a complete bounded HTTP body, then decode it as strict UTF-8."
+  (let* ((limit (http-body-limit hunchentoot:*acceptor*))
+         (octets
+           (ecase *request-body-framing*
+             (:empty nil)
+             (:chunked
+              (%read-chunked-body
+               (chunked-stream-stream (flexi-stream-stream *request-body-stream*)) limit))
+             (:fixed
+              (let ((size (flexi-stream-bound *request-body-stream*)))
+                (when (> size limit) (error 'http-body-error :status 413))
+                (let ((body (make-array size :element-type '(unsigned-byte 8))))
+                  (unless (= size (read-sequence body *request-body-stream*))
+                    (error 'http-body-error :status 400))
+                  body))))))
+    (setf *request-body-stream* nil)
+    (when octets (sb-ext:octets-to-string octets :external-format :utf-8))))
+
 (defun parse-json-body ()
   "Parse the request body and return its JSON value, success flag and scalar source."
-  (let ((body (hunchentoot:raw-post-data :force-text t))
+  (let ((body (handler-case (%read-post-text)
+                (http-body-error (e)
+                  (return-from parse-json-body (values nil nil nil (body-error-status e))))
+                ((or sb-int:character-decoding-error end-of-file) () nil)))
         (key-sources (make-hash-table)))
     ;; Counted before parsing: an exhausted stack is not always catchable.
     (when (and body (json-too-deep-p body +max-json-nesting+ key-sources))
@@ -376,7 +520,10 @@ Encoded by ENCODE-JSON-LINE, as every line sent is."
                 (search "*/*" accept))
       (return-from handle-mcp-post
         (json-response (%http-error-json -32600 "Invalid Accept header") :status 406))))
-  (multiple-value-bind (body parsed-p scalar-source) (parse-json-body)
+  (multiple-value-bind (body parsed-p scalar-source status) (parse-json-body)
+    (when (eql status 413)
+      (return-from handle-mcp-post
+        (json-response (%http-error-json -32600 "Request body too large") :status 413)))
     (unless parsed-p
       (return-from handle-mcp-post
         (json-response (%http-error-json -32700 "Parse error") :status 400)))
@@ -512,6 +659,8 @@ rebinding domain resolves to 127.0.0.1 and is same-origin to itself.
       ((and (%bound-to-loopback-p) (not (%loopback-host-p host)))
        (values 403 (format nil "Forbidden: Host ~A does not name this machine's ~
 loopback interface." (or host "(none)"))))
+      ((eq *request-body-framing* :invalid)
+       (values 400 "Invalid HTTP request body framing."))
       ((and (eq (hunchentoot:request-method hunchentoot:*request*) :post)
             (not (%json-media-type-p (get-header :content-type))))
        (values 415 "Unsupported Media Type: a POST must be Content-Type: application/json.")))))
@@ -545,8 +694,12 @@ loopback interface." (or host "(none)"))))
 ;;; ------------------------------------------------------------
 
 (defclass mcp-acceptor (hunchentoot:acceptor)
-  ()
+  ((body-limit :initform *max-http-body-bytes* :reader http-body-limit))
   (:documentation "Custom acceptor for MCP HTTP server."))
+
+(defmethod hunchentoot:acceptor-persistent-connections-p :around ((acceptor mcp-acceptor))
+  ;; An unread or partially read body cannot start the next request.
+  (and (null *request-body-stream*) (call-next-method)))
 
 (defmethod hunchentoot:acceptor-dispatch-request ((acceptor mcp-acceptor) request)
   "Dispatch incoming requests."
@@ -610,6 +763,7 @@ Returns the acceptor instance and port number."
 
   (setf *http-server*
         (make-instance 'mcp-acceptor
+                       :request-class 'mcp-request
                        :address host
                        :port port
                        :access-log-destination nil

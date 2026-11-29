@@ -21,6 +21,7 @@ Returns pool_running, total_workers, standby_count, bound_count,
 max_pool_size, warmup_target, init_owner_session, init_owner_worker,
 init_disabled and init_failures (the worker init hook), and a workers array
 (empty, with the counts at 0, while the pool is not running).
+init_owner_session uses the same abbreviated session id as the workers array.
 
 Each entry in the workers array is an object with keys:
 id (integer), session (string or null; a longer id is cut to its first 8
