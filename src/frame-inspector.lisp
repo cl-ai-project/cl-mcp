@@ -9,7 +9,7 @@
                 #:register-object)
   (:import-from #:cl-mcp/src/utils/printing
                 #:safe-prin1)
-  (:import-from #:cl-mcp/src/inspect
+  (:import-from #:cl-mcp/src/inspect-core
                 #:generate-result-preview)
   (:import-from #:cl-mcp/src/debugger-preview
                 #:generate-debugger-preview)

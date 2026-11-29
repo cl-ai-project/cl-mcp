@@ -31,7 +31,7 @@
                 #:coerce-timeout-seconds
                 #:make-timeout-result
                 #:*load-lock-wrapper*)
-  (:import-from #:cl-mcp/src/inspect
+  (:import-from #:cl-mcp/src/inspect-core
                 #:inspect-object-by-id)
   (:import-from #:cl-mcp/src/project-root
                 #:*project-root*

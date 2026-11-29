@@ -151,6 +151,20 @@ in the cleanup form regardless of success or failure."
                    (search "3" text))
               "eval result text contains '3'"))))))
 
+(deftest worker-inspection-does-not-load-parent-tool-packages
+  (unless (spawn-available-p)
+    (skip "ros not available"))
+  (with-spawned-worker (worker)
+    (let* ((params
+             (make-ht "code"
+                      "(remove-if-not #'find-package
+                         '(\"CL-MCP/SRC/INSPECT\" \"CL-MCP/SRC/PROXY\"
+                           \"CL-MCP/SRC/TOOLS/DEFINE-TOOL\" \"CL-MCP/SRC/TOOLS/REGISTRY\"))"))
+           (reply (worker-rpc worker "worker/eval" params))
+           (text (gethash "text" (aref (gethash "content" reply) 0))))
+      (ok (string-equal "nil" text)
+          "a fresh worker boots without the parent inspection tool and its dispatch packages"))))
+
 (deftest distinct-worker-random-states
   (unless (spawn-available-p)
     (skip "worker spawning unavailable"))
