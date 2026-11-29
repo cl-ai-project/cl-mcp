@@ -2,6 +2,16 @@
 ;;;;
 ;;;; JSON-RPC line framing shared by the server transports and worker.
 
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  ;; A framing FASL can intern LIMIT as soon as its package exists. Seed a new
+  ;; package with the old slot symbol first, so live conditions keep their values.
+  ;; :RECYCLE below handles only exports.
+  (unless (find-package '#:cl-mcp/src/wire/framing)
+    (let* ((client (find-package '#:cl-mcp/src/worker-client))
+           (slot (and client (find-symbol "LIMIT" client))))
+      (when slot
+        (uiop:rehome-symbol slot (make-package '#:cl-mcp/src/wire/framing :use nil))))))
+
 (uiop:define-package #:cl-mcp/src/wire/framing
   (:use #:cl)
   ;; Old images may already have compiled handlers for LINE-TOO-LONG.
