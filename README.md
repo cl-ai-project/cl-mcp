@@ -182,6 +182,11 @@ A successful HTTP initialization supplies `Mcp-Session-Id` and returns the negot
 An unknown or retired session gets HTTP 404. Notifications and client responses receive
 HTTP 202 with an empty body.
 
+Send POST bodies as UTF-8 JSON. The default limit is 16 MiB per request and
+counts payload bytes across all chunks. An oversized body receives HTTP 413.
+Malformed UTF-8 receives HTTP 400 with JSON-RPC parse error `-32700`.
+The server closes the connection when it refuses a request with unread body data.
+
 Across transports, an unknown requested version negotiates the server’s preferred supported
 version. A session using 2025-03-26 accepts JSON-RPC batches after initialization. The
 other supported revisions use individual messages.

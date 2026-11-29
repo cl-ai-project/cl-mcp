@@ -13,6 +13,7 @@
   (:use #:cl)
   (:export #:bounded-output-stream
            #:make-bounded-output-stream
+           #:prin1-string-prefix
            #:bounded-output-string
            #:bounded-output-dropped
            #:bounded-output-tail))
@@ -28,6 +29,9 @@
    (limit :initarg :limit :reader %limit
           :initform (error "BOUNDED-OUTPUT-STREAM requires a :LIMIT."))
    (kept :initform 0 :accessor %kept)
+   ;; A result printer can stop at the limit. Ordinary capture must let the
+   ;; producer run to completion (including its side effects).
+   (on-full :initform nil :accessor %on-full)
    (dropped :initform 0 :accessor %dropped)
    (column :initform 0 :accessor %column)
    ;; The last TAIL-LIMIT characters written, dropped ones included, when a
@@ -75,6 +79,20 @@ however many were written in all; BOUNDED-OUTPUT-TAIL returns them."
                  :limit (max 0 limit)
                  :tail-limit (and tail (plusp tail) tail)))
 
+(defun prin1-string-prefix (object limit)
+  "Return up to LIMIT characters of OBJECT's PRIN1 representation.
+NIL means the entire representation. A caller testing for truncation requests
+one character beyond its display budget. Stop the writer once the prefix is
+full, even in the middle of a bulk write."
+  (cond ((null limit) (prin1-to-string object))
+        ((zerop limit) "")
+        (t (let ((stream (make-bounded-output-stream limit)))
+             (block printing
+               (setf (%on-full stream) (lambda () (return-from printing)))
+               (unwind-protect (prin1 object stream)
+                 (setf (%on-full stream) nil)))
+             (get-output-stream-string (%sink stream))))))
+
 (defun %note-tail (stream string start end)
   "Append STRING[START,END) to STREAM's tail, keeping its last TAIL-LIMIT
 characters.  The buffer grows to twice the limit before it is cut back, so each
@@ -101,10 +119,15 @@ keeps no tail or nothing was written."
     (when (and tail limit (plusp (fill-pointer tail)))
       (subseq tail (max 0 (- (fill-pointer tail) limit))))))
 
+(defun %note-kept (stream count)
+  (when (and (= (incf (%kept stream) count) (%limit stream))
+             (%on-full stream))
+    (funcall (%on-full stream))))
+
 (defmethod sb-gray:stream-write-char ((stream bounded-output-stream) character)
   (if (< (%kept stream) (%limit stream))
       (progn (write-char character (%sink stream))
-             (incf (%kept stream)))
+             (%note-kept stream 1))
       (incf (%dropped stream)))
   (when (%tail-limit stream)
     (%note-tail stream (string character) 0 1))
@@ -121,7 +144,7 @@ keeps no tail or nothing was written."
          (taken (min length room)))
     (when (plusp taken)
       (write-string string (%sink stream) :start start :end (+ start taken))
-      (incf (%kept stream) taken))
+      (%note-kept stream taken))
     (incf (%dropped stream) (- length taken))
     (when (plusp length)
       (%note-tail stream string start end))

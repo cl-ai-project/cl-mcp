@@ -851,15 +851,12 @@ scanning FILE's directory."
       (ok (eq 'yason:false (gethash "truncated" report))))))
 
 (defun %json-round-trip (value &key preserve)
-  "Return VALUE encoded as JSON and parsed back: the way a worker reads its
-params (plain YASON:PARSE), or, when PRESERVE, the way the parent reads a
-worker's answer with its JSON types kept."
-  (let ((text (with-output-to-string (out) (yason:encode value out))))
-    (if preserve
-        (yason:parse text :json-arrays-as-vectors t
-                          :json-booleans-as-symbols t
-                          :json-nulls-as-keyword t)
-        (yason:parse text))))
+  "Encode and decode VALUE as on the worker wire, with arrays as vectors.
+PRESERVE keeps a reply's JSON booleans and null distinct."
+  (yason:parse (with-output-to-string (out) (yason:encode value out))
+               :json-arrays-as-vectors t
+               :json-booleans-as-symbols preserve
+               :json-nulls-as-keyword preserve))
 
 (defun %call-code-tool (tool handler symbol &key package pooled worker)
   "Call TOOL for SYMBOL through process-json-line and return the whole JSON-RPC
@@ -888,7 +885,8 @@ of \"worker/TOOL\", across both JSON boundaries) instead of a worker process."
                      (%json-round-trip (funcall worker (%json-round-trip params))
                                        :preserve preserve-json-types))))
            (let ((cl-mcp/src/proxy:*use-worker-pool* pooled))
-             (yason:parse (cl-mcp/src/protocol:process-json-line request))))
+             (yason:parse (cl-mcp/src/protocol:process-json-line request)
+                          :json-arrays-as-vectors t)))
       (setf (fdefinition proxy) original))))
 
 (defun %call-references-tool (symbol &key pooled worker)

@@ -26,7 +26,7 @@
                 #:*current-session-id*)
   (:import-from #:cl-mcp/src/protocol #:make-state #:process-json-line)
   (:import-from #:cl-mcp/src/tools/helpers #:make-ht)
-  (:import-from #:yason #:parse)
+  (:shadowing-import-from #:cl-mcp/tests/client-json #:parse)
   (:import-from #:cl-mcp/src/utils/sanitize #:encode-json-line)
   (:import-from #:cl-mcp/src/pool
                 #:*worker-pool-warmup*
@@ -494,9 +494,9 @@ in the cleanup form regardless of success or failure."
                          "killing a dedicated worker does not re-arm singleton init")
                      (ok (= 1 cl-mcp/src/pool::*runtime-init-failures*)))
                    (get-or-assign-worker *current-session-id*)
-                   (ok (equal *current-session-id*
+                   (ok (equal "default-..."
                               (gethash "init_owner_session" (cl-mcp/src/pool:pool-status-info)))
-                       "the first default REPL owns the singleton runtime"))
+                       "the first default REPL is identified by its session prefix"))
               (cl-mcp/src/tools/repl-session:close-repl-sessions state)))))))
 
 (deftest idle-dedicated-repl-retires-and-reports-one-reset

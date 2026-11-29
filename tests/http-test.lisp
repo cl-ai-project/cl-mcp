@@ -20,6 +20,7 @@
                 #:http-session-active-requests
                 #:http-session-active-requests-lock)
   (:import-from #:usocket)
+  (:import-from #:flexi-streams)
   (:import-from #:bordeaux-threads)
   ;; For the clgrep cancellation test: its region table, the wait, the pool flag.
   (:import-from #:cl-mcp/src/inline-cancel)
@@ -30,7 +31,7 @@
   (:import-from #:cl-mcp/src/tools/helpers #:make-ht)
   (:import-from #:cl-mcp/src/utils/sanitize #:encode-json-line)
   (:import-from #:cl-mcp/tests/test-helpers #:spawn-available-p)
-  (:import-from #:yason #:parse))
+  (:shadowing-import-from #:cl-mcp/tests/client-json #:parse))
 
 (in-package #:cl-mcp/tests/http-test)
 
@@ -45,13 +46,16 @@
           (ignore-errors (usocket:socket-close sock))))
     (error () nil)))
 
-(defun send-http-request (port method path &key body headers host-header)
+(defun send-http-request (port method path &key body headers host-header chunks socket (connection "close"))
   "Send a simple HTTP request and return (status-code header-string body-string).
-Uses Connection: close to avoid keep-alive hanging.  HOST-HEADER replaces the
+Reads to connection close unless SOCKET is supplied for reuse. CHUNKS is a list
+of octet vectors. HOST-HEADER replaces the
 Host header's value, which is 127.0.0.1:PORT otherwise."
-  (let* ((sock (usocket:socket-connect "127.0.0.1" port
-                                       :element-type 'character))
-         (stream (usocket:socket-stream sock)))
+  (let* ((sock (or socket (usocket:socket-connect "127.0.0.1" port
+                                                  :element-type '(unsigned-byte 8))))
+         (stream (flexi-streams:make-flexi-stream (usocket:socket-stream sock)
+                                                 :external-format :utf-8))
+         (octets (if (stringp body) (sb-ext:string-to-octets body :external-format :utf-8) body)))
     (unwind-protect
          (progn
            ;; Send request
@@ -59,35 +63,46 @@ Host header's value, which is 127.0.0.1:PORT otherwise."
            (format stream "Host: ~A~C~C"
                    (or host-header (format nil "127.0.0.1:~D" port))
                    #\Return #\Newline)
-           (format stream "Connection: close~C~C" #\Return #\Newline)
+           (format stream "Connection: ~A~C~C" connection #\Return #\Newline)
            (dolist (h headers)
              (format stream "~A: ~A~C~C" (car h) (cdr h) #\Return #\Newline))
-           (when body
-             (format stream "Content-Length: ~D~C~C" (length body) #\Return #\Newline))
+           (cond (chunks (format stream "Transfer-Encoding: chunked~C~C" #\Return #\Newline))
+                 (octets (format stream "Content-Length: ~D~C~C" (length octets)
+                                 #\Return #\Newline)))
            (format stream "~C~C" #\Return #\Newline)
-           (when body
-             (write-string body stream))
+           (when octets (write-sequence octets stream))
+           (when chunks
+             (dolist (chunk chunks)
+               (format stream "~X~C~C" (length chunk) #\Return #\Newline)
+               (write-sequence chunk stream)
+               (format stream "~C~C" #\Return #\Newline))
+             (format stream "0~C~CX-Test: trailer~C~C~C~C"
+                     #\Return #\Newline #\Return #\Newline #\Return #\Newline))
            (finish-output stream)
 
            ;; Read response line by line
            (let* ((status-line (read-line stream nil ""))
                   (status-code (when (> (length status-line) 12)
                                  (parse-integer status-line :start 9 :end 12 :junk-allowed t)))
-                  (header-lines (make-string-output-stream))
-                  (body-content (make-string-output-stream)))
+                  (header-lines (make-string-output-stream)))
              ;; Read headers until empty line
              (loop for line = (read-line stream nil "")
                    until (or (string= line "") (string= line (string #\Return)))
                    do (write-line line header-lines))
-             ;; Read body
-             (loop for line = (read-line stream nil nil)
-                   while line
-                   do (write-line line body-content))
-             (values status-code
-                     (get-output-stream-string header-lines)
-                     (get-output-stream-string body-content))))
-      (ignore-errors (close stream))
-      (ignore-errors (usocket:socket-close sock)))))
+             (let* ((headers (get-output-stream-string header-lines))
+                    (response
+                      (if socket
+                          (let* ((size (parse-integer (%header-value headers "Content-Length")))
+                                 (data (make-array size :element-type '(unsigned-byte 8))))
+                            (assert (= size (read-sequence data stream)))
+                            (sb-ext:octets-to-string data :external-format :utf-8))
+                          (with-output-to-string (out)
+                            (loop for line = (read-line stream nil nil)
+                                  while line do (write-line line out))))))
+               (values status-code headers response))))
+      (unless socket
+        (ignore-errors (close stream))
+        (ignore-errors (usocket:socket-close sock))))))
 
 (deftest http-server-not-running-initially
   (testing "http-server-running-p returns NIL when server not started"
@@ -239,6 +254,124 @@ Host header's value, which is 127.0.0.1:PORT otherwise."
                (testing "the server still serves the next request"
                  (ok (eql 200 (send-http-request port "POST" "/mcp" :body init :headers json))))))
         (stop-http-server))))
+
+(deftest http-post-body-byte-limit
+  (let* ((init "{\"jsonrpc\":\"2.0\",\"id\":\"雪\",\"method\":\"initialize\",\"params\":{}}")
+         (body (sb-ext:string-to-octets init :external-format :utf-8))
+         (extra (sb-ext:string-to-octets " "))
+         (headers '(("Content-Type" . "application/json"))))
+    (let ((cl-mcp/src/http::*max-http-body-bytes* (length body)))
+      (unwind-protect
+           (multiple-value-bind (acceptor port)
+               (start-http-server :host "127.0.0.1" :port 0 :token nil :worker-pool nil)
+             (declare (ignore acceptor))
+             (flet ((check (expected &rest args)
+                      (multiple-value-bind (status response-headers response)
+                          (apply #'send-http-request port "POST" "/mcp" :headers headers args)
+                        (declare (ignore response-headers))
+                        (ok (eql status expected))
+                        (let ((reply (ignore-errors (parse response))))
+                          (if (= expected 200)
+                              (ok (and reply (equal "雪" (gethash "id" reply))
+                                       (gethash "result" reply)))
+                              (ok (and reply (gethash "error" reply)
+                                       (null (gethash "id" reply)))))))))
+               (testing "a declared body of exactly the byte limit is accepted"
+                 (check 200 :body body))
+               (testing "an extra byte is rejected before JSON parsing"
+                 (check 413 :body (concatenate '(vector (unsigned-byte 8)) body extra)))
+               (testing "chunk boundaries may split a UTF-8 code point"
+                 (let ((split (1+ (position #xe9 body))))
+                   (check 200 :chunks (list (subseq body 0 split) (subseq body split)))))
+               (testing "the byte limit spans chunks"
+                 (check 413 :chunks (list body extra)))))
+        (stop-http-server)))))
+
+(deftest http-post-refuses-before-reading
+  (let ((cl-mcp/src/http::*max-http-body-bytes* 8))
+    (unwind-protect
+         (multiple-value-bind (acceptor port)
+             (start-http-server :host "127.0.0.1" :port 0 :token "test" :worker-pool nil)
+           (declare (ignore acceptor))
+           (flet ((check (expected media-type token)
+                    ;; Only headers have been sent. The answer must arrive and the
+                    ;; connection close without buffering or waiting for a body.
+                    (multiple-value-bind (status headers response)
+                        (sb-ext:with-timeout 3
+                          (send-http-request port "POST" "/mcp" :connection "keep-alive"
+                                             :headers (list (cons "Content-Length" "9")
+                                                            (cons "Content-Type" media-type)
+                                                            (cons "Authorization" token))))
+                      (ok (eql status expected))
+                      (ok (search "Connection: Close" headers :test #'char-equal))
+                      (let ((reply (parse response)))
+                        (ok (gethash "error" reply))
+                        (ok (nth-value 1 (gethash "id" reply)))))))
+             (check 413 "application/json" "Bearer test")
+             (check 401 "application/json" "Bearer wrong")
+             (check 415 "text/plain" "Bearer test")))
+      (stop-http-server))))
+
+(deftest http-reuses-connection-after-chunk-trailers
+  (unwind-protect
+       (multiple-value-bind (acceptor port)
+           (start-http-server :host "127.0.0.1" :port 0 :token nil :worker-pool nil)
+         (declare (ignore acceptor))
+         (let ((socket (usocket:socket-connect "127.0.0.1" port :element-type '(unsigned-byte 8)))
+               (init "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}")
+               (ping "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}")
+               (headers '(("Content-Type" . "application/json"))))
+           (unwind-protect
+                (sb-ext:with-timeout 3
+                  (multiple-value-bind (status response-headers response)
+                      (send-http-request port "POST" "/mcp" :socket socket :connection "keep-alive"
+                                         :headers headers
+                                         :chunks (list (sb-ext:string-to-octets init)))
+                    (ok (eql status 200))
+                    (ok (gethash "result" (parse response)))
+                    (let ((session (%header-value response-headers "Mcp-Session-Id")))
+                      (multiple-value-bind (status final-headers response)
+                          (send-http-request port "POST" "/mcp" :socket socket :body ping
+                                             :headers (acons "Mcp-Session-Id" session headers))
+                        (declare (ignore final-headers))
+                        (ok (eql status 200))
+                        (let ((reply (parse response)))
+                          (ok (eql 2 (gethash "id" reply)))
+                          (ok (gethash "result" reply)))))))
+             (usocket:socket-close socket))))
+    (stop-http-server)))
+
+(deftest http-chunked-body-checks-the-size-before-payload
+  (flet ((stream-for (wire)
+           (flexi-streams:make-in-memory-input-stream
+            (sb-ext:string-to-octets wire :external-format :ascii))))
+    (let ((stream (stream-for (format nil "9~C~C" #\Return #\Newline))))
+      (ok (eql 413 (handler-case (cl-mcp/src/http::%read-chunked-body stream 8)
+                     (cl-mcp/src/http::http-body-error (e)
+                       (cl-mcp/src/http::body-error-status e))))))
+    (let* ((crlf (coerce '(#\Return #\Newline) 'string))
+           (stream (stream-for (format nil "1;name=value~Ax~A0~ATrailer: ok~A~A!"
+                                       crlf crlf crlf crlf crlf))))
+      (ok (equalp #(120) (cl-mcp/src/http::%read-chunked-body stream 1)))
+      (ok (= (char-code #\!) (read-byte stream))))))
+
+(deftest http-post-malformed-utf-8
+  (unwind-protect
+       (multiple-value-bind (acceptor port)
+           (start-http-server :host "127.0.0.1" :port 0 :token nil :worker-pool nil)
+         (declare (ignore acceptor))
+         (let* ((init "{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"method\":\"initialize\",\"params\":{}}")
+                (bad (sb-ext:string-to-octets init))
+                (headers '(("Content-Type" . "application/json"))))
+           (setf (aref bad (position (char-code #\x) bad)) #xff)
+           (multiple-value-bind (status response-headers response)
+               (send-http-request port "POST" "/mcp" :headers headers :body bad)
+             (declare (ignore response-headers))
+             (ok (eql status 400))
+             (let ((error (ignore-errors (gethash "error" (parse response)))))
+               (ok (and error (eql -32700 (gethash "code" error))))))
+           (ok (eql 200 (send-http-request port "POST" "/mcp" :headers headers :body init)))))
+    (stop-http-server)))
 
 (deftest http-post-rejects-trailing-json-text
   (if (not (http-port-available-p))

@@ -4,7 +4,8 @@
   (:import-from #:cl-mcp/src/protocol #:process-json-line)
   (:import-from #:cl-mcp/src/state #:make-state #:protocol-version)
   (:import-from #:cl-mcp/src/tools/helpers #:make-ht)
-  (:import-from #:yason #:encode #:parse)
+  (:import-from #:yason #:encode)
+  (:shadowing-import-from #:cl-mcp/tests/client-json #:parse)
   (:export #:call-with-qualified-readtable #:call-readtable-tool #:fixture-syntax))
 
 (in-package #:cl-mcp/tests/readtable-fixture)

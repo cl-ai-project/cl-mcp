@@ -6,6 +6,8 @@
 
 (defpackage #:cl-mcp/src/macroexpand-core
   (:use #:cl)
+  (:import-from #:cl-mcp/src/utils/bounded-stream
+                #:prin1-string-prefix)
   (:import-from #:cl-mcp/src/utils/sanitize
                 #:sanitize-for-json)
   (:import-from #:cl-mcp/src/utils/printing
@@ -315,8 +317,9 @@ capped-p).  CAPPED-P is only meaningful for LEVEL \"full\" (T when
     (t (error "Unknown level ~S: expected \"once\", \"full\" or \"all\"."
               level))))
 
-(defun %print-expansion (form package print-level print-length)
+(defun %print-expansion (form package print-level print-length max-output-length)
   "Print FORM as readable source relative to PACKAGE.
+Return the sanitized text and whether it exceeded MAX-OUTPUT-LENGTH.
 
 *PRINT-CIRCLE* is normally NIL so that shared-structure markers such as
 #1= do not pollute the output: backquote expansions share literals all
@@ -326,7 +329,8 @@ It is switched on only for a genuinely circular FORM.  *PRINT-LEVEL*
 cannot be relied on to bound that case, because SBCL's pretty printer
 does not honour it for the QUOTE abbreviation, and the printing would
 never terminate."
-  (let ((*package* package)
+  (let ((limit (or max-output-length *expansion-max-output-length*))
+        (*package* package)
         (*print-circle* (circular-p form))
         (*print-level* (max 1 (or print-level *expansion-print-level*)))
         (*print-length* (max 1 (or print-length *expansion-print-length*)))
@@ -339,18 +343,11 @@ never terminate."
         (*print-gensym* t)
         (*print-base* 10)
         (*print-radix* nil))
-    (prin1-to-string form)))
-
-(defun %truncate (string max-output-length)
-  "Truncate STRING then sanitize it for JSON.
-Returns (values text truncated-p).  Truncation happens before
-sanitization so the limit applies to the characters actually emitted."
-  (let ((limit (or max-output-length *expansion-max-output-length*)))
-    (if (and limit (> (length string) limit))
-        (values (sanitize-for-json
-                 (concatenate 'string (subseq string 0 limit) "...(truncated)"))
-                t)
-        (values (sanitize-for-json string) nil))))
+    (let ((prefix (prin1-string-prefix form (and limit (1+ limit)))))
+      (if (and limit (> (length prefix) limit))
+          (values (sanitize-for-json (concatenate 'string (subseq prefix 0 limit) "...(truncated)"))
+                  t)
+          (values (sanitize-for-json prefix) nil)))))
 
 (defun %expand-one-entry (source package readtable level
                           print-level print-length max-output-length)
@@ -372,8 +369,7 @@ left that symbol behind in CL-USER."
               (*readtable* (or readtable *readtable*)))
           (%expand form level))
       (multiple-value-bind (printed truncated-p)
-          (%truncate (%print-expansion expansion package print-level print-length)
-                     max-output-length)
+          (%print-expansion expansion package print-level print-length max-output-length)
         (list :printed printed
               :expanded-p (plusp steps)
               :steps steps

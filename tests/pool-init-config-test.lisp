@@ -467,6 +467,19 @@ restore.  A NIL value unsets the variable."
           (ok (nth-value 1 (gethash "init_failures" info))
               "init_failures key present"))))))
 
+(deftest pool-status-abbreviates-the-init-owner-like-the-workers
+  (dolist (entry '(("fixture-session" "fixture-...") ("12345678" "12345678") ("short" "short")))
+    (destructuring-bind (id display) entry
+      (let* ((worker (make-worker :id 7 :state :bound :session-id id))
+             (cl-mcp/src/pool::*pool-running* t)
+             (cl-mcp/src/pool::*all-workers* (list worker))
+             (cl-mcp/src/pool::*standby-workers* nil)
+             (cl-mcp/src/pool::*runtime-owner* (cons id worker))
+             (info (cl-mcp/src/pool:pool-status-info)))
+        (ok (equal display (gethash "session" (aref (gethash "workers" info) 0))))
+        (ok (equal display (gethash "init_owner_session" info)))
+        (ok (eql 7 (gethash "init_owner_worker" info)))))))
+
 (deftest kill-session-worker-rearms-when-no-worker
   (testing "pool-kill-worker re-arms even when the session's worker was already reaped"
     (cl-mcp/src/pool::%with-owner-reset

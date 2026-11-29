@@ -17,7 +17,7 @@
   ;; A bare :import-from declares the dependency; its reader is internal and
   ;; found by name where it is used.
   (:import-from #:cl-mcp/src/worker-client)
-  (:import-from #:yason #:parse))
+  (:shadowing-import-from #:cl-mcp/tests/client-json #:parse))
 
 (in-package #:cl-mcp/tests/protocol-test)
 

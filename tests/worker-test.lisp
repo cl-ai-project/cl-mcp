@@ -361,7 +361,7 @@ Cleans up server and socket on exit. AUTHENTICATED selects post-auth tests."
   (write-line (%make-request id method params) stream)
   (force-output stream)
   (let ((line (read-line stream)))
-    (yason:parse line)))
+    (yason:parse line :json-arrays-as-vectors t)))
 
 (defun %result-of (response)
   "Extract the result hash-table from a JSON-RPC response."

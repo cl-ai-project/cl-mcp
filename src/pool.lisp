@@ -2125,6 +2125,12 @@ recorded root when it starts. Failures are logged."
                      "worker_id" (and worker (worker-id worker))
                      "error" (princ-to-string e)))))))
 
+(defun %session-display-id (id)
+  "Abbreviate long session identifiers in pool diagnostics."
+  (if (and (stringp id) (> (length id) 8))
+      (concatenate 'string (subseq id 0 8) "...")
+      id))
+
 (defun pool-worker-info ()
   "Return a vector of worker info hash-tables suitable for inclusion
 in fs-get-project-info output.  Includes diagnostic fields (id,
@@ -2135,12 +2141,7 @@ unrestricted REPL access bypassing MCP security policies."
       (dolist (w *all-workers*)
         (let ((ht (make-hash-table :test 'equal)))
           (setf (gethash "id" ht) (worker-id w)
-                (gethash "session" ht) (let ((sid (worker-session-id w)))
-                                         (if (and (stringp sid)
-                                                  (> (length sid) 8))
-                                             (concatenate 'string
-                                                          (subseq sid 0 8) "...")
-                                             sid))
+                (gethash "session" ht) (%session-display-id (worker-session-id w))
                 (gethash "tcp_port" ht) (worker-tcp-port w)
                 (gethash "pid" ht) (worker-pid w)
                 (gethash "state" ht) (string-downcase
@@ -2180,7 +2181,7 @@ max_pool_size, warmup_target, workers (vector of per-worker hashes)."
             (gethash "workers" info) workers)
       (with-lock-held (*pool-lock*)
         (setf (gethash "init_owner_session" info)
-                (and *runtime-owner* (car *runtime-owner*))
+                (%session-display-id (car *runtime-owner*))
               (gethash "init_owner_worker" info)
                 (let ((owner-worker (cdr *runtime-owner*)))
                   (and owner-worker (worker-id owner-worker)))

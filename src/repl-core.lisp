@@ -16,6 +16,7 @@
                 #:request-debugger-escape-error-display-text)
   (:import-from #:cl-mcp/src/utils/bounded-stream
                 #:make-bounded-output-stream
+                #:prin1-string-prefix
                 #:bounded-output-string)
   (:import-from #:cl-mcp/src/frame-inspector
                 #:capture-error-context
@@ -244,15 +245,15 @@ NIL `package-name` is the reliable liveness test."
        (package-name package)
        t))
 
-(defun %safe-prin1-to-string (value)
-  "Print VALUE with `prin1-to-string`, degrading to a placeholder on a
-SERIOUS-CONDITION.
+(defun %safe-prin1-to-string (value max-output-length)
+  "Print VALUE, retaining one character past MAX-OUTPUT-LENGTH for the
+truncation check. Degrade to a placeholder on a SERIOUS-CONDITION.
 The result-printing block of `%do-repl-eval` sits outside its HANDLER-BIND, so a
 printer SERIOUS-CONDITION signalled here would otherwise escape `repl-eval`
 entirely.  This is deliberately not a generic CONDITION handler: ordinary
 condition signaling, warnings, and restart protocols retain their normal
 semantics."
-  (handler-case (prin1-to-string value)
+  (handler-case (prin1-string-prefix value (and max-output-length (1+ max-output-length)))
     (serious-condition ()
       (or (ignore-errors (format nil "#<unprintable ~A>" (type-of value)))
           "#<unprintable>"))))
@@ -390,7 +391,8 @@ ERROR-CONTEXT is a plist with structured error info when an error occurs, NIL ot
           (*print-pretty* t)
           (*print-right-margin* 100)
           (*print-circle* t))
-      (values (%truncate-output (%safe-prin1-to-string last-value) max-output-length)
+      (values (%truncate-output (%safe-prin1-to-string last-value max-output-length)
+                                max-output-length)
               last-value
               (%captured-output stdout)
               (%captured-output stderr)

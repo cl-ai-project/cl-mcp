@@ -1871,8 +1871,9 @@ Output fields:
   not stop, as of that worker's last answer; the text shows it when non-zero)
 - With per-worker initialization, each assigned worker reports `init_state` (`initializing`,
   `running`, or `failed`) and `last_init_error` (an error message on failure).
-- `init_owner_session`, `init_owner_worker`, `init_disabled`, `init_failures`: the state of the
-  worker init hook (see the README); the text prints an `Init hook:` line when any is set
+- `init_owner_session` identifies the init hook's owner using the same eight-character prefix
+  shown for workers. It is null when the hook has no owner. `init_owner_worker`,
+  `init_disabled`, and `init_failures` report the worker ID, disabled state, and failure count.
 
 When `pool_running` is false, `workers` is empty and the counts are 0.
 

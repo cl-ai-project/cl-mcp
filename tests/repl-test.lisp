@@ -190,6 +190,27 @@
       (ok (string= stdout ""))
       (ok (string= stderr "")))))
 
+(defclass counted-result ()
+  ((writes :initform 0 :accessor result-writes)))
+
+(defmethod print-object ((value counted-result) stream)
+  ;; SBCL can first call this printer to discover shared objects. Count the
+  ;; writes of the final rendering pass, whose stream receives the result.
+  (setf (result-writes value) 0)
+  (dotimes (i 32)
+    (incf (result-writes value))
+    (write-char #\x stream)))
+
+(deftest repl-eval-stops-printing-at-the-output-limit
+  (dolist (limit '(0 3 32))
+    (multiple-value-bind (printed value stdout stderr context)
+        (repl-eval "(make-instance 'counted-result)"
+                   :package "CL-MCP/TESTS/REPL-TEST" :max-output-length limit)
+      (ok (string= printed (concatenate 'string (make-string limit :initial-element #\x)
+                                        (if (< limit 32) "...(truncated)" ""))))
+      (ok (= (result-writes value) (min 32 (1+ limit))))
+      (ok (and (string= "" stdout) (string= "" stderr) (null context))))))
+
 (deftest repl-eval-captures-compiler-warnings
   (testing "compiler warnings are routed to stderr"
     (let* ((fn (gensym "WARN-FN-"))

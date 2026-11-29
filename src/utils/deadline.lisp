@@ -39,7 +39,7 @@
 (declaim (optimize (debug 3) (safety 3)))
 
 (defparameter *poll-interval* 0.05d0
-  "Seconds between liveness checks while waiting on a deadline thread.")
+  "Seconds between WAIT-UNTIL checks and the rounding unit for deadline waits.")
 
 (defparameter *unwind-grace-seconds* 0.5d0
   "Seconds allowed for a cooperative unwind before the thread is destroyed.
@@ -127,23 +127,22 @@ one and too little on a loaded one."
         (sleep (min interval remaining))))))
 
 (defun %wait-until-dead (thread seconds)
-  "Poll until THREAD is gone or SECONDS elapse.  Returns true when it is gone.
-
-Deliberately not WAIT-UNTIL: this sleeps whole *POLL-INTERVAL*s, so a deadline
-shorter than one interval effectively rounds up to it, and work finishing
-within that slack is returned as a result rather than a timeout
-(system-loader-test's timeout-returns-completed-work relies on it).
-WAIT-UNTIL trims its last sleep to the deadline and would report that work as
-timed out."
-  (let ((deadline (+ (get-internal-real-time)
-                     (round (* seconds internal-time-units-per-second)))))
-    (loop while (and (thread-alive-p thread)
-                     (< (get-internal-real-time) deadline))
-          do (sleep *poll-interval*))
-    (not (thread-alive-p thread))))
+  "Wait for THREAD to exit or the rounded-up time budget to elapse."
+  (when (plusp seconds)
+    ;; Keep the window in which the old whole-interval waits accepted
+    ;; completed work. JOIN-THREAD wakes as soon as the thread exits.
+    (let ((budget (if (plusp *poll-interval*)
+                      (* (ceiling seconds *poll-interval*) *poll-interval*)
+                      seconds)))
+      ;; DEFAULT handles both a join timeout and an aborted thread. The
+      ;; supervisor checks liveness and the separately published outcome.
+      (sb-thread:join-thread thread :timeout budget :default nil))))
 
 (defun call-with-deadline-thread (thunk timeout-seconds &key (name "mcp-deadline"))
-  "Run THUNK on a dedicated thread and answer within TIMEOUT-SECONDS.
+  "Run THUNK on a dedicated thread with a TIMEOUT-SECONDS budget.
+
+The wait wakes at thread exit. The budget rounds up to a whole
+*POLL-INTERVAL* to preserve the completion window before deadline cleanup.
 
 Returns three values:
   RESULT  the list of THUNK's values on :OK, TIMEOUT-SECONDS on :TIMEOUT,

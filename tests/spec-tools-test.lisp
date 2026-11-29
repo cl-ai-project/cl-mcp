@@ -25,7 +25,7 @@
                 #:*enabled-tool-groups*
                 #:parse-tool-groups
                 #:disabled-tool-group)
-  (:import-from #:yason #:parse))
+  (:shadowing-import-from #:cl-mcp/tests/client-json #:parse))
 
 (in-package #:cl-mcp/tests/spec-tools-test)
 

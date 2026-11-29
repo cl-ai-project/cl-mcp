@@ -25,6 +25,8 @@
   :depends-on ("alexandria"
                "cl-ppcre"
                "yason"
+               "quri"
+               "ironclad"
                "usocket"
                "bordeaux-threads"
                "eclector"

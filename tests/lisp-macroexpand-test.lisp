@@ -236,6 +236,28 @@ the tests below see only what this run interns: otherwise, in a reused image,
       (ok truncated-p)
       (ok (search "...(truncated)" printed)))))
 
+(defclass partial-expansion () ())
+
+(defmethod print-object ((value partial-expansion) stream)
+  (write-string "0123456789" stream :start 2 :end 8)
+  (error "expansion printer reached its end"))
+
+(defmacro partial-expansion-macro ()
+  (make-instance 'partial-expansion))
+
+(deftest macroexpand-stops-printing-at-the-output-limit
+  (dolist (limit '(0 3))
+    (multiple-value-bind (printed expanded-p steps truncated-p)
+        (macroexpand-source "(partial-expansion-macro)" :package *fixture-package*
+                            :max-output-length limit)
+      (ok (equal printed (concatenate 'string (subseq "234567" 0 limit) "...(truncated)")))
+      (ok (and expanded-p (= 1 steps) truncated-p))))
+  (testing "a real printer error before overflow belongs to its entry"
+    (let ((entries (macroexpand-forms '(("bad" . "(partial-expansion-macro)") ("ok" . "42"))
+                                      :package *fixture-package* :max-output-length 6)))
+      (ok (search "expansion printer reached its end" (getf (first entries) :error)))
+      (ok (equal "42" (getf (second entries) :printed))))))
+
 (deftest macroexpand-source-rejects-unknown-level
   (testing "an unknown level is rejected instead of silently defaulting"
     (ok (handler-case

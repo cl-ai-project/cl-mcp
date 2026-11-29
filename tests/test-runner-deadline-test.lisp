@@ -178,6 +178,23 @@
       (ok (eq :ok status))
       (ok (eq :done result)))))
 
+(deftest deadline-wakes-when-the-run-finishes
+  ;; Stretch the old polling interval so the test does not require
+  ;; distinguishing millisecond timings on a busy runner.
+  (let ((cl-mcp/src/utils/deadline:*poll-interval* 10)
+        (start (get-internal-real-time)))
+    (multiple-value-bind (result status leaked)
+        (call-with-deadline-thread
+         (lambda ()
+           (sleep 0.1)
+           (values :complete :also))
+         15)
+      (ok (equal '(:complete :also) result))
+      (ok (eq :ok status))
+      (ok (not leaked))
+      (ok (< (- (get-internal-real-time) start) (* 5 internal-time-units-per-second))
+          "the supervisor wakes before a polling interval elapses"))))
+
 (deftest deadline-runs-off-the-calling-thread
   (testing "the run executes on its own thread"
     (let ((caller (current-thread)))
