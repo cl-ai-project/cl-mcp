@@ -1,13 +1,18 @@
-;;;; Run in a fresh SBCL so loading the framing FASL really upgrades the old class.
+;;;; Run in a fresh SBCL so loading the framing FASL upgrades the old condition.
 (require :asdf)
 
-(defpackage #:cl-mcp/src/worker-client
+;;; Recreate the legacy symbol identities without loading the worker client.
+(uiop:ensure-package '#:cl-mcp/src/worker-client
+                     :use '(#:cl)
+                     :export '(#:line-too-long)
+                     :intern '(#:limit #:line-too-long-limit))
+
+(defpackage #:cl-mcp/tests/fixtures/line-too-long-upgrade
   (:use #:cl)
-  (:export #:line-too-long))
+  (:import-from #:cl-mcp/src/worker-client #:line-too-long #:limit #:line-too-long-limit))
 
-(in-package #:cl-mcp/src/worker-client)
+(in-package #:cl-mcp/tests/fixtures/line-too-long-upgrade)
 
-;; The condition layout in worker-client before the framing split.
 (define-condition line-too-long (error)
   ((limit :initarg :limit :reader line-too-long-limit)))
 
@@ -20,5 +25,6 @@
   (load (uiop:parse-native-namestring (first (uiop:command-line-arguments))))
   (flet ((report-at (limit)
            (princ-to-string (make-condition 'line-too-long :limit limit))))
+    (assert (not (string= (report-at 8) (report-at 11))))
     (assert (string= (report-at 8) (princ-to-string changed)))
     (assert (string= (report-at 11) (princ-to-string initialized-later)))))

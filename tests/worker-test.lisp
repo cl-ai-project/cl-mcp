@@ -1343,7 +1343,7 @@ writes) rather than raw with-open-file."
 
 (deftest line-too-long-retains-reinitialized-limits-on-upgrade
   (let* ((fixture (asdf:system-relative-pathname
-                   "cl-mcp" "tests/fixtures/upgrade-line-too-long.lisp"))
+                   "cl-mcp" "tests/fixtures/line-too-long-upgrade.lisp"))
          (component (asdf:find-component "cl-mcp/src/wire/framing" "lisp"))
          (fasl (first (asdf:output-files 'asdf:compile-op component))))
     (multiple-value-bind (output stderr status)
