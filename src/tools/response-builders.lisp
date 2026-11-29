@@ -10,7 +10,7 @@
                 #:make-ht #:text-content #:json-bool)
   (:import-from #:cl-mcp/src/object-registry
                 #:inspectable-p #:register-object)
-  (:import-from #:cl-mcp/src/inspect
+  (:import-from #:cl-mcp/src/inspect-core
                 #:generate-result-preview
                 #:format-inspect-elements)
   (:import-from #:cl-mcp/src/utils/sanitize
