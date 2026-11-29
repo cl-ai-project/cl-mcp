@@ -92,6 +92,7 @@
       (assert (fboundp (read-from-string "cl-mcp/src/project-scaffold:write-scaffold"))))
     (assert (eq package (symbol-package (first read-form))))
     (asdf:load-system system)
+    (asdf:load-system system :force t)
     (assert (eq (find-symbol "DEFINE-TOOL" package)
                 (find-symbol "DEFINE-TOOL" "CL-MCP/SRC/TOOLS/DEFINE-TOOL")))
     (assert (eq (second read-form) (find-symbol "SOURCE-READER-LOCAL" package)))

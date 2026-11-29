@@ -56,8 +56,7 @@
       (let* ((result (gethash "result" (%fixture-call)))
              (content (gethash "content" result)))
         (ok (equal "hello from attached Lisp" (gethash "text" (aref content 0)))))
-      (asdf/session:with-asdf-session (:override t :override-cache t)
-        (asdf:load-system "cl-mcp/tests/fixtures/extension-parent" :force t))
+      (load (asdf:system-relative-pathname "cl-mcp" "tests/fixtures/extension-parent.lisp"))
       (ok (= 1 (count "fixture-greet" (%fixture-names) :test #'equal)))
       (ok (= 1 (count "Use fixture-greet to greet this session."
                       (cl-mcp/src/tools/registry:enabled-tool-group-instructions)

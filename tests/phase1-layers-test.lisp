@@ -73,8 +73,7 @@
   (let ((symbols '(cl-mcp:clhs-lookup cl-mcp:project-scaffold
                    cl-mcp:spec-list cl-mcp:spec-symbol cl-mcp:spec-describe
                    cl-mcp:spec-check cl-mcp:spec-check-input cl-mcp:spec-check-batch)))
-    (asdf/session:with-asdf-session (:override t :override-cache t)
-      (asdf:load-system "cl-mcp/extension-api" :force t))
+    (load (asdf:system-relative-pathname "cl-mcp" "src/extension-api.lisp"))
     (dolist (symbol symbols)
       (ok (eq symbol (find-symbol (symbol-name symbol) '#:cl-mcp)))))
   #+sbcl
