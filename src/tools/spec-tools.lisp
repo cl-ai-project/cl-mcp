@@ -17,7 +17,7 @@
 ;;;; return.  Enable with MCP_ENABLE_TOOL_GROUPS=cl-spec or
 ;;;; (cl-mcp:run :tool-groups (list :cl-spec)).
 
-(defpackage #:cl-mcp/src/tools/spec-tools
+(uiop:define-package #:cl-mcp/src/tools/spec-tools
   (:use #:cl)
   (:import-from #:cl-mcp/src/tools/define-tool
                 #:define-tool)

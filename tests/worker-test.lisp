@@ -198,6 +198,55 @@
                      (ignore-errors (usocket:socket-close socket)))))
             (stop-server server))))))
 
+(deftest worker-reports-the-number-of-installed-methods
+  (let* ((server (cl-mcp/src/worker/server::%make-worker-server))
+         (log (with-output-to-string (stream)
+                (let ((cl-mcp/src/log:*log-level* :info)
+                      (cl-mcp/src/log:*log-stream* stream))
+                  (register-all-handlers server))))
+         (event (yason:parse log))
+         (methods (cl-mcp/src/worker/server::worker-server-methods server)))
+    (ok (equal "worker.handlers.registered" (gethash "event" event)))
+    (ok (gethash "worker/eval" methods))
+    (ok (= (hash-table-count methods) (gethash "count" event)))))
+
+(deftest worker-core-methods-are-reserved-before-a-provider-loads
+  (let ((server (cl-mcp/src/worker/server::%make-worker-server))
+        (manifest (uiop:getenv "MCP_WORKER_METHOD_SYSTEMS"))
+        (cl-mcp/extensions::*extensions* nil))
+    ;; Use only the core table regardless of the manifest of a test runner's own worker.
+    (unwind-protect
+         (progn (setf (uiop:getenv "MCP_WORKER_METHOD_SYSTEMS") "{}")
+                (register-all-handlers server))
+      (%restore-env "MCP_WORKER_METHOD_SYSTEMS" manifest))
+    (let ((methods (cl-mcp/src/worker/server::worker-server-methods server)))
+      ;; Authentication is dispatched directly. The listener constructor installs ping.
+      (dolist (method (list* "worker/authenticate" "worker/ping"
+                             (loop for name being the hash-keys of methods collect name)))
+        (ok (handler-case
+                (progn (cl-mcp/extensions:register-extension
+                        :collision :parent-system "parent" :worker-system "worker"
+                        :worker-methods (list method))
+                       nil)
+              (error () t))
+            method)))))
+
+(deftest worker-extension-registration-can-recover-and-reload
+  (let* ((method "worker/recover-registration")
+         (system "cl-mcp/src/tools/helpers")
+         (systems (make-hash-table :test 'equal))
+         (cl-mcp/src/worker/handlers::*extension-handlers* (make-hash-table :test 'equal))
+         (dispatch (cl-mcp/src/worker/handlers::%extension-handler method system systems)))
+    (ok (handler-case (progn (funcall dispatch nil) nil)
+          (error (condition) (search method (princ-to-string condition)))))
+    (ok (null (gethash system systems))
+        "An incomplete provider can be loaded again on the next request")
+    (cl-mcp/src/worker/handlers:register-worker-handler method #'identity)
+    (ok (equal 7 (funcall dispatch 7)))
+    (cl-mcp/src/worker/handlers:register-worker-handler method #'list)
+    (ok (equal '(8) (funcall dispatch 8))
+        "The existing worker uses the handler installed by a reload")))
+
 (deftest worker-server-returns-method-not-found-for-unknown
   (testing "unknown method returns JSON-RPC error -32601"
     (if (not (socket-available-p))
@@ -1219,6 +1268,22 @@ Cleans up server and socket on exit. AUTHENTICATED selects post-auth tests."
                    "inherited MCP_PARENT_PID=99999 is stripped from env")))
         (%restore-env "MCP_PARENT_PID" prev)))))
 
+(deftest worker-build-env-carries-the-installed-method-catalog
+  (let* ((variable "MCP_WORKER_METHOD_SYSTEMS")
+         (previous (uiop:getenv variable))
+         (prefix (concatenate 'string variable "=")))
+    (unwind-protect
+         (progn
+           (setf (uiop:getenv variable) "{\"unregistered\":\"unregistered/system\"}")
+           (let* ((entries (remove-if-not
+                            (lambda (entry) (uiop:string-prefix-p prefix entry))
+                            (cl-mcp/src/worker-client::%build-environment "secret" 1)))
+                  (catalog (yason:parse (subseq (first entries) (length prefix)))))
+             (ok (= 1 (length entries)))
+             (ok (equal "cl-mcp/ext/cl-spec/worker" (gethash "worker/spec-list" catalog)))
+             (ok (null (gethash "unregistered" catalog)))))
+      (%restore-env variable previous))))
+
 (deftest worker-build-env-inherits-parent-env
   (testing "%build-environment inherits parent env vars (local-only tool)"
     (let ((prev-fake (uiop/os:getenv "FAKE_API_KEY_FOR_TEST")))
@@ -1269,7 +1334,7 @@ Cleans up server and socket on exit. AUTHENTICATED selects post-auth tests."
              (position-if
               (lambda (s)
                 (and (stringp s)
-                     (search "(asdf:load-system :cl-mcp/src/worker/main)" s)))
+                     (search "(asdf:load-system :cl-mcp/worker)" s)))
               args)))
       (ok require-pos
           "(require :sb-posix) appears in args")

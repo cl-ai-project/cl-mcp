@@ -4,6 +4,7 @@
   (:use #:cl)
   (:import-from #:rove #:deftest #:ok #:skip)
   (:import-from #:cl-mcp/src/object-registry #:register-object #:lookup-object)
+  (:import-from #:cl-mcp/src/tools/spec-input)
   (:import-from #:cl-mcp/src/tools/helpers #:make-ht)
   (:import-from #:cl-mcp/tests/spec-integration-test
                 #:%contracts-available-p #:%fixture-name #:with-fixture-registry)

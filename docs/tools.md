@@ -1660,6 +1660,8 @@ Use `inspect-object` for one instance's slot values, `code-describe` for a plain
 variable, and `code-find-references` for who calls a generic function.
 
 ## `clhs-lookup`
+
+Enable the `clhs` group or start `cl-mcp/compat` to use this tool.
 Look up a symbol or section in the Common Lisp HyperSpec (ANSI standard documentation).
 
 Input:
@@ -1939,6 +1941,8 @@ Example requests:
 ```
 
 ## `project-scaffold`
+
+Enable the `scaffold` group or start `cl-mcp/compat` to use this tool.
 Generate a minimal Common Lisp project skeleton under the project root. The
 generated project uses `package-inferred-system` and ships with
 `CLAUDE.md` and `AGENTS.md` instructions. Both use relative `@` includes for the
@@ -2058,11 +2062,22 @@ Continue and Zed ignore it. It is a summary; the full guides are in `prompts/`.
 
 ## Optional tool groups
 
-A tool may belong to an optional group. Grouped tools are registered like any
-other but stay out of `tools/list` and refuse calls until the group is switched
-on, so a tool that only makes sense alongside another system does not cost
-every other user a line in the tool list and a description in the model's
-context.
+The standard `cl-mcp` server starts with 22 tools. Each optional group ships as a separate
+ASDF system in this repository. Enabling a group adds its tools to `tools/list` and makes
+them callable. A fresh server or managed worker loads the providers it needs for its selection.
+
+| Group | Parent system | Additional tools |
+| --- | --- | --- |
+| `scaffold` | `cl-mcp/ext/scaffold` | `project-scaffold` |
+| `clhs` | `cl-mcp/ext/clhs` | `clhs-lookup` |
+| `cl-spec` | `cl-mcp/ext/cl-spec` | `spec-list`, `spec-symbol`, `spec-describe`, `spec-check`, `spec-check-input`, `spec-check-batch` |
+
+Loading `cl-mcp/compat` before starting the server includes `scaffold` and `clhs` by
+default. It advertises the same 24 tools as previous releases. Enabling `cl-spec` gives
+30 tools in this profile or 28 with `cl-mcp`. The Lisp package remains `cl-mcp`.
+Existing Lisp code can still call `cl-mcp:clhs-lookup` and
+`cl-mcp/src/project-scaffold:write-scaffold` directly. Each call loads its implementation
+on demand and preserves the selected MCP tool groups.
 
 Enable a group in the server's environment, which is how an MCP client
 normally launches cl-mcp:
@@ -2073,10 +2088,11 @@ normally launches cl-mcp:
     "env": { "MCP_ENABLE_TOOL_GROUPS": "cl-spec" } } } }
 ```
 
-Several groups are comma or space separated (`"cl-spec, other"`). For embedded
+Several groups are comma or space separated (`"cl-spec, scaffold"`). For embedded
 use, every server entry point takes the same setting, with the same
-supplied-p semantics `worker-pool` has — omitting it leaves whatever the
-environment set:
+startup precedence as `worker-pool`. Omit the argument to use the environment. An
+explicit `:tool-groups nil` clears that selection. The compatibility profile still includes
+its two default groups.
 
 ```lisp
 (cl-mcp:run                      :transport :stdio :tool-groups (list :cl-spec))
@@ -2086,9 +2102,39 @@ environment set:
 (cl-mcp:ensure-tcp-server-thread :port 4005        :tool-groups (list :cl-spec))
 ```
 
-Calling a tool whose group is off returns a JSON-RPC error naming the group and
-how to enable it, rather than "tool not found" — the tool is real, the setting
-is what is missing.
+Calling a known tool in a disabled group returns JSON-RPC error `-32601` with the
+group name and how to enable it. Group selection is process-wide. Configure it before
+clients connect so each client receives the matching instructions during initialization.
+
+### Registering an extension
+
+An installed Lisp system can register a group before the server starts. Give the
+parent and worker systems to ASDF through the installation's normal source registry.
+The declaration names the exact MCP tools and private worker methods each provides.
+
+```lisp
+(asdf:load-system "cl-mcp/extensions")
+(cl-mcp/extensions:register-extension
+ :my-tools :tools '("my-lookup") :parent-system "my-tools/parent"
+ :worker-methods '("worker/my-lookup") :worker-system "my-tools/worker")
+```
+
+The parent provider defines its tool with `cl-mcp/server:define-tool` or registers a
+descriptor and handler with `cl-mcp/server:register-tool`. Supply `:group :my-tools` in
+either form so reloading the provider directly preserves its ownership. It can publish guidance with
+`cl-mcp/server:register-tool-group-instructions`. A tool that runs in either execution
+mode uses `cl-mcp/server:with-proxy-dispatch`. The worker provider
+calls `(cl-mcp/worker:register-worker-handler "worker/my-lookup" #'my-lookup)` when
+loaded. Its handler accepts one JSON parameters object and returns the result payload.
+A parent-only tool can omit both worker fields from its declaration. Enable the new
+group with the same `MCP_ENABLE_TOOL_GROUPS` or `:tool-groups` setting as built-in groups.
+
+Workers receive their method catalog at startup and load the declared provider on the
+first authenticated call to its method. Configure declarations before starting the pool
+so warm workers and their replacements receive the same catalog. Each tool or worker method has
+one owner. An identical declaration can be loaded again. To change the declaration of an
+active provider, start a fresh server. The wire tests use a complete example.
+[Manifest](../tests/fixtures/extension-manifest.lisp) · [Parent](../tests/fixtures/extension-parent.lisp) · [Worker](../tests/fixtures/extension-worker.lisp)
 
 ### Group `cl-spec`
 

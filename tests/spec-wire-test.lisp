@@ -26,6 +26,7 @@
                 #:stop-tcp-server-thread)
   (:import-from #:cl-mcp/src/proxy
                 #:*use-worker-pool*)
+  (:import-from #:cl-mcp/src/tools/registry #:*enabled-tool-groups*)
   (:import-from #:cl-mcp/src/log
                 #:*log-level*)
   (:import-from #:cl-mcp/src/tools/helpers
@@ -63,18 +64,18 @@ the whole of it.")
 ;;; ------------------------------------------------------------------------
 ;;; The server
 
-(defun %start-server (worker-pool)
+(defun %start-server (worker-pool &optional (tool-groups '(:cl-spec)))
   "Start a TCP server accepting any number of sessions and return its port.
 
-The cl-spec group is switched on here, as a client's server would have it."
+TOOL-GROUPS is the explicit selection for this server."
   (let ((port nil))
     (start-tcp-server-thread :port 0 :accept-once nil
                              :worker-pool worker-pool
-                             :tool-groups (list :cl-spec)
+                             :tool-groups tool-groups
                              :on-listening (lambda (actual) (setf port actual)))
     (or port (error "The TCP server did not report a port."))))
 
-(defmacro with-wire-server ((port &key worker-pool) &body body)
+(defmacro with-wire-server ((port &key worker-pool (tool-groups ''(:cl-spec))) &body body)
   "Run BODY with PORT bound to a fresh server's port, and stop the server --
 its pool, its workers and its listener -- however BODY exits.
 
@@ -84,17 +85,20 @@ to warnings while the server runs, set rather than bound because the server
 logs from threads of its own: at the default it writes every line it sends,
 and a failure would be buried under the answers these tests read anyway."
   (let ((previous (gensym "PREVIOUS"))
-        (level (gensym "LEVEL")))
+        (level (gensym "LEVEL"))
+        (groups (gensym "GROUPS")))
     `(let ((,previous *use-worker-pool*)
-           (,level *log-level*))
+           (,level *log-level*)
+           (,groups *enabled-tool-groups*))
        (unwind-protect
             (progn
               (setf *log-level* :warn)
-              (let ((,port (%start-server ,worker-pool)))
+              (let ((,port (%start-server ,worker-pool ,tool-groups)))
                 ,@body))
          (stop-tcp-server-thread)
          (setf *use-worker-pool* ,previous
-               *log-level* ,level)))))
+               *log-level* ,level
+               *enabled-tool-groups* ,groups)))))
 
 ;;; ------------------------------------------------------------------------
 ;;; The client

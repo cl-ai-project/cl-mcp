@@ -24,6 +24,16 @@ The wire call to a disabled `spec-list` returned the existing group-specific
 JSON-RPC error. The scaffold, HyperSpec, spec-tools and protocol Rove suites
 passed 51, 16, 22 and 40 tests respectively.
 
+With the extensions separated, a fresh SBCL loaded 1 internal system for
+`cl-mcp/wire`, 2 for `cl-mcp/source`, 39 for `cl-mcp/worker`, 78 for
+`cl-mcp/server` and 79 for `cl-mcp/http`. The public source layer exposes
+the source reader. The older CST entry in the baseline also loads file tooling.
+All five new entry points excluded the optional implementations and Ironclad.
+The 24- and 30-tool compatibility catalogs matched the archived descriptors
+by name and JSON schema. The standard 22-tool server dispatched a REPL call
+through a managed worker. A clean cache with an explicit empty selection and
+`MCP_ENABLE_TOOL_GROUPS=cl-spec` contained no compiled extension implementation.
+
 ## Distribution and entry points
 
 This design proposes independent ASDF systems in this repository. A single
@@ -40,13 +50,10 @@ the worker system. Preserve existing per-file system names where callers use
 them. Keep `cl-mcp/specs` as the opt-in system that runs cl-mcp's own
 contracts.
 
-The proposed v3-compatible default keeps the existing `cl-mcp` startup
-command at 24 tools, including `project-scaffold` and `clhs-lookup`.
-Enabling `cl-spec` through the existing command-line environment or Lisp
-entry points gives 30. A minimal server exposes 22. A second distribution
-option makes the same 22 tools the default and provides a compatibility
-entry point that supplies the original 24. The public default is the
-outstanding product choice. Both options use the same extension boundary.
+The standard `cl-mcp` startup exposes 22 core tools. The compatibility
+entry point `cl-mcp/compat` includes `project-scaffold` and `clhs-lookup`,
+preserving the previous set of 24. Enabling `cl-spec` adds its six tools
+to either profile. Users can also enable scaffold and HyperSpec independently.
 
 ## Registration and activation
 

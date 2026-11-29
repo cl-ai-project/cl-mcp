@@ -5,8 +5,9 @@
 ;;;; alongside other fs-* tools. Registers itself with the tool registry
 ;;;; at load time via define-tool.
 
-(defpackage #:cl-mcp/src/project-scaffold
+(uiop:define-package #:cl-mcp/src/project-scaffold
   (:use #:cl)
+  (:import-from #:cl-mcp/extension-api)
   (:import-from #:cl-mcp/src/tools/define-tool
                 #:define-tool)
   (:import-from #:cl-mcp/src/tools/helpers
@@ -190,14 +191,8 @@ INVALID-ARGUMENT-ERROR."
       (sb-posix:rename (native-path-namestring source) (native-path-namestring archive))
       t)))
 
-(defun write-scaffold (&key name description author license destination overwrite framework)
-  "Generate a scaffold and return its target path, generated files, and framework.
-OVERWRITE replaces only a directory whose ownership and unchanged contents
-this server can verify. The old tree is renamed aside and verified again
-before the new one is published. On failure, restore the original directory.
-A successful replacement keeps the old tree under :LEFTOVER-BACKUP so
-writes through open files still have a destination. :ARCHIVED-BACKUP-ASD
-reports whether its system definition was moved out of ASDF discovery."
+(defun %write-scaffold (&key name description author license destination overwrite framework)
+  "Generate or replace the scaffold under the current project root."
   (ensure-project-root)
   (validate-project-name name)
   (validate-destination destination)
@@ -255,6 +250,7 @@ reports whether its system definition was moved out of ASDF discovery."
               (%abort-scaffold-generation scratch temp backup target))))))))
 
 (define-tool "project-scaffold"
+  :group :scaffold
   :description
   "Generate a minimal Common Lisp project skeleton under the project root.
 

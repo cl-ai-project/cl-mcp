@@ -12,7 +12,7 @@
 
 (defpackage #:cl-mcp/src/tools/all
   (:use #:cl)
-  (:documentation "Loader module that imports all tool modules for registration side effects.")
+  (:documentation "Load the core tools. Each optional group loads its own tools when enabled.")
   ;; Import tool modules to trigger their load-time register-tool calls.
   ;; These symbols are not used directly; the import triggers ASDF loading.
   (:import-from #:cl-mcp/src/repl
@@ -42,8 +42,6 @@
                 #:clgrep-search)
   (:import-from #:cl-mcp/src/inspect
                 #:inspect-object-by-id)
-  (:import-from #:cl-mcp/src/clhs
-                #:clhs-lookup)
   (:import-from #:cl-mcp/src/test-runner
                 #:run-tests)
   (:import-from #:cl-mcp/src/system-loader
@@ -52,13 +50,6 @@
                 #:pool-status)
   (:import-from #:cl-mcp/src/tools/pool-kill-worker
                 #:pool-kill-worker)
-  (:import-from #:cl-mcp/src/project-scaffold
-                #:project-scaffold)
-  (:import-from #:cl-mcp/src/tools/spec-tools
-                #:spec-list
-                #:spec-symbol
-                #:spec-describe
-                #:spec-check)
   (:import-from #:cl-mcp/src/lisp-macroexpand
                 #:lisp-macroexpand))
 

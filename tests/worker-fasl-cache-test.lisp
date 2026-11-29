@@ -322,7 +322,8 @@ machine, so this deletes every ended worker's, as a starting worker would."
 
 (defun %copy-worker-install (dir)
   (let ((source (asdf:system-source-directory :cl-mcp)))
-    (dolist (file '("cl-mcp.asd" "main.lisp" "scripts/worker-bootstrap.lisp"))
+    (dolist (file '("cl-mcp.asd" "main.lisp" "worker.lisp" "extensions.lisp"
+                    "scripts/worker-bootstrap.lisp"))
       (uiop:copy-file (merge-pathnames file source)
                       (ensure-directories-exist (merge-pathnames file dir))))
     (uiop:run-program (list "cp" "-R" (uiop:native-namestring (merge-pathnames "src" source))

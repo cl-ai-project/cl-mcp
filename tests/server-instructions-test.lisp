@@ -13,7 +13,7 @@
                 #:+instructions-budget+
                 #:+base-instructions+
                 #:server-instructions)
-  ;; Loads every tool module, so the registry below is the one the server has.
+  ;; Use the same core tool registry and optional provider lookup as the server.
   (:import-from #:cl-mcp/src/protocol
                 #:process-json-line
                 #:+supported-protocol-versions+)
@@ -65,7 +65,7 @@
         (format nil "~S is refused" group))))
 
 (defparameter *group-settings* (list '() (list "CL-SPEC"))
-  "Every combination of the groups cl-mcp ships, as *ENABLED-TOOL-GROUPS* values.")
+  "The group settings that change the built-in initialization instructions.")
 
 (defun %mentions-tool-p (text name)
   "True when TEXT names tool NAME as a word of its own, not inside a longer name."

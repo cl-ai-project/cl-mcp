@@ -115,6 +115,20 @@ tests/spec-integration-test.lisp follows, carried into the worker."
         ((not (%cl-spec-resolvable-p))
          "cl-spec/check-it is not on this image's ASDF source registry")))
 
+(deftest worker-loads-the-spec-adapter-on-demand
+  (if (not (spawn-available-p))
+      (skip "no ros/sbcl available to spawn a worker")
+      (let ((*use-worker-pool* t)
+            (*current-session-id* "spec-worker-lazy-session")
+            (probe "(if (find-package \"CL-MCP/SRC/TOOLS/SPEC-ENTRY\")
+                        :adapter-loaded :adapter-absent)"))
+        (with-pool ()
+          (ok (string-equal ":adapter-absent" (%text (%eval-in-worker probe))))
+          (let ((result (proxy-to-worker 3 "worker/spec-list" (make-ht))))
+            (ok (equal "cl-spec-not-loaded" (gethash "status" result)))
+            (ok (%json-false-p (gethash "cl_spec_loaded" (gethash "environment" result)))))
+          (ok (string-equal ":adapter-loaded" (%text (%eval-in-worker probe))))))))
+
 (deftest spec-tools-see-what-this-session-loaded
   (let ((reason (%skip-reason)))
     (if reason
