@@ -18,8 +18,8 @@
   (:import-from #:usocket)
   (:import-from #:cl-mcp/src/utils/random #:generate-random-hex-string)
   (:import-from #:cl-mcp/src/utils/nesting #:json-too-deep-p #:+max-json-nesting+)
-  (:shadowing-import-from #:cl-mcp/src/wire/framing
-                         #:%read-line-limited #:+max-json-line-bytes+ #:line-too-long)
+  (:import-from #:cl-mcp/src/wire/framing
+                #:%read-line-limited #:+max-json-line-bytes+ #:line-too-long)
   (:import-from #:cl-mcp/src/utils/sanitize #:decode-json-text #:encode-json-line)
   (:import-from #:cl-mcp/src/utils/deadline
                 #:*retired-leaked-thread-reason*

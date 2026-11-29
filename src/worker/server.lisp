@@ -20,9 +20,9 @@
                 #:request-debugger-result-status
                 #:request-debugger-result-values
                 #:request-debugger-result-error)
-  (:shadowing-import-from #:cl-mcp/src/wire/framing
-                         #:%read-line-limited
-                         #:+max-json-line-bytes+)
+  (:import-from #:cl-mcp/src/wire/framing
+                #:%read-line-limited
+                #:+max-json-line-bytes+)
   (:import-from #:usocket)
   (:export #:worker-server
            #:make-worker-server

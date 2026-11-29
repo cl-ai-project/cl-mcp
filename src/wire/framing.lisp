@@ -2,8 +2,10 @@
 ;;;;
 ;;;; JSON-RPC line framing shared by the server transports and worker.
 
-(defpackage #:cl-mcp/src/wire/framing
+(uiop:define-package #:cl-mcp/src/wire/framing
   (:use #:cl)
+  ;; Old images may already have compiled handlers for LINE-TOO-LONG.
+  (:recycle #:cl-mcp/src/wire/framing #:cl-mcp/src/worker-client)
   (:export #:%read-line-limited #:+max-json-line-bytes+ #:line-too-long))
 
 (in-package #:cl-mcp/src/wire/framing)

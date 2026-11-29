@@ -14,9 +14,9 @@
                 #:initialize-pool #:shutdown-pool #:%warn-if-init-without-pool)
   (:import-from #:cl-mcp/src/tcp #:serve-tcp)
   (:import-from #:cl-mcp/src/project-root #:forget-session-project-root)
-  (:shadowing-import-from #:cl-mcp/src/wire/framing
-                         #:%read-line-limited #:+max-json-line-bytes+
-                         #:line-too-long)
+  (:import-from #:cl-mcp/src/wire/framing
+                #:%read-line-limited #:+max-json-line-bytes+
+                #:line-too-long)
   (:export #:run))
 
 (in-package #:cl-mcp/src/run)
