@@ -22,7 +22,7 @@
   (:import-from #:cl-mcp/src/tools/define-tool
                 #:define-tool)
   (:import-from #:cl-mcp/src/tools/helpers
-                #:make-ht #:result)
+                #:make-ht)
   (:import-from #:cl-mcp/src/tools/spec-input #:spec-input-response)
   (:import-from #:cl-mcp/src/tools/spec-batch #:spec-batch-response)
   (:import-from #:cl-mcp/src/tools/spec-entry
@@ -32,8 +32,10 @@
                 #:spec-check-response)
   (:import-from #:cl-mcp/src/tools/registry
                 #:register-tool-group-instructions)
-  (:import-from #:cl-mcp/src/proxy
-                #:with-proxy-dispatch)
+  (:import-from #:cl-mcp/src/tools/spec-setup #:dispatch-spec-call)
+  (:import-from #:cl-mcp/src/tools/spec-response-builders
+                #:build-spec-list-response #:build-spec-symbol-response
+                #:build-spec-describe-response)
   (:export #:spec-list
            #:spec-symbol
            #:spec-describe
@@ -123,8 +125,8 @@ package's external symbols, including re-exports.")
                          "tag" tag
                          "limit" limit
                          "timeout_seconds" timeout-seconds)))
-    (with-proxy-dispatch (id "worker/spec-list" params)
-      (result id (spec-list-response params)))))
+    (dispatch-spec-call id "worker/spec-list" params #'spec-list-response
+                        #'build-spec-list-response)))
 
 (define-tool "spec-symbol"
   :group :cl-spec
@@ -173,8 +175,8 @@ every property about a symbol is bounded work, but not free."))
                          "package" package
                          "include_runtime" include-runtime
                          "timeout_seconds" timeout-seconds)))
-    (with-proxy-dispatch (id "worker/spec-symbol" params)
-      (result id (spec-symbol-response params)))))
+    (dispatch-spec-call id "worker/spec-symbol" params #'spec-symbol-response
+                        #'build-spec-symbol-response)))
 
 (define-tool "spec-describe"
   :group :cl-spec
@@ -244,8 +246,8 @@ Examples:
                          "case" case
                          "max_chars" max-chars
                          "timeout_seconds" timeout-seconds)))
-    (with-proxy-dispatch (id "worker/spec-describe" params)
-      (result id (spec-describe-response params)))))
+    (dispatch-spec-call id "worker/spec-describe" params #'spec-describe-response
+                        #'build-spec-describe-response)))
 
 (define-tool "spec-check"
   :group :cl-spec
@@ -579,8 +581,7 @@ budget of 0 or less runs nothing, and every result comes back not-run")
                          "expect_definition_digest" expect-definition-digest
                          "timeout_seconds" timeout-seconds
                          "max_value_chars" max-value-chars)))
-    (with-proxy-dispatch (id "worker/spec-check" params)
-      (result id (spec-check-response params)))))
+    (dispatch-spec-call id "worker/spec-check" params #'spec-check-response)))
 
 (define-tool "spec-check-input"
   :group :cl-spec
@@ -599,8 +600,7 @@ Read selected_case, outcome, failure_phase and the fixture lifecycle for this on
          (timeout-seconds :type :integer :description "Whole-call deadline in seconds")
          (max-value-chars :type :integer :description "Maximum printed characters for a value"))
   :body
-  (with-proxy-dispatch (id "worker/spec-check-input" args)
-    (result id (spec-input-response args))))
+  (dispatch-spec-call id "worker/spec-check-input" args #'spec-input-response))
 
 (define-tool "spec-check-batch"
   :group :cl-spec
@@ -622,5 +622,4 @@ Completed items survive a timeout and remaining items are marked not-run."
          (timeout-seconds :type :number :description "Shared deadline in seconds")
          (max-value-chars :type :integer :description "Maximum printed characters for a value"))
   :body
-  (with-proxy-dispatch (id "worker/spec-check-batch" args)
-    (result id (spec-batch-response args))))
+  (dispatch-spec-call id "worker/spec-check-batch" args #'spec-batch-response))

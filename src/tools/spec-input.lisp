@@ -182,7 +182,7 @@ previous registry generation. Obtain a current handle in this session."))
       (return-from %run-input
         (%message :unsupported (format nil "The loaded cl-spec must provide ~A and ~A."
                                        runner reader) :input-kind input-kind)))
-    (multiple-value-bind (value status leaked)
+    (multiple-value-bind (value status leaked unstarted)
         (call-with-check-deadline
          (lambda ()
            (progv specials bindings
@@ -198,6 +198,12 @@ previous registry generation. Obtain a current handle in this session."))
                  (serious-condition (condition)
                    (%input-error api condition input-kind max-chars))))))
          seconds :name "mcp-spec-input" :wrapper wrapper)
+      (when unstarted
+        (let ((response (%message :not-run "The budget expired before the concrete check started."
+                                  :input-kind input-kind)))
+          (setf (gethash "worker_reuse" response) (if leaked "unsafe" "safe")
+                (gethash "thread_leaked" response) (json-bool leaked))
+          (return-from %run-input response)))
       (ecase status
         (:ok (first value))
         (:error

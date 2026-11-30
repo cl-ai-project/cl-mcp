@@ -5,7 +5,8 @@
   (:import-from #:bordeaux-threads #:current-thread)
   (:import-from #:cl-mcp/src/object-registry #:*object-registry*)
   (:import-from #:cl-mcp/src/spec-adapter-core #:resolve-symbol-designator)
-  (:import-from #:cl-mcp/src/utils/deadline #:call-with-deadline-thread)
+  (:import-from #:cl-mcp/src/utils/deadline
+                #:call-with-deadline-thread #:remaining-deadline-seconds)
   (:import-from #:cl-mcp/src/utils/bounded-stream
                 #:make-bounded-output-stream #:bounded-output-string)
   (:import-from #:cl-mcp/src/utils/request-debugger-boundary
@@ -98,12 +99,14 @@
 
 The wrapper covers the request, including discovery, running and rendering.
 Nested checks run in its dynamic extent under the same outer deadline."
+  (when (and (realp seconds) (plusp seconds) (zerop (remaining-deadline-seconds seconds)))
+    (return-from call-with-check-deadline (values seconds :timeout nil :not-started)))
   (cond
     (wrapper
      ;; A wrapping request always has a deadline. A caller may have spent
      ;; the final part of its budget between selecting and starting a batch.
      (unless (and (realp seconds) (plusp seconds))
-       (return-from call-with-check-deadline (values seconds :timeout nil)))
+       (return-from call-with-check-deadline (values seconds :timeout nil :not-started)))
      (let* ((specials (%cl-spec-runtime-specials))
             (settings (mapcar #'symbol-value specials))
             (registry *object-registry*))

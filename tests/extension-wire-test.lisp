@@ -5,7 +5,7 @@
   (:import-from #:cl-mcp/src/tools/registry #:set-enabled-tool-groups)
   (:import-from #:cl-mcp/tests/spec-wire-test
                 #:with-wire-server #:with-session #:%request #:%tool #:%tool-names)
-  (:import-from #:cl-mcp/specs/spec-response-fixtures #:json-at #:json-true-p))
+  (:import-from #:cl-mcp/specs/spec-response-fixtures #:json-at #:json-true-p #:json-false-p))
 
 (in-package #:cl-mcp/tests/extension-wire-test)
 
@@ -52,3 +52,55 @@
   (with-wire-server (port :worker-pool nil :tool-groups '(:fixture-extension))
     (with-session (client port)
       (ok (equal "hello from attached Lisp" (worker-greeting client))))))
+
+(deftest a-busy-worker-reports-unstarted-spec-tools
+  (with-wire-server (port :worker-pool t :tool-groups '(:cl-spec))
+    (with-session (client port)
+      (%tool client "repl-eval" "code"
+             "(progn
+                (defparameter cl-user::*setup-release* (bt:make-semaphore))
+                (defparameter cl-user::*setup-thread*
+                  (let ((ready (bt:make-semaphore)))
+                    (prog1 (bt:make-thread
+                            (lambda ()
+                              (cl-mcp/src/worker/init-hook:with-asdf-load-lock
+                                (bt:signal-semaphore ready)
+                                (bt:wait-on-semaphore cl-user::*setup-release* :timeout 90)))
+                            :name \"mcp-worker-init\")
+                      (bt:wait-on-semaphore ready))))
+                :ready)")
+      (unwind-protect
+           (flet ((call (tool &rest args)
+                    (apply #'%tool client tool "timeout_seconds" 1 args)))
+             (let* ((check (call "spec-check" "property" "USER-PROJECT::SLOW"))
+                    (rows (json-at check "results"))
+                    (row (and (plusp (length rows)) (aref rows 0))))
+               (ok (equal "incomplete" (json-at check "status")))
+               (ok (equal "explicit" (json-at check "selection" "mode")))
+               (ok (equal "not-run" (json-at row "status")))
+               (ok (equal "budget-exhausted" (json-at row "reason")))
+               (ok (equal "USER-PROJECT::SLOW" (json-at row "property" "qualified")))
+               (ok (equal "safe" (json-at check "worker_reuse")))
+               (ok (equal "not-executed" (json-at check "execution_status")))
+               (ok (= 1 (json-at check "timeout_seconds")))
+               (ok (json-false-p (json-at check "verified"))))
+             (let ((batch (call "spec-check-batch" "functions" #("APP::FOO" "APP::FOO")
+                                "properties" #("APP::SLOW"))))
+               (ok (equal "incomplete" (json-at batch "status")))
+               (ok (eql 2 (json-at batch "counts" "not_run")))
+               (ok (equal "safe" (json-at batch "worker_reuse"))))
+             (let ((discovery (call "spec-check-batch" "symbol" "APP::FOO")))
+               (ok (equal "timeout" (json-at discovery "status")))
+               (ok (json-false-p (json-at discovery "selection_complete"))))
+             (let ((input (call "spec-check-input" "function" "APP::FOO" "arguments" #())))
+               (ok (equal "single-input" (json-at input "scope")))
+               (ok (equal "not-executed" (json-at input "execution_status")))
+               (ok (equal "safe" (json-at input "worker_reuse"))))
+             (dolist (spec '(("spec-list") ("spec-symbol" "symbol" "CL:CAR")
+                             ("spec-describe" "kind" "property" "name" "APP::SLOW")))
+               (let ((read (apply #'call spec)))
+                 (ok (equal "timeout" (json-at read "status")) (first spec))
+                 (ok (equal "safe" (json-at read "worker_reuse"))))))
+        (%tool client "repl-eval" "code"
+               "(progn (bt:signal-semaphore cl-user::*setup-release*)
+                       (bt:join-thread cl-user::*setup-thread*) :released)")))))

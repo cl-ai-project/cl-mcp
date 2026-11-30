@@ -35,6 +35,7 @@
                 #:measured-case-report)
   (:import-from #:cl-mcp/src/object-registry
                 #:register-object)
+  (:import-from #:cl-mcp/src/utils/deadline #:remaining-deadline-seconds)
   (:import-from #:cl-mcp/src/utils/bounded-stream
                 #:make-bounded-output-stream
                 #:bounded-output-string)
@@ -2281,6 +2282,21 @@ reproduction that was in fact faithful."
   (/ (float (- (get-internal-real-time) start))
      internal-time-units-per-second))
 
+(defun %unstarted-check (property kind trials digest &optional (message +budget-exhausted-message+))
+  "Describe a selected PROPERTY that could not begin before its whole-call deadline."
+  (list :property property
+        :kind kind
+        :status :not-run
+        :reason :budget-exhausted
+        :trials trials
+        :definition-digest (getf digest :value)
+        :definition-digest-covers (getf digest :covers)
+        :definition-digest-complete (getf digest :complete)
+        :definition-match :not-checked
+        :counterexample-status :not-run
+        :shrink-status :not-run
+        :message message))
+
 (defun %run-one (api name registry kind profile seed trials digest expected-digest
                  remaining max-value-chars backend facts)
   "Run property or contract NAME within REMAINING seconds and return its plist.
@@ -2300,18 +2316,7 @@ cl-spec's specials are PROGV-bound inside the thread.  RUN-PROPERTY reads
 bindings, so without this a caller who rebound the backend would have the
 budget computed from one backend and the trials run under another."
   (if (< remaining *minimum-run-budget-seconds*)
-      (list :property (symbol-data name)
-            :kind kind
-            :status :not-run
-            :reason :budget-exhausted
-            :trials trials
-            :definition-digest (getf digest :value)
-            :definition-digest-covers (getf digest :covers)
-            :definition-digest-complete (getf digest :complete)
-            :definition-match :not-checked
-            :counterexample-status :not-run
-            :shrink-status :not-run
-            :message +budget-exhausted-message+)
+      (%unstarted-check (symbol-data name) kind trials digest)
       (let* ((bindings
                (remove nil
                        (list (let ((symbol (api-special api :generator-backend)))
@@ -2320,7 +2325,7 @@ budget computed from one backend and the trials run under another."
                                (when symbol (cons symbol registry))))))
              (names (mapcar #'car bindings))
              (settings (mapcar #'cdr bindings)))
-        (multiple-value-bind (value status leaked)
+        (multiple-value-bind (value status leaked unstarted)
             (call-with-check-deadline
              (lambda ()
                (progv names settings
@@ -2343,6 +2348,10 @@ budget computed from one backend and the trials run under another."
                                 max-value-chars facts)))
              remaining
              :name "mcp-spec-check")
+          (when unstarted
+            (return-from %run-one
+              (list* :thread-leaked leaked
+                     (%unstarted-check (symbol-data name) kind trials digest))))
           (ecase status
             (:ok (first value))
             (:timeout
@@ -2803,7 +2812,8 @@ anything holds."
                               (digest (append (%digest-facts api name registry facts)
                                               (list :covers
                                                     (if (eq kind :contract) :contract :property))))
-                              (remaining (- budget (%elapsed-since start)))
+                              (remaining (remaining-deadline-seconds
+                                          (- budget (%elapsed-since start))))
                               (result (%run-one api name registry kind profile-keyword seed
                                                 budget-plist digest
                                                 expect-definition-digest remaining

@@ -49,7 +49,7 @@
   (:import-from #:cl-mcp/src/tools/helpers
                 #:make-ht
                 #:text-content
-                #:arg-validation-error)
+                #:arg-validation-error #:json-bool #:transient-error)
   (:import-from #:cl-mcp/src/tools/response-builders
                 #:build-eval-response
                 #:build-load-system-response
@@ -485,15 +485,20 @@ Loading a provider again replaces its previous handler."
   (check-type handler function)
   (setf (gethash method *extension-handlers*) handler))
 
+(defun %extension-setup-timeout (message budget leaked)
+  (make-ht "status" "extension-setup-timeout" "execution_status" "not-executed"
+           "timeout_seconds" (if (integerp budget) budget (float budget 1d0))
+           "worker_reuse" (if leaked "unsafe" "safe") "thread_leaked" (json-bool leaked)
+           "content" (text-content message)))
+
 (defun %call-cold-extension (method system loaded-systems params)
   ;; Loading and then running must fit in the same RPC. In particular the init thread may
   ;; hold the ASDF lock longer than the proxy will wait for a short request.
-  (let* ((budget (or (coerce-timeout-seconds
+  (let* ((provider-default (worker-method-default-timeout method system))
+         (budget (or (coerce-timeout-seconds
                       (and (hash-table-p params) (gethash "timeout_seconds" params)))
                      ;; The proxy allows 300 seconds when the caller supplies no deadline.
-                     (min 300 (or (coerce-timeout-seconds
-                                   (worker-method-default-timeout method system))
-                                  300))))
+                     (min 300 (or (coerce-timeout-seconds provider-default) 300))))
          (lock-budget (min *asdf-load-lock-timeout* (* budget 9/10)))
          (registry *extension-handlers*)
          (handler-started nil))
@@ -512,11 +517,22 @@ Loading a provider again replaces its previous handler."
                  (funcall handler params)))))
       (multiple-value-bind (result status leaked)
           (call-with-deadline-thread #'load-and-call budget
-                                     :name "mcp-worker-extension" :share-budget t)
+                                     :name "mcp-worker-extension" :share-budget t
+                                     ;; Spec providers can describe work that never started.
+                                     ;; This fits inside the proxy's 30-second transport margin.
+                                     :response-grace (if provider-default 5 0))
         (ecase status
           (:ok (values-list result))
-          (:error (error result))
+          (:error
+           (if (and provider-default (not handler-started) (typep result 'transient-error))
+               (%extension-setup-timeout (princ-to-string result) budget leaked)
+               (error result)))
           (:timeout
+           (when (and provider-default (not handler-started))
+             (return-from %call-cold-extension
+               (%extension-setup-timeout
+                (format nil "Provider ~S did not finish loading in time to run ~S." system method)
+                budget leaked)))
            (error "The first call to ~S exceeded its ~A second deadline ~A.~:[~; ~
                    Its thread could not be stopped.~]"
                   method budget

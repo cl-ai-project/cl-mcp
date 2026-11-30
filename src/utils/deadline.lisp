@@ -25,6 +25,7 @@
   (:import-from #:cl-mcp/src/project-root
                 #:*project-root*)
   (:export #:call-with-deadline-thread
+           #:remaining-deadline-seconds
            #:wait-until
            #:leaked-threads
            #:*retired-leaked-thread-reason*
@@ -143,13 +144,23 @@ one and too little on a loaded one."
 
 (defun %shared-time-limit (seconds delegated)
   (let ((end (+ (get-internal-real-time) (round (* seconds internal-time-units-per-second)))))
-    (lambda (requested)
+    (lambda (requested &optional (claim t))
       (let ((remaining (/ (- end (get-internal-real-time)) internal-time-units-per-second)))
         (if (<= remaining requested)
-            (progn (bt:signal-semaphore delegated) (values remaining delegated))
+            (progn
+              (when claim (bt:signal-semaphore delegated))
+              (values remaining (and claim delegated)))
             requested)))))
 
-(defun call-with-deadline-thread (thunk timeout-seconds &key (name "mcp-deadline") share-budget)
+(defun remaining-deadline-seconds (seconds)
+  "Return the time left for a positive SECONDS budget in the active shared request.
+Outside a shared deadline, or for a nonpositive or invalid argument, return SECONDS."
+  (if (and *limit-nested-deadline* (realp seconds) (plusp seconds))
+      (max 0 (funcall *limit-nested-deadline* seconds nil))
+      seconds))
+
+(defun call-with-deadline-thread (thunk timeout-seconds &key (name "mcp-deadline") share-budget
+                                                    (response-grace 0))
   "Run THUNK on a dedicated thread with a TIMEOUT-SECONDS budget.
 
 The wait wakes at thread exit. The budget rounds up to a whole
@@ -157,9 +168,11 @@ The wait wakes at thread exit. The budget rounds up to a whole
 
 With SHARE-BUDGET, nested positive deadlines use at most the time left here.
 A nested operation limited by this deadline gets a bounded cleanup window
-to return its own timeout report.
+to return its own timeout report. RESPONSE-GRACE additionally allows time to
+prepare a provider and render its response, while its nested work still obeys
+the original cutoff.
 
-Returns three values:
+Returns up to four values:
   RESULT  the list of THUNK's values on :OK, TIMEOUT-SECONDS on :TIMEOUT,
           the condition on :ERROR.
   STATUS  :OK, :TIMEOUT or :ERROR.
@@ -168,6 +181,7 @@ Returns three values:
           answered either way, but a leaked thread is still running: it may
           hold locks and it will contend with later work in this image.
           Threads THUNK spawns are not tracked -- only the run thread is.
+  UNSTARTED  :NOT-STARTED when a shared cutoff prevented THUNK from running.
 
 Without a usable TIMEOUT-SECONDS the thunk runs inline on the caller's thread
 and any condition propagates -- a thread buys nothing when there is no
@@ -199,7 +213,8 @@ called SB-THREAD:ABORT-THREAD, say -- is reported as :ERROR rather than
 :TIMEOUT, so a deadline that never elapsed is not blamed for it."
   (if (not (and timeout-seconds (realp timeout-seconds) (plusp timeout-seconds)))
       (values (multiple-value-list (funcall thunk)) :ok nil)
-      (let* ((parent-claim nil)
+      (let* ((enclosing *limit-nested-deadline*)
+             (parent-claim nil)
              (budget (if *limit-nested-deadline*
                          (multiple-value-bind (remaining claim)
                              (funcall *limit-nested-deadline* timeout-seconds)
@@ -220,8 +235,13 @@ called SB-THREAD:ABORT-THREAD, say -- is reported as :ERROR rather than
              (thread nil)
              (answered nil))
         (unless (plusp budget)
-          (return-from call-with-deadline-thread (values timeout-seconds :timeout nil)))
+          (return-from call-with-deadline-thread
+            (values timeout-seconds :timeout nil :not-started)))
         (flet ((run ()
+                 ;; A child may first be scheduled after the shared cutoff.
+                 (when (and enclosing (not (plusp (funcall enclosing timeout-seconds nil))))
+                   (setf outcome (cons :not-started timeout-seconds))
+                   (return-from run nil))
                  ;; Only user execution is interruptible. Publishing its
                  ;; values or serious condition remains one short region.
                  (sb-sys:without-interrupts
@@ -280,9 +300,12 @@ called SB-THREAD:ABORT-THREAD, say -- is reported as :ERROR rather than
                (finish (timed-out leaked)
                  (let ((settled outcome))
                    ;; Completed children leave no claim on the parent's cleanup window.
-                   (when (and parent-claim (not timed-out) (not (eq (car settled) :timeout)))
+                   (when (and parent-claim (not timed-out)
+                              (not (member (car settled) '(:timeout :not-started))))
                      (sb-thread:try-semaphore parent-claim))
                    (cond
+                     ((eq (car settled) :not-started)
+                      (values timeout-seconds :timeout leaked :not-started))
                      (settled (values (cdr settled) (car settled) leaked))
                      (timed-out (values timeout-seconds :timeout leaked))
                      (t (values (make-condition
@@ -335,7 +358,7 @@ called SB-THREAD:ABORT-THREAD, say -- is reported as :ERROR rather than
                                   (catch tag (run)))))
                           :name name))
                    (sb-sys:with-local-interrupts
-                     (%wait-until-dead thread budget)
+                     (%wait-until-dead thread (+ budget response-grace))
                      ;; A nested deadline shares the absolute cutoff. Let its stop and
                      ;; reporting finish before interrupting the thread that will answer.
                      (when (and delegated (thread-alive-p thread)

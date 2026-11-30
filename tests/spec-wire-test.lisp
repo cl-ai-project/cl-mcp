@@ -472,6 +472,38 @@ even there a number against a null is a difference."
                                           :connection-timeout 2))
                  t))))))
 
+(deftest invalid-read-timeouts-use-the-public-argument-response
+  (dolist (pooled '(nil t))
+    (with-wire-server (port :worker-pool pooled)
+      (with-session (client port)
+        (dolist (call '(("spec-list") ("spec-symbol" "symbol" "CL:CAR")
+                        ("spec-describe" "kind" "property" "name" "CL:CAR")))
+          (multiple-value-bind (reply text)
+              (apply #'%tool client (first call) "timeout_seconds" 0.01d0 (rest call))
+            (ok (equal "invalid-arguments" (json-at reply "status")))
+            (ok (search "timeout_seconds must be a positive integer" text))))))))
+
+(deftest a-cold-check-with-an-exhausted-budget-reports-unstarted-work
+  (with-wire-server (port :worker-pool t)
+    (with-session (client port)
+      (%load-fixture client)
+      (%tool client "repl-eval" "package" +fixture-package+ "code"
+             "(progn (defparameter cl-user::*cold-check-entries* 0)
+                     (defun cl-user::record-cold-check (thunk)
+                       (incf cl-user::*cold-check-entries*) (funcall thunk))
+                     (cl-spec:defproperty cold-entry-probe ((x wire-int))
+                       (:about wire-clamp) (incf cl-user::*cold-check-entries*) (<= 0 x)) t)")
+      (let ((reply (%tool client "spec-check" "property" (%fixture "COLD-ENTRY-PROBE")
+                          "profile" "normal" "timeout_seconds" 0.01d0
+                          "around_function" "CL-USER::RECORD-COLD-CHECK")))
+        (ok (equal "incomplete" (json-at reply "status")))
+        (ok (equal "not-run" (json-at (%first-result reply) "status")))
+        (ok (equal "safe" (json-at reply "worker_reuse")))
+        (ok (json-false-p (json-at reply "verified"))))
+      (ok (equal "0" (nth-value 1 (%tool client "repl-eval" "code"
+                                          "cl-user::*cold-check-entries*")))
+          "An exhausted request never entered its project wrapper"))))
+
 (deftest inline-and-pool-send-the-same-json
   ;; Last in the file: the inline half loads the declarations into this
   ;; process, which the session test above asserts has not happened.

@@ -2158,6 +2158,14 @@ structured counterexample. cl-mcp does not depend on cl-spec: these tools
 resolve it at call time and report `cl-spec-not-loaded` when it is absent, and
 `unsupported` when the loaded revision lacks the API an operation needs.
 
+A worker loads the cl-spec tool provider on its first call. The caller's time budget
+includes waiting for another system to finish loading. If the provider cannot start the
+requested operation in time, the tool reports `execution_status="not-executed"` and
+`worker_reuse` in its usual result. `spec-check` lists an explicitly requested property
+or function as `not-run` with reason `budget-exhausted`. If discovering checks would have
+required the worker's registry, `selection_complete` is `false`. When `worker_reuse` is
+`"safe"`, callers can retry in the same session once loading finishes.
+
 With cl-spec's versioned Lisp API, `spec-describe` and completed per-result
 `spec-check` records include `core_schema`. Its integer `schema_version` is
 independent of the adapter's existing string `schema_version`. It carries
@@ -2179,7 +2187,7 @@ construction is supported; it does not guarantee successful draws or reductions.
   not bodies.
   - `kind` (`specs` | `properties` | `function-specs` | `both`, default
     `both`), `package`, `tag`, `limit` (positive integer, default 200),
-    `timeout_seconds` (number, default 30)
+    `timeout_seconds` (positive whole seconds, default 30)
   - `specs_listable`, `properties_listable`, `function_specs_listable` and
     `tag_filterable` say whether this cl-spec can enumerate each half, and
     whether it can filter by tag at all — facts about the loaded revision, not
@@ -2204,7 +2212,7 @@ construction is supported; it does not guarantee successful draws or reductions.
   signature, docstring and source location. Property bodies are summarized,
   not inlined.
   - `symbol` (string, required), `package`, `include_runtime` (boolean,
-    default true), `timeout_seconds` (number, default 30)
+    default true), `timeout_seconds` (positive whole seconds, default 30)
   - An unqualified `symbol` is read in `COMMON-LISP-USER` unless `package` says otherwise;
     so is an unqualified `name` in `spec-describe` and `spec-check`.
 - `spec-describe` — one definition in full.
@@ -2214,7 +2222,7 @@ construction is supported; it does not guarantee successful draws or reductions.
     by letter case. The default `detail="full"` includes the complete declaration.
   - `kind` (`property` | `spec` | `function-spec`, required), `name` (required),
     `package`, `max_chars` (positive integer, default 8000),
-    `timeout_seconds` (number, default 30)
+    `timeout_seconds` (positive whole seconds, default 30)
   - `function-spec` projects the contract: the spec of each argument, the spec
     of the return value, and the `:pre` / `:post` forms. It answers
     `unsupported` for three different reasons, and `message` says which: the

@@ -25,7 +25,7 @@
                 #:resolve-check-wrapper #:call-with-check-deadline #:check-wrapper-message)
   (:import-from #:cl-mcp/src/tools/helpers #:json-bool)
   (:import-from #:cl-mcp/src/utils/deadline
-                #:call-with-deadline-thread)
+                #:call-with-deadline-thread #:remaining-deadline-seconds)
   (:import-from #:cl-mcp/src/utils/request-debugger-boundary
                 #:request-debugger-escape-error-p
                 #:request-debugger-escape-error-display-text)
@@ -225,8 +225,11 @@ cl-mcp: ~A"
 
 (defun %wrapped-check-response (wrapper seconds thunk recover)
   "Run THUNK in WRAPPER's environment and report a wrapper-level error or timeout."
-  (multiple-value-bind (value status leaked)
+  (multiple-value-bind (value status leaked unstarted)
       (call-with-check-deadline thunk seconds :wrapper wrapper :name "mcp-spec-check-around")
+    (when unstarted
+      ;; Let the provider report the selected work under its exhausted budget.
+      (return-from %wrapped-check-response (funcall thunk)))
     (when (eq status :timeout)
       (let ((partial (funcall recover leaked)))
         (when partial (return-from %wrapped-check-response partial))))
@@ -264,7 +267,7 @@ worker_reuse: ~A." seconds reuse)
             (when message
               (return-from spec-check-response
                 (%argument-error-response message #'build-spec-check-response)))
-            (let ((wrapped (and wrapper (plusp seconds)))
+            (let ((wrapped (and wrapper (plusp (remaining-deadline-seconds seconds))))
                   (checkpoint nil))
               (labels ((render (report)
                          (build-spec-check-response

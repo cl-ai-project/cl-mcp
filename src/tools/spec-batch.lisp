@@ -15,7 +15,7 @@
   (:import-from #:cl-mcp/src/tools/helpers
                 #:make-ht #:json-bool #:text-content #:extract-arg #:extract-array-arg
                 #:arg-validation-error #:validation-message)
-  (:import-from #:cl-mcp/src/utils/deadline #:leaked-threads)
+  (:import-from #:cl-mcp/src/utils/deadline #:leaked-threads #:remaining-deadline-seconds)
   (:import-from #:cl-mcp/src/spec-execution
                 #:resolve-check-wrapper #:call-with-check-deadline #:check-wrapper-message)
   (:import-from #:cl-mcp/src/utils/request-debugger-boundary
@@ -91,8 +91,10 @@
   ;; The inner check's timeout alone bounds none of these.
   (let ((remaining (%remaining deadline)))
     (if (plusp remaining)
-        (call-with-check-deadline
-         (lambda () (progv specials values (funcall thunk))) remaining :name "mcp-spec-batch")
+        (multiple-value-bind (value status leaked unstarted)
+            (call-with-check-deadline
+             (lambda () (progv specials values (funcall thunk))) remaining :name "mcp-spec-batch")
+          (values value (if unstarted :not-run status) leaked))
         (values nil :not-run nil))))
 
 (defun %condition-message (condition)
@@ -270,13 +272,16 @@
 
 (defun %wrapped-batch (wrapper options deadline targets)
   (let ((snapshot (list nil targets nil (not (getf options :symbol)))))
-    (multiple-value-bind (value status leaked)
+    (multiple-value-bind (value status leaked unstarted)
         (call-with-check-deadline
          (lambda ()
            (%check-batch options deadline targets
                          (lambda (results pending active)
                            (setf snapshot (list results pending active t)))))
          (%remaining deadline) :wrapper wrapper :name "mcp-spec-batch-around")
+      (when unstarted
+        (return-from %wrapped-batch
+          (%discovery-failure targets (getf options :symbol) :not-run nil leaked)))
       (if (eq status :ok)
           (first value)
           (destructuring-bind (results pending active selected) snapshot
@@ -311,7 +316,11 @@
             (%batch-response nil :status "invalid-arguments" :selection-complete nil
                              :message wrapper-error)))
         (setf (getf options :around-function) (gethash "around_function" params))
-        (let* ((deadline (+ start (* (getf options :timeout) internal-time-units-per-second)))
+        (let* ((budget (getf options :timeout))
+               (deadline (min (+ start (* budget internal-time-units-per-second))
+                              (+ (get-internal-real-time)
+                                 (* (remaining-deadline-seconds budget)
+                                    internal-time-units-per-second))))
                (package (getf options :package))
                (targets (append (%targets :contract (getf options :functions) package)
                                 (%targets :property (getf options :properties) package))))
