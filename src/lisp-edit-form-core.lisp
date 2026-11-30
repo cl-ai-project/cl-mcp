@@ -24,6 +24,7 @@
                 #:readtable-unavailable
                 #:readtable-unavailable-designator
                 #:%skip-whitespace-and-comments
+                #:%in-readtable-form-p
                 #:*standard-readtable*)
   (:import-from #:cl-mcp/src/source-reader
                 #:standard-syntax-readtable-p)
@@ -39,7 +40,7 @@
                 #:*project-root*)
   (:import-from #:cl-mcp/src/utils/paths
                 #:native-path-namestring)
-  (:import-from #:cl-mcp/src/fs
+  (:import-from #:cl-mcp/src/fs-read
                 #:*lisp-file-unparseable-hook*
                 #:*fs-read-max-bytes*
                 #:fs-read-file
@@ -1013,12 +1014,9 @@ before TARGET's start position."
         (return result))
       (when (and (typep node 'cst-node)
                  (eq (cst-node-kind node) :expr))
-        (let ((value (cst-node-value node)))
-          (when (and (consp value)
-                     (symbolp (car value))
-                     (string= (symbol-name (car value)) "IN-READTABLE")
-                     (consp (cdr value)))
-            (setf result (second value))))))))
+        (let ((designator (%in-readtable-form-p (cst-node-value node))))
+          (when (and designator (not (eq designator :current)))
+            (setf result designator)))))))
 
 (defun %delimiter-failure-p (condition)
   "Return T when CONDITION says the default reader ran out of input

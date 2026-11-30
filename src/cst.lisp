@@ -52,6 +52,7 @@
            ;; the same question this file answers while parsing: which
            ;; IN-PACKAGE is in effect at a given point in the file.
            #:%in-package-form-p
+           #:%in-readtable-form-p
            ;; Exported for lisp-edit-form, which checks a content's own
            ;; feature expressions by the grammar the parse holds a file to.
            #:%feature-expression-problem))
@@ -92,13 +93,14 @@ whitespace still mean what the structural checks assume. Never modified.")
   (aref *line-table* (min pos (1- (length *line-table*)))))
 
 (defun %in-readtable-form-p (form)
-  "Return the readtable designator if FORM is an IN-READTABLE form, NIL otherwise."
+  "Return FORM's IN-READTABLE designator, or NIL if it is not a declaration.
+Literal NIL is the standard readtable's alternate name."
   (and (consp form)
        (let ((head (car form)))
          (and (symbolp head)
               (string= (symbol-name head) "IN-READTABLE")
               (consp (cdr form))
-              (second form)))))
+              (or (second form) :standard)))))
 
 (defun text-reached-in-readtable (text)
   "Return the designator of the first IN-READTABLE form reached by reading
@@ -111,8 +113,8 @@ string or comment is not a form, and a declaration after the point where the
 reader stops is never reached. Until an IN-READTABLE is reached the text is
 standard syntax by definition, so the standard reader is the right one.
 
-The designator is returned as written, so a caller can tell a readtable that
-keeps standard syntax (:standard) from one that changes it: decide that with
+A literal NIL designator is returned as :STANDARD. To tell a readtable that
+keeps standard syntax from one that changes it, use
 %NONSTANDARD-READTABLE-P, as lisp-edit-form does, and treat a designator that
 does not resolve as nonstandard. A designator written as an unqualified,
 non-keyword symbol is read into the scratch package below, which is deleted,
@@ -443,9 +445,20 @@ nothing, or its expressions cannot be read again."
                         (cst-node-start-line node) (%pos->line form-start))
                   (append (nreverse skipped) (list node)))))))))
 
-(defun %read-remaining-with-cl-reader (stream nodes custom-readtable text)
+(defun %source-readtable-unavailable (designator)
+  "Report the readtable missing at a top-level IN-READTABLE declaration."
+  (make-condition 'readtable-unavailable
+                  :designator designator
+                  :origin :source
+                  :message
+                  (format nil "The file declares (in-readtable ~S), and that readtable is not ~
+registered in the cl-mcp server process, which is where files are parsed."
+                          designator)))
+
+(defun %read-remaining-with-cl-reader (stream nodes custom-readtable text &key follow-readtables)
   "Read remaining forms from STREAM (a string stream over TEXT) using the
 standard CL reader with CUSTOM-READTABLE.
+With FOLLOW-READTABLES, each top-level IN-READTABLE switches the reader.
 Returns two values: the complete list of nodes (including previously collected
 NODES) and the read error that stopped reading early, or NIL when the stream
 was consumed to its end. A \")\" met where a form should start is reported as
@@ -537,7 +550,18 @@ character ). Remove the extra \")\" (lisp-check-parens reports its line and colu
                      (let ((pkg (find-package pkg-name)))
                        (when pkg
                          (setf *package* pkg)))))
-                 (push node nodes))))))))))
+                 (push node nodes)
+                 (let ((designator (and follow-readtables (%in-readtable-form-p form))))
+                   (when (and designator (not (eq designator :current)))
+                     (let ((next (%try-switch-readtable designator)))
+                       (unless next
+                         (return (values (nreverse nodes)
+                                         (%source-readtable-unavailable designator))))
+                       (setf custom-readtable next
+                             *readtable* (source-readtable next)
+                             standard-close-p (eq (get-macro-character #\) next)
+                                                  (get-macro-character #\) *standard-readtable*))
+                             feature-dispatch-p (%standard-feature-dispatch-p next))))))))))))))
 
 ;; Eclector's MAKE-SKIPPED-INPUT-RESULT generic function changed shape
 ;; between releases:
@@ -718,7 +742,7 @@ read without it has not been shown to read correctly."))
                              (if custom-rt
                                  (return
                                    (%read-remaining-with-cl-reader
-                                    stream nodes custom-rt text))
+                                    stream nodes custom-rt text :follow-readtables t))
                                  ;; Fail closed.  Carrying on with the standard
                                  ;; reader would hand back a CST built under the
                                  ;; wrong syntax whenever the rest of the file
@@ -732,18 +756,7 @@ read without it has not been shown to read correctly."))
                                  (return
                                    (values
                                     (nreverse nodes)
-                                    (make-condition
-                                     'readtable-unavailable
-                                     :designator designator
-                                     :origin :source
-                                     :message
-                                     (format nil "The file declares ~
-                                                  (in-readtable ~S), and that ~
-                                                  readtable is not registered ~
-                                                  in the cl-mcp server ~
-                                                  process, which is where ~
-                                                  files are parsed."
-                                             designator))))))))))))))
+                                    (%source-readtable-unavailable designator)))))))))))))
             (reader-error (e)
               (progn
                 (cond

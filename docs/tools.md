@@ -1335,9 +1335,9 @@ form, and one `NOTE: FILE does not parse: a form opened at line N is never close
 says which matches are affected and points at `lisp-check-parens`.
 
 ## `lisp-macroexpand`
-Expand a macro call and show the resulting source. The parent locates the form; the session's
-worker, where the macro is defined, expands it. (With the worker pool off, both run in the
-server, and so does the macro's expander.)
+Expand a macro call and show the resulting source. In file mode, the session's worker locates
+and expands the form in one request using its loaded packages and readtables. With the worker
+pool off, the server locates and expands the form in its own Lisp image.
 
 Input — exactly one of two ways to name what to expand:
 - **File mode**: `path`, `form_type` and `form_name`, addressed exactly as `lisp-edit-form`
@@ -1363,8 +1363,9 @@ Other inputs:
   `compile-file` runs it after the file's `in-package`, so a macro that interns at
   expansion time (`intern`, a `symbolicate`, `format-symbol` with `*package*`) makes the
   symbols the compiler makes.
-- `readtable` (string): named-readtable designator; the worker needs `named-readtables`. The
-  expander runs with `*readtable*` bound to it as well.
+- `readtable` (string): named-readtable designator. In file mode it defaults to the readtable
+  selected by the preceding `in-readtable` declaration, if any. Load the system that defines
+  the readtable in the image doing the expansion. The expander runs with `*readtable*` bound to it.
 - `print_level` (integer, default `50`), `print_length` (integer, default `1000`): printing
   bounds; a value below 1 is treated as 1.
 - `max_output_length` (integer, default `50000`): characters per expansion; longer output ends

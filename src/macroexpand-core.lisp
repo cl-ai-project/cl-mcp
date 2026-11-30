@@ -147,6 +147,8 @@ src/utils/readtables.lisp -- src/cst.lisp and src/lisp-edit-form-core.lisp
 each carry their own copy of this lookup.  Extracting one shared helper is
 worth doing, but it touches two well-tested modules and is deliberately
 left out of this change."
+  (when (typep designator 'readtable)
+    (return-from %resolve-readtable designator))
   (when (and designator (stringp designator) (string/= designator ""))
     (let ((package (or (find-package "NAMED-READTABLES")
                        (find-package "EDITOR-HINTS.NAMED-READTABLES"))))

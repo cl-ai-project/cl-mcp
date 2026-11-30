@@ -33,6 +33,10 @@
                 #:*load-lock-wrapper*)
   (:import-from #:cl-mcp/src/inspect-core
                 #:inspect-object-by-id)
+  (:import-from #:cl-mcp/src/macroexpand-request #:lisp-macroexpand)
+  (:import-from #:cl-mcp/src/lisp-edit-form-core
+                #:file-unparseable-error #:file-unparseable-path
+                #:file-unparseable-unavailable-readtable)
   (:import-from #:cl-mcp/src/project-root
                 #:*project-root*
                 #:register-project-root-source-registry)
@@ -49,7 +53,7 @@
   (:import-from #:cl-mcp/src/tools/helpers
                 #:make-ht
                 #:text-content
-                #:arg-validation-error #:json-bool #:transient-error)
+                #:arg-validation-error #:validation-message #:json-bool #:transient-error)
   (:import-from #:cl-mcp/src/tools/response-builders
                 #:build-eval-response
                 #:build-load-system-response
@@ -63,7 +67,8 @@
                 #:expand-and-build-response)
   (:import-from #:alexandria #:hash-table-alist)
   (:import-from #:cl-mcp/extensions #:worker-method-systems #:worker-method-default-timeout)
-  (:import-from #:cl-mcp/src/utils/sanitize #:decode-json-text)
+  (:import-from #:cl-mcp/src/utils/sanitize
+                #:decode-json-text #:sanitize-for-json #:sanitize-error-message)
   (:import-from #:cl-mcp/src/worker/server
                 #:register-method)
   (:import-from #:cl-mcp/src/worker/init-hook
@@ -383,18 +388,44 @@ define-tool \"inspect-object\"."
 ;;; worker/macroexpand
 ;;; ---------------------------------------------------------------------------
 
+(defun %handle-file-macroexpand (params)
+  "Locate and expand a file form using this worker's packages and readtables."
+  (flet ((failure (code message)
+           (make-ht "file_error" (make-ht "code" code "message" message))))
+    (handler-case
+        (let* ((root (gethash "project_root" params))
+               ;; Authorize the path against the root captured by the request.
+               ;; A concurrent change may still be syncing the worker's root.
+               (*project-root* (when root (uiop:parse-unix-namestring root :ensure-directory t)))
+               (*default-pathname-defaults* (or *project-root* *default-pathname-defaults*)))
+          (lisp-macroexpand :path (gethash "path" params)
+                            :form-type (gethash "form_type" params)
+                            :form-name (gethash "form_name" params)
+                            :sub-form (gethash "sub_form" params)
+                            :package (gethash "package" params)
+                            :level (gethash "level" params)
+                            :readtable (gethash "readtable" params)
+                            :print-level (gethash "print_level" params)
+                            :print-length (gethash "print_length" params)
+                            :max-output-length (gethash "max_output_length" params)))
+      (arg-validation-error (e)
+        (failure -32602 (validation-message e)))
+      (file-unparseable-error (e)
+        (let ((missing (file-unparseable-unavailable-readtable e)))
+          (failure -32602
+                   (sanitize-for-json
+                    (if missing
+                        (format nil "Cannot parse ~A: readtable ~A is unavailable in this worker. ~
+Load the system that registers it with load-system and retry."
+                                (file-unparseable-path e) missing)
+                        (princ-to-string e))))))
+      (error (e)
+        (failure -32603 (sanitize-for-json (sanitize-error-message (format nil "~A" e))))))))
+
 (defun %handle-macroexpand (params)
-  "Expand macro forms.  Returns the same structure as define-tool
-\"lisp-macroexpand\".
-
-PARAMS carries \"forms\", a JSON array (so: a vector) of objects with
-\"label\" and \"source\" keys.  The parent has already located the forms
-and extracted their source text; this handler only re-reads that text in
-the real, loaded package and expands it.
-
-\"sub_form\" carries the parent's sub_form argument, purely so a NOT
-EXPANDED result can mention that sub-form matching is positional-blind.
-Only its presence matters here; the parent already did the matching."
+  "Expand an addressed file form or a vector of source snippets."
+  (when (gethash "path" params)
+    (return-from %handle-macroexpand (%handle-file-macroexpand params)))
   (let ((forms (gethash "forms" params))
         (package (gethash "package" params))
         (level (or (gethash "level" params) "once"))

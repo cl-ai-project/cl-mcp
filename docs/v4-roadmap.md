@@ -34,9 +34,10 @@ The six contract tools use `cl-mcp/ext/cl-spec` and its worker provider. The sep
 
 The proposed server and session objects would own their state. An execution backend would
 support an attached Lisp image and a managed worker. Test both with the same project roots,
-load locking, debugger behavior, and cancellation cases. Count worker requests for
-`clos-describe`, `code-find-references`, and `lisp-macroexpand` using worker-only packages
-and dependencies. The RFC targets one round trip per call. [Worker dependency paths](https://github.com/cl-ai-project/cl-mcp/issues/276)
+load locking, debugger behavior, and cancellation cases. The session worker locates and expands
+`lisp-macroexpand` file forms in one request using its own packages and named readtables. The
+RFC also targets one round trip per call for `clos-describe` and `code-find-references`.
+[Worker dependency paths](https://github.com/cl-ai-project/cl-mcp/issues/276)
 
 For stdio, deliver a cancellation while a call is running and check the next call on that
 REPL and on a second session. Test cooperative interruption as well as state-loss notification
