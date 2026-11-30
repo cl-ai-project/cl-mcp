@@ -46,6 +46,12 @@
           (ok (member required deps :test #'equal))
           (ok (null (intersection excluded deps :test #'equal))))))))
 
+(deftest compatibility-profile-install-dependencies
+  (let ((deps (%system-dependencies "cl-mcp/compat")))
+    (dolist (required '("cl-mcp/ext/scaffold" "cl-mcp/ext/clhs" "ironclad"))
+      (ok (member required deps :test #'equal)
+          (format nil "Installing the compatibility profile includes ~A" required)))))
+
 (deftest public-provider-registration
   (dolist (row '(("REGISTER-TOOL" "CL-MCP/SRC/TOOLS/REGISTRY")
                  ("REGISTER-TOOL-GROUP-INSTRUCTIONS" "CL-MCP/SRC/TOOLS/REGISTRY")

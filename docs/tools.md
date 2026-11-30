@@ -2063,8 +2063,10 @@ Continue and Zed ignore it. It is a summary; the full guides are in `prompts/`.
 ## Optional tool groups
 
 The standard `cl-mcp` server starts with 22 tools. Each optional group ships as a separate
-ASDF system in this repository. Enabling a group adds its tools to `tools/list` and makes
-them callable. A fresh server or managed worker loads the providers it needs for its selection.
+ASDF system in this repository. Loading `cl-mcp` in a fresh image leaves these providers
+unloaded. During MCP initialization, the server loads the parent providers for its selected
+groups, making their tools available through `tools/list` and `tools/call`. A managed
+worker loads its provider on the first call to one of that provider's methods.
 
 | Group | Parent system | Additional tools |
 | --- | --- | --- |
@@ -2072,9 +2074,17 @@ them callable. A fresh server or managed worker loads the providers it needs for
 | `clhs` | `cl-mcp/ext/clhs` | `clhs-lookup` |
 | `cl-spec` | `cl-mcp/ext/cl-spec` | `spec-list`, `spec-symbol`, `spec-describe`, `spec-check`, `spec-check-input`, `spec-check-batch` |
 
-Loading `cl-mcp/compat` before starting the server includes `scaffold` and `clhs` by
-default. It advertises the same 24 tools as previous releases. Enabling `cl-spec` gives
-30 tools in this profile or 28 with `cl-mcp`. The Lisp package remains `cl-mcp`.
+ASDF loads the `scaffold` and `clhs` providers as dependencies of `cl-mcp/compat`.
+This profile enables both groups and advertises the same 24 tools as previous releases.
+Enabling `cl-spec` gives 30 tools in this profile or 28 with `cl-mcp`. Both profiles
+use the `cl-mcp` Lisp package.
+
+Quicklisp installs Ironclad along with the compatibility profile when you run
+`(ql:quickload "cl-mcp/compat")`. To install the standard server with scaffolding,
+run `(ql:quickload '("cl-mcp" "cl-mcp/ext/scaffold"))` once in the server's Quicklisp
+installation, then enable the `scaffold` group at startup. With plain ASDF, make Ironclad
+and its dependencies available in the source registry before enabling scaffolding.
+
 Existing Lisp code can still call `cl-mcp:clhs-lookup` and
 `cl-mcp/src/project-scaffold:write-scaffold` directly. Each call loads its implementation
 on demand and preserves the selected MCP tool groups.
@@ -2110,7 +2120,11 @@ clients connect so each client receives the matching instructions during initial
 
 An installed Lisp system can register a group before the server starts. Give the
 parent and worker systems to ASDF through the installation's normal source registry.
-The declaration names the exact MCP tools and private worker methods each provides.
+The declaration names the MCP tools and private worker methods each provides. Clients see
+the spelling from the tool descriptor. MCP calls accept case, namespace and underscore
+aliases, so `my-lookup`, `My_Lookup` and `ns/my-lookup` share one owner. A manifest can
+adopt a tool already registered by its own group. Core tools and tools registered by
+other groups retain their names and aliases.
 
 ```lisp
 (asdf:load-system "cl-mcp/extensions")

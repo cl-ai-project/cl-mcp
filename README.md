@@ -85,10 +85,16 @@ sbcl --eval '(require :asdf)' \
      --eval '(cl-mcp:run :transport :stdio)'
 ```
 
-The default startup advertises 22 tools. To keep the previous 24-tool catalog, including
-`project-scaffold` and `clhs-lookup`, change the loaded system to `cl-mcp/compat`. The
-Lisp entry point stays `cl-mcp:run`. To enable individual groups on either profile, set
-`MCP_ENABLE_TOOL_GROUPS` or supply `:tool-groups` at startup.
+The standard `cl-mcp` system leaves optional providers unloaded in a fresh image and
+advertises 22 tools by default. For the previous 24-tool catalog, load `cl-mcp/compat`.
+ASDF loads the `scaffold` and `clhs` providers with this profile, which enables
+`project-scaffold` and `clhs-lookup` by default. Both profiles use `cl-mcp:run`.
+To enable individual groups, set `MCP_ENABLE_TOOL_GROUPS` or supply `:tool-groups` at startup.
+
+On a fresh Quicklisp installation, run `(ql:quickload "cl-mcp/compat")` to install the
+compatibility profile and its dependencies. For scaffolding on the standard profile,
+install the server and provider with `(ql:quickload '("cl-mcp" "cl-mcp/ext/scaffold"))`,
+then start the server with `MCP_ENABLE_TOOL_GROUPS=scaffold`.
 
 ```bash
 # Previous standalone catalog (24 tools)
