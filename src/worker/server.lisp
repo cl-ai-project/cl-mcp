@@ -75,12 +75,15 @@ worker/ping method is registered automatically."
   "Return the TCP port the worker SERVER is listening on."
   (worker-server-port server))
 
-(defun register-method (server method-name handler)
-  "Register HANDLER for METHOD-NAME on SERVER.
-HANDLER is a function of one argument (params hash-table or NIL)
-that returns a hash-table to be used as the JSON-RPC result."
-  (setf (gethash method-name (worker-server-methods server)) handler)
-  (log-event :debug "worker.method.registered" "method" method-name))
+(defun register-method (server method-name handler &key (replace t))
+  "Register HANDLER for METHOD-NAME on SERVER. When REPLACE is false,
+keep any existing method. HANDLER takes the request parameters and returns
+the JSON-RPC result payload. Return true when HANDLER was installed."
+  (let ((methods (worker-server-methods server)))
+    (when (or replace (not (gethash method-name methods)))
+      (setf (gethash method-name methods) handler)
+      (log-event :debug "worker.method.registered" "method" method-name)
+      t)))
 
 (defun %oversized-response (obj length limit)
   "Return OBJ, a response, as an error answer saying its JSON is LENGTH

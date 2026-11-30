@@ -25,7 +25,7 @@ EXPLORE -> EXPERIMENT -> PERSIST -> VERIFY
 | Inspect deeper | `inspect-object` | `id` (from `result_object_id`) |
 | Check syntax | `lisp-check-parens` | `path` or `code` (string) |
 | Expand macro | `lisp-macroexpand` | `path`+`form_type`+`form_name`, or `code`; `sub_form`, `level` |
-| Language spec | `clhs-lookup` | `query` (symbol or section) |
+| Language spec (optional `clhs` group) | `clhs-lookup` | `query` (symbol or section) |
 | Run tests | `run-tests` | `system`, `test`/`tests` (optional) |
 | Diagnose pool | `pool-status`  | (no args) |
 | Kill worker   | `pool-kill-worker` | `reset` (optional) |
@@ -45,9 +45,9 @@ Tools run in two process types when the worker pool is enabled (default):
 **Parent process** (inline, shared across sessions):
 - File tools: `fs-read-file`, `fs-write-file`, `fs-list-directory`, `fs-get-project-info`, `fs-set-project-root`
 - Lisp-aware: `lisp-read-file`, `lisp-edit-form`, `lisp-patch-form`, `lisp-check-parens`
-- Search: `clgrep-search`, `clhs-lookup`
+- Search: `clgrep-search`, plus `clhs-lookup` with the `clhs` group
 - Diagnostics: `pool-status`, `pool-kill-worker`
-- Scaffolding: `project-scaffold` (writes files only; `load-system` then registers the project in the worker)
+- Scaffolding (`scaffold` group): `project-scaffold` (writes files only; `load-system` then registers the project in the worker)
 
 **Worker process** (isolated, one per session):
 - `repl-eval`, `load-system`, `run-tests`, `lisp-macroexpand`
@@ -114,7 +114,7 @@ the text a client actually renders.)
   - Call site you compose yourself -> `lisp-macroexpand` with `code`+`package`
   - Requires the macro's system to be loaded (`load-system`) in the worker
 - **REFERENCE**
-  - CL language spec -> `clhs-lookup` (symbol or section number)
+  - CL language spec -> `clhs-lookup` when the `clhs` group is enabled (symbol or section number)
 
 **Key Principle:** `clgrep-search` works without loading systems; `code-*` tools require the system to be loaded first (use `load-system`).
 

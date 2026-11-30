@@ -11,15 +11,21 @@
 (defpackage #:cl-mcp/src/tools/registry
   (:use #:cl)
   (:import-from #:alexandria #:copy-hash-table)
-  (:import-from #:uiop
-                #:getenv)
+  (:import-from #:bordeaux-threads
+                #:make-lock #:with-lock-held #:make-recursive-lock #:with-recursive-lock-held)
+  (:import-from #:cl-mcp/extensions
+                #:call-with-parent-system #:parent-system-for-group #:group-for-tool
+                #:record-tool-group #:canonical-tool-name)
+  (:import-from #:uiop #:getenv)
   (:export #:register-tool
+           #:ensure-tool-group-loaded
            #:get-tool-handler
            #:get-all-tool-descriptors
            #:clear-tool-registry
            #:*enabled-tool-groups*
            #:normalize-tool-group
            #:set-enabled-tool-groups
+           #:set-default-tool-groups
            #:parse-tool-groups
            #:tool-group-enabled-p
            #:disabled-tool-group
@@ -35,8 +41,16 @@
   (handler nil :type (or null function))
   (group nil))
 
-(defparameter *tool-registry* (make-hash-table :test #'equal)
+(defvar *tool-registry* (make-hash-table :test #'equal)
   "Registry mapping tool names to tool-entry structs.")
+
+(defvar *registry-lock* (make-lock "cl-mcp tool registry"))
+
+(defvar *parent-load-lock* (make-recursive-lock "cl-mcp parent extension load")
+  "Serializes optional ASDF loads. Provider registration takes only *REGISTRY-LOCK*.")
+
+(defvar *loading-parent-systems* nil
+  "Stack of parent systems being loaded on this thread.")
 
 (defun normalize-tool-group (group)
   "Return GROUP as the upper-case string the registry compares by.
@@ -51,14 +65,8 @@ interned into the image on a config value's say-so."
     (string (string-upcase group))
     (symbol (string-upcase (symbol-name group)))))
 
-(defvar *enabled-tool-groups* '()
-  "Optional tool groups switched on for this process, as upper-case strings.
-
-Empty by default: a group is opt-in.  Set from MCP_ENABLE_TOOL_GROUPS at load
-time, and overridden by the :TOOL-GROUPS argument of any server entry point --
-RUN, START-HTTP-SERVER, SERVE-TCP, START-TCP-SERVER-THREAD and
-ENSURE-TCP-SERVER-THREAD -- which is the same arrangement *USE-WORKER-POOL*
-has with MCP_NO_WORKER_POOL.")
+(defvar *default-tool-groups* '()
+  "Groups supplied by the loaded compatibility profile in addition to the user's selection.")
 
 (defun parse-tool-groups (text)
   "Return the group names in TEXT, a comma or space separated list.
@@ -80,34 +88,46 @@ Returns NIL for NIL or for text with no names in it."
               finally (emit (length text))))
       (nreverse names))))
 
-(let ((from-environment (parse-tool-groups (getenv "MCP_ENABLE_TOOL_GROUPS"))))
-  (when from-environment
-    (setf *enabled-tool-groups* from-environment)))
+(defvar *enabled-tool-groups* (parse-tool-groups (getenv "MCP_ENABLE_TOOL_GROUPS"))
+  "Groups selected for this server. Server entry points override the initial environment value.")
+
+(defun %normalize-groups (groups)
+  (remove nil (mapcar #'normalize-tool-group (if (listp groups) groups (list groups)))))
+
+(defun set-default-tool-groups (groups)
+  "Select the profile's always-available groups, independently of :TOOL-GROUPS."
+  (setf *default-tool-groups* (%normalize-groups groups)))
 
 (defun set-enabled-tool-groups (groups)
-  "Set *ENABLED-TOOL-GROUPS* from GROUPS and return it.
-
-GROUPS is a list of keywords or strings, or a single one of either.  Shared by
-every server entry point that takes a :TOOL-GROUPS argument -- there are five,
-and each normalizing its own argument is five chances for them to disagree
-about what (list :cl-spec) and \"cl-spec\" mean.
-
-Call it before a client connects.  A client reads the server's instructions
-once, at initialize, and none of the ones surveyed reads them again on
-tools/list_changed, so changing the groups under a connected client leaves its
-tool list and its instructions disagreeing."
-  (setf *enabled-tool-groups*
-        (remove nil (mapcar #'normalize-tool-group
-                            (if (listp groups) groups (list groups))))))
+  "Select optional GROUPS for this server before a client connects.
+The parent providers load when the active catalog or one of its tools is first requested."
+  (setf *enabled-tool-groups* (%normalize-groups groups)))
 
 (defun tool-group-enabled-p (group)
-  "Return true when GROUP is switched on, or when there is no group.
+  "Return true when GROUP is supplied by the profile or selected by the user.
+Tools without a group are always available."
+  (or (null group)
+      (and (or (member group *default-tool-groups* :test #'string-equal)
+               (member group *enabled-tool-groups* :test #'string-equal))
+           t)))
 
-A tool with no group is always available; that is the ordinary case and it
-must not depend on configuration."
-  (let ((name (normalize-tool-group group)))
-    (or (null name)
-        (and (member name *enabled-tool-groups* :test #'string=) t))))
+(defun ensure-tool-group-loaded (group)
+  "Load the declared parent system for GROUP without changing the server's active tool list."
+  (with-recursive-lock-held (*parent-load-lock*)
+    (call-with-parent-system
+     group
+     (lambda (system)
+       (unless (asdf:component-loaded-p system)
+         (when (member system *loading-parent-systems* :test #'equal)
+           (error "Recursive discovery while loading tool extension ~A." system))
+         (let ((*loading-parent-systems* (cons system *loading-parent-systems*))
+               (*standard-output* *error-output*))
+           (asdf:load-system system :verbose nil)))))))
+
+(defun %ensure-enabled-extensions ()
+  ;; Dynamic bindings of *ENABLED-TOOL-GROUPS* are also used by attached servers.
+  (dolist (group (append *default-tool-groups* *enabled-tool-groups*))
+    (ensure-tool-group-loaded group)))
 
 (defvar *tool-group-instructions* '()
   "Instructions text of each optional tool group, as (GROUP-NAME . TEXT) in
@@ -117,79 +137,92 @@ Kept beside the tools so that what tools/list shows and what the server tells
 a client about using it are decided by the same TOOL-GROUP-ENABLED-P.")
 
 (defun register-tool-group-instructions (group text)
-  "Register TEXT as the instructions of the optional tool GROUP; return its name.
-
-Registering the same group again replaces its text where it stands, so
-reloading a file does not move its group behind the others or repeat it.
-GROUP must name a group: NIL and the empty string are refused, because
-TOOL-GROUP-ENABLED-P treats both as \"no group\", which is always enabled, so
-their text would otherwise ship with every initialize regardless of setting."
+  "Register TEXT as the instructions for GROUP. Re-registering preserves its position."
   (check-type text string)
   (let ((name (normalize-tool-group group)))
     (assert (and name (plusp (length name))) (group)
             "GROUP must name a non-empty tool group, not ~S." group)
-    (let ((entry (assoc name *tool-group-instructions* :test #'equal)))
-      (if entry
-          (setf (cdr entry) text)
-          (setf *tool-group-instructions*
-                (append *tool-group-instructions* (list (cons name text)))))
-      name)))
+    (parent-system-for-group group :registering t)
+    (with-lock-held (*registry-lock*)
+      (let ((entry (assoc name *tool-group-instructions* :test #'equal)))
+        (if entry
+            (setf (cdr entry) text)
+            (setf *tool-group-instructions*
+                  (append *tool-group-instructions* (list (cons name text)))))))
+    name))
 
 (defun enabled-tool-group-instructions ()
-  "Return the instructions texts of the enabled tool groups, in registration order."
-  (loop for (name . text) in *tool-group-instructions*
-        when (tool-group-enabled-p name)
-          collect text))
+  "Return the instructions of the active tool groups in registration order."
+  (%ensure-enabled-extensions)
+  (with-lock-held (*registry-lock*)
+    (loop for (name . text) in *tool-group-instructions*
+          when (tool-group-enabled-p name)
+            collect text)))
 
 (defun register-tool (name descriptor handler &key group)
-  "Register a tool with its NAME, DESCRIPTOR (hash-table), and HANDLER (function).
-NAME should be a string like \"repl-eval\" or \"fs-read-file\".
-DESCRIPTOR should be a hash-table with keys like \"name\", \"description\", \"inputSchema\".
-HANDLER should be a function of (state id args) that returns a JSON-RPC result.
-
-GROUP, when given, names an optional group: the tool is registered either way,
-but stays out of tools/list and refuses calls until the group is switched on.
-Registration is unconditional so that enabling a group at run time -- after
-every module has loaded -- is enough to reach its tools."
-  (setf (gethash name *tool-registry*)
-        (make-tool-entry :name name
-                         :descriptor descriptor
-                         :handler handler
-                         :group group))
+  "Register NAME with its MCP descriptor and handler. GROUP controls its visibility.
+A lazily loaded provider may omit GROUP for the tools declared by its own manifest."
+  (let ((entry (make-tool-entry :name name :descriptor descriptor :handler handler)))
+    (multiple-value-bind (effective key)
+        (record-tool-group name group (first *loading-parent-systems*))
+      (setf (tool-entry-group entry) effective)
+      (with-lock-held (*registry-lock*)
+        (setf (gethash key *tool-registry*) entry))))
   name)
 
+;; A live v3 image already has entries, including tools registered by other Lisp systems.
+;; Preserve their advertised names, handlers and groups when adopting the wire index.
+(with-lock-held (*registry-lock*)
+  (dolist (entry (loop for value being the hash-values of *tool-registry* collect value))
+    (let* ((name (tool-entry-name entry))
+           (group (or (tool-entry-group entry)
+                      (and (member name '("project-scaffold" "clhs-lookup") :test #'equal)
+                           (group-for-tool name)))))
+      (multiple-value-bind (effective key) (record-tool-group name group nil)
+        (setf (tool-entry-group entry) effective)
+        (unless (equal key name)
+          (remhash name *tool-registry*)
+          (setf (gethash key *tool-registry*) entry))))))
+
 (defun get-tool-handler (name)
-  "Return the handler function for tool NAME, or NIL if not found or disabled."
-  (let ((entry (gethash name *tool-registry*)))
-    (when (and entry (tool-group-enabled-p (tool-entry-group entry)))
-      (tool-entry-handler entry))))
+  "Return the handler for the enabled tool NAME, loading its provider on first use."
+  (let ((group (group-for-tool name)))
+    (when (tool-group-enabled-p group)
+      (when group (ensure-tool-group-loaded group))
+      (with-lock-held (*registry-lock*)
+        (let ((entry (gethash (canonical-tool-name name) *tool-registry*)))
+          (when (and entry (tool-group-enabled-p (tool-entry-group entry)))
+            (tool-entry-handler entry)))))))
 
 (defun disabled-tool-group (name)
-  "Return the group keeping tool NAME hidden, or NIL.
-
-Lets a caller tell \"there is no such tool\" from \"that tool is real and is
-switched off\", which are different answers to the same call: the first is a
-mistake to correct, the second a setting to change."
-  (let ((entry (gethash name *tool-registry*)))
-    (when (and entry (not (tool-group-enabled-p (tool-entry-group entry))))
-      (tool-entry-group entry))))
+  "Return the group keeping NAME hidden, including tools whose provider has never loaded."
+  (let ((group (or (group-for-tool name)
+                   (with-lock-held (*registry-lock*)
+                     (let ((entry (gethash (canonical-tool-name name) *tool-registry*)))
+                       (when entry (tool-entry-group entry)))))))
+    (when (and group (not (tool-group-enabled-p group))) group)))
 
 (defun get-all-tool-descriptors ()
-  "Return a vector of the descriptors of every enabled tool."
-  (let ((descriptors '()))
-    (maphash (lambda (name entry)
-               (declare (ignore name))
-               (when (tool-group-enabled-p (tool-entry-group entry))
-                 (let* ((descriptor (tool-entry-descriptor entry))
-                        (description (gethash "description" descriptor)))
-                   (when (functionp description)
-                     (setf descriptor (copy-hash-table descriptor)
-                           (gethash "description" descriptor) (funcall description)))
-                   (push descriptor descriptors))))
-             *tool-registry*)
-    (coerce (nreverse descriptors) 'vector)))
+  "Return a vector of the descriptors of all active tools."
+  (%ensure-enabled-extensions)
+  (let ((entries (with-lock-held (*registry-lock*)
+                   (loop for entry being the hash-values of *tool-registry*
+                         collect entry))))
+    (coerce
+     (loop for entry in entries
+           ;; An entry retained by a live v3 image may predate its catalog declaration.
+           when (and (tool-group-enabled-p (tool-entry-group entry))
+                     (tool-group-enabled-p (group-for-tool (tool-entry-name entry))))
+             collect (let* ((descriptor (tool-entry-descriptor entry))
+                            (description (gethash "description" descriptor)))
+                       (when (functionp description)
+                         (setf descriptor (copy-hash-table descriptor)
+                               (gethash "description" descriptor) (funcall description)))
+                       descriptor))
+     'vector)))
 
 (defun clear-tool-registry ()
-  "Clear all registered tools and their group instructions. Mainly for testing."
-  (clrhash *tool-registry*)
-  (setf *tool-group-instructions* '()))
+  "Clear all registered tool implementations and group instructions. Mainly for testing."
+  (with-lock-held (*registry-lock*)
+    (clrhash *tool-registry*)
+    (setf *tool-group-instructions* '())))

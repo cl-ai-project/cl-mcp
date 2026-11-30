@@ -11,6 +11,8 @@
 
 (defpackage #:cl-mcp/src/worker-client
   (:use #:cl)
+  (:import-from #:alexandria #:alist-hash-table)
+  (:import-from #:cl-mcp/extensions #:worker-method-systems)
   (:import-from #:bordeaux-threads
                 #:make-lock #:with-lock-held)
   (:import-from #:cl-mcp/src/project-root #:*project-root*)
@@ -217,6 +219,7 @@ INIT-ERROR holds the failure message in :FAILED state and is NIL otherwise."
 
 (defparameter *worker-env-denylist*
   '("MCP_WORKER_SECRET" "MCP_WORKER_ID" "MCP_PARENT_PID" "MCP_LOG_FILE"
+    "MCP_WORKER_METHOD_SYSTEMS"
     ;; The parent is the sole reader of these; the worker receives init
     ;; params via RPC.  Denylisting prevents init forms that embed secrets
     ;; from leaking into every worker's environment.
@@ -236,6 +239,9 @@ conflict with per-worker overrides."
   (let ((env (list (format nil "MCP_WORKER_SECRET=~A" secret)
                    (format nil "MCP_WORKER_ID=~A" id)
                    (format nil "MCP_PARENT_PID=~A" (sb-posix:getpid))
+                   (format nil "MCP_WORKER_METHOD_SYSTEMS=~A"
+                           (encode-json-line
+                            (alist-hash-table (worker-method-systems) :test #'equal)))
                    "MCP_NO_WORKER_POOL=1")))
     (when *project-root*
       ;; NATIVE-NAMESTRING, paired with the worker's PARSE-UNIX-NAMESTRING in
@@ -342,9 +348,9 @@ might bypass the .asd."
       "--eval" (format nil "(asdf:initialize-source-registry '(:source-registry :inherit-configuration (:tree ~S)))"
                        source-dir)
       "--load" (uiop:native-namestring (%bootstrap-script))
-      "--eval" "(asdf:load-system :cl-mcp/src/worker/main)"
+      "--eval" "(asdf:load-system :cl-mcp/worker)"
       "--eval" "(cl-mcp/scripts/worker-bootstrap:release)"
-      "--eval" "(cl-mcp/src/worker/main:start)"))))
+      "--eval" "(cl-mcp/worker:start)"))))
 
 (defun %launch-worker-process (secret id)
   "Launch a worker child process via sb-ext:run-program.
@@ -357,9 +363,9 @@ Uses ros-run when running under Roswell, bare sbcl otherwise."
                               ;; Roswell reads -l as a Lisp pathname.
                               ;; SBCL --load takes a native filename.
                               (list "run" "-l" (namestring (%bootstrap-script))
-                                    "-s" "cl-mcp/src/worker/main"
+                                    "-s" "cl-mcp/worker"
                                     "-e" "(cl-mcp/scripts/worker-bootstrap:release)"
-                                    "-e" "(cl-mcp/src/worker/main:start)")
+                                    "-e" "(cl-mcp/worker:start)")
                               :output :stream :error :stream :wait nil
                               :search t :environment env))
         (let ((sbcl-path (%find-sbcl-path)))

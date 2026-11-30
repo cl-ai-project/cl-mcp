@@ -1660,6 +1660,8 @@ Use `inspect-object` for one instance's slot values, `code-describe` for a plain
 variable, and `code-find-references` for who calls a generic function.
 
 ## `clhs-lookup`
+
+Enable the `clhs` group or start `cl-mcp/compat` to use this tool.
 Look up a symbol or section in the Common Lisp HyperSpec (ANSI standard documentation).
 
 Input:
@@ -1939,6 +1941,8 @@ Example requests:
 ```
 
 ## `project-scaffold`
+
+Enable the `scaffold` group or start `cl-mcp/compat` to use this tool.
 Generate a minimal Common Lisp project skeleton under the project root. The
 generated project uses `package-inferred-system` and ships with
 `CLAUDE.md` and `AGENTS.md` instructions. Both use relative `@` includes for the
@@ -2058,11 +2062,32 @@ Continue and Zed ignore it. It is a summary; the full guides are in `prompts/`.
 
 ## Optional tool groups
 
-A tool may belong to an optional group. Grouped tools are registered like any
-other but stay out of `tools/list` and refuse calls until the group is switched
-on, so a tool that only makes sense alongside another system does not cost
-every other user a line in the tool list and a description in the model's
-context.
+The standard `cl-mcp` server starts with 22 tools. Each optional group ships as a separate
+ASDF system in this repository. Loading `cl-mcp` in a fresh image leaves these providers
+unloaded. During MCP initialization, the server loads the parent providers for its selected
+groups, making their tools available through `tools/list` and `tools/call`. A managed
+worker loads its provider on the first call to one of that provider's methods.
+
+| Group | Parent system | Additional tools |
+| --- | --- | --- |
+| `scaffold` | `cl-mcp/ext/scaffold` | `project-scaffold` |
+| `clhs` | `cl-mcp/ext/clhs` | `clhs-lookup` |
+| `cl-spec` | `cl-mcp/ext/cl-spec` | `spec-list`, `spec-symbol`, `spec-describe`, `spec-check`, `spec-check-input`, `spec-check-batch` |
+
+ASDF loads the `scaffold` and `clhs` providers as dependencies of `cl-mcp/compat`.
+This profile enables both groups and advertises the same 24 tools as previous releases.
+Enabling `cl-spec` gives 30 tools in this profile or 28 with `cl-mcp`. Both profiles
+use the `cl-mcp` Lisp package.
+
+Quicklisp installs Ironclad along with the compatibility profile when you run
+`(ql:quickload "cl-mcp/compat")`. To install the standard server with scaffolding,
+run `(ql:quickload '("cl-mcp" "cl-mcp/ext/scaffold"))` once in the server's Quicklisp
+installation, then enable the `scaffold` group at startup. With plain ASDF, make Ironclad
+and its dependencies available in the source registry before enabling scaffolding.
+
+Existing Lisp code can still call `cl-mcp:clhs-lookup` and
+`cl-mcp/src/project-scaffold:write-scaffold` directly. Each call loads its implementation
+on demand and preserves the selected MCP tool groups.
 
 Enable a group in the server's environment, which is how an MCP client
 normally launches cl-mcp:
@@ -2073,10 +2098,11 @@ normally launches cl-mcp:
     "env": { "MCP_ENABLE_TOOL_GROUPS": "cl-spec" } } } }
 ```
 
-Several groups are comma or space separated (`"cl-spec, other"`). For embedded
+Several groups are comma or space separated (`"cl-spec, scaffold"`). For embedded
 use, every server entry point takes the same setting, with the same
-supplied-p semantics `worker-pool` has — omitting it leaves whatever the
-environment set:
+startup precedence as `worker-pool`. Omit the argument to use the environment. An
+explicit `:tool-groups nil` clears that selection. The compatibility profile still includes
+its two default groups.
 
 ```lisp
 (cl-mcp:run                      :transport :stdio :tool-groups (list :cl-spec))
@@ -2086,9 +2112,43 @@ environment set:
 (cl-mcp:ensure-tcp-server-thread :port 4005        :tool-groups (list :cl-spec))
 ```
 
-Calling a tool whose group is off returns a JSON-RPC error naming the group and
-how to enable it, rather than "tool not found" — the tool is real, the setting
-is what is missing.
+Calling a known tool in a disabled group returns JSON-RPC error `-32601` with the
+group name and how to enable it. Group selection is process-wide. Configure it before
+clients connect so each client receives the matching instructions during initialization.
+
+### Registering an extension
+
+An installed Lisp system can register a group before the server starts. Give the
+parent and worker systems to ASDF through the installation's normal source registry.
+The declaration names the MCP tools and private worker methods each provides. Clients see
+the spelling from the tool descriptor. MCP calls accept case, namespace and underscore
+aliases, so `my-lookup`, `My_Lookup` and `ns/my-lookup` share one owner. A manifest can
+adopt a tool already registered by its own group. Core tools and tools registered by
+other groups retain their names and aliases.
+
+```lisp
+(asdf:load-system "cl-mcp/extensions")
+(cl-mcp/extensions:register-extension
+ :my-tools :tools '("my-lookup") :parent-system "my-tools/parent"
+ :worker-methods '("worker/my-lookup") :worker-system "my-tools/worker")
+```
+
+The parent provider defines its tool with `cl-mcp/server:define-tool` or registers a
+descriptor and handler with `cl-mcp/server:register-tool`. Supply `:group :my-tools` in
+either form so reloading the provider directly preserves its ownership. It can publish guidance with
+`cl-mcp/server:register-tool-group-instructions`. A tool that runs in either execution
+mode uses `cl-mcp/server:with-proxy-dispatch`. The worker provider
+calls `(cl-mcp/worker:register-worker-handler "worker/my-lookup" #'my-lookup)` when
+loaded. Its handler accepts one JSON parameters object and returns the result payload.
+A parent-only tool can omit both worker fields from its declaration. Enable the new
+group with the same `MCP_ENABLE_TOOL_GROUPS` or `:tool-groups` setting as built-in groups.
+
+Workers receive their method catalog at startup and load the declared provider on the
+first authenticated call to its method. Configure declarations before starting the pool
+so warm workers and their replacements receive the same catalog. Each tool or worker method has
+one owner. An identical declaration can be loaded again. To change the declaration of an
+active provider, start a fresh server. The wire tests use a complete example.
+[Manifest](../tests/fixtures/extension-manifest.lisp) · [Parent](../tests/fixtures/extension-parent.lisp) · [Worker](../tests/fixtures/extension-worker.lisp)
 
 ### Group `cl-spec`
 
@@ -2097,6 +2157,22 @@ function spec registered about a symbol, read one in full, and run it for a
 structured counterexample. cl-mcp does not depend on cl-spec: these tools
 resolve it at call time and report `cl-spec-not-loaded` when it is absent, and
 `unsupported` when the loaded revision lacks the API an operation needs.
+
+A worker loads the cl-spec tool provider on its first call. The caller's time budget
+includes waiting for another system to finish loading. If the provider cannot start the
+requested operation in time, the tool reports `execution_status="not-executed"` and
+`worker_reuse` in its usual result. `spec-check` lists an explicitly requested property
+or function as `not-run` with reason `budget-exhausted`. If discovering checks would have
+required the worker's registry, `selection_complete` is `false`. When the parent cannot
+consult the worker, it reports `null` for `cl_spec_loaded` and `backend_available`.
+Invalid arguments that can be diagnosed from the request, such as conflicting
+targets or a malformed seed, still return `invalid-arguments`. When `worker_reuse` is
+`"safe"`, callers can retry in the same session once loading finishes.
+
+If the provider finishes loading after the execution budget expires, a registry read
+reports that it did not start. A concrete check with valid input reports `not-run`.
+Malformed input keeps its usual diagnostic, including `INVALID_OBJECT_ID` for an
+invalid object handle. The worker can determine these errors without running project code.
 
 With cl-spec's versioned Lisp API, `spec-describe` and completed per-result
 `spec-check` records include `core_schema`. Its integer `schema_version` is
@@ -2119,7 +2195,7 @@ construction is supported; it does not guarantee successful draws or reductions.
   not bodies.
   - `kind` (`specs` | `properties` | `function-specs` | `both`, default
     `both`), `package`, `tag`, `limit` (positive integer, default 200),
-    `timeout_seconds` (number, default 30)
+    `timeout_seconds` (positive whole seconds, default 30)
   - `specs_listable`, `properties_listable`, `function_specs_listable` and
     `tag_filterable` say whether this cl-spec can enumerate each half, and
     whether it can filter by tag at all — facts about the loaded revision, not
@@ -2144,7 +2220,7 @@ construction is supported; it does not guarantee successful draws or reductions.
   signature, docstring and source location. Property bodies are summarized,
   not inlined.
   - `symbol` (string, required), `package`, `include_runtime` (boolean,
-    default true), `timeout_seconds` (number, default 30)
+    default true), `timeout_seconds` (positive whole seconds, default 30)
   - An unqualified `symbol` is read in `COMMON-LISP-USER` unless `package` says otherwise;
     so is an unqualified `name` in `spec-describe` and `spec-check`.
 - `spec-describe` — one definition in full.
@@ -2154,7 +2230,7 @@ construction is supported; it does not guarantee successful draws or reductions.
     by letter case. The default `detail="full"` includes the complete declaration.
   - `kind` (`property` | `spec` | `function-spec`, required), `name` (required),
     `package`, `max_chars` (positive integer, default 8000),
-    `timeout_seconds` (number, default 30)
+    `timeout_seconds` (positive whole seconds, default 30)
   - `function-spec` projects the contract: the spec of each argument, the spec
     of the return value, and the `:pre` / `:post` forms. It answers
     `unsupported` for three different reasons, and `message` says which: the

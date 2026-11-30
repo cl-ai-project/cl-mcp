@@ -6,6 +6,7 @@
                 #:deftest #:testing #:ok
                 #:skip)
   (:import-from #:cl-mcp/main)  ; The code lookup tests use the CL-MCP nickname.
+  (:import-from #:cl-mcp/src/tools/registry #:*enabled-tool-groups*)
   (:import-from #:cl-mcp/src/protocol #:process-json-line)
   (:import-from #:cl-mcp/src/proxy
                 #:*use-worker-pool*)
@@ -1348,7 +1349,8 @@
 
 (deftest tools-call-clhs-lookup
   (testing "tools/call clhs-lookup resolves symbol docs"
-    (let ((req (concatenate 'string
+    (let ((*enabled-tool-groups* '(:clhs))
+          (req (concatenate 'string
                             "{\"jsonrpc\":\"2.0\",\"id\":35,\"method\":\"tools/call\","
                             "\"params\":{\"name\":\"clhs-lookup\","
                             "\"arguments\":{\"query\":\"loop\",\"include_content\":false}}}")))
@@ -1375,7 +1377,8 @@
 
 (deftest tools-call-clhs-lookup-missing-query
   (testing "tools/call clhs-lookup validates required query argument"
-    (let ((req (concatenate 'string
+    (let ((*enabled-tool-groups* '(:clhs))
+          (req (concatenate 'string
                             "{\"jsonrpc\":\"2.0\",\"id\":36,\"method\":\"tools/call\","
                             "\"params\":{\"name\":\"clhs-lookup\",\"arguments\":{}}}")))
       (let* ((resp (%pjl req))
@@ -1696,7 +1699,7 @@
 (deftest tools-list-includes-tool-descriptors
   (testing "tools/list exposes descriptors for critical tools"
     (multiple-value-bind (obj result tools)
-        (%tools-list)
+        (let ((*enabled-tool-groups* '(:clhs))) (%tools-list))
       (declare (ignore result))
       (ok (string= (gethash "jsonrpc" obj) "2.0"))
       (dolist (tool-name '("clhs-lookup" "fs-set-project-root" "run-tests"))

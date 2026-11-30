@@ -44,9 +44,9 @@
                 #:registry-count)
   (:import-from #:cl-mcp/src/inspect
                 #:inspect-object-by-id)
-  (:import-from #:cl-mcp/src/protocol
-                #:process-json-line)
-  (:import-from #:cl-mcp/src/tcp
+  (:import-from #:cl-mcp/server
+                #:process-json-line
+                #:run
                 #:serve-tcp
                 #:*tcp-server-thread*
                 #:*tcp-server-port*
@@ -54,19 +54,15 @@
                 #:start-tcp-server-thread
                 #:ensure-tcp-server-thread
                 #:stop-tcp-server-thread)
-  (:import-from #:cl-mcp/src/http
+  (:import-from #:cl-mcp/http
                 #:*http-server*
                 #:*http-server-port*
                 #:*http-auth-token*
                 #:http-server-running-p
                 #:start-http-server
                 #:stop-http-server)
-  (:import-from #:cl-mcp/src/run
-                #:run)
   (:import-from #:cl-mcp/src/clgrep
                 #:clgrep-search)
-  (:import-from #:cl-mcp/src/clhs
-                #:clhs-lookup)
   (:import-from #:cl-mcp/src/test-runner
                 #:run-tests
                 #:detect-test-framework)
@@ -83,9 +79,9 @@
                 #:send-root-to-session-worker)
   (:import-from #:cl-mcp/src/tools/define-tool
                 #:define-tool)
-  (:import-from #:cl-mcp/src/project-scaffold
-                #:project-scaffold)
-  (:import-from #:cl-mcp/src/tools/spec-tools
+  (:import-from #:cl-mcp/extension-api
+                #:clhs-lookup
+                #:project-scaffold
                 #:spec-list
                 #:spec-symbol
                 #:spec-describe

@@ -41,13 +41,15 @@
                 #:ensure-project-fasls-isolated)
   (:import-from #:cl-mcp/src/log
                 #:log-event)
+  (:import-from #:cl-mcp/src/utils/deadline
+                #:call-with-deadline-thread)
   (:import-from #:cl-mcp/src/utils/paths
                 #:broad-root-p
                 #:native-path-namestring)
   (:import-from #:cl-mcp/src/tools/helpers
                 #:make-ht
                 #:text-content
-                #:arg-validation-error)
+                #:arg-validation-error #:json-bool #:transient-error)
   (:import-from #:cl-mcp/src/tools/response-builders
                 #:build-eval-response
                 #:build-load-system-response
@@ -59,13 +61,9 @@
                 #:build-code-find-references-response
                 #:build-inspect-response
                 #:expand-and-build-response)
-  (:import-from #:cl-mcp/src/tools/spec-input #:spec-input-response)
-  (:import-from #:cl-mcp/src/tools/spec-batch #:spec-batch-response)
-  (:import-from #:cl-mcp/src/tools/spec-entry
-                #:spec-list-response
-                #:spec-symbol-response
-                #:spec-describe-response
-                #:spec-check-response)
+  (:import-from #:alexandria #:hash-table-alist)
+  (:import-from #:cl-mcp/extensions #:worker-method-systems #:worker-method-default-timeout)
+  (:import-from #:cl-mcp/src/utils/sanitize #:decode-json-text)
   (:import-from #:cl-mcp/src/worker/server
                 #:register-method)
   (:import-from #:cl-mcp/src/worker/init-hook
@@ -73,7 +71,7 @@
                 #:*asdf-load-lock-timeout*
                 #:handle-init-start
                 #:handle-init-status)
-  (:export #:register-all-handlers))
+  (:export #:register-all-handlers #:register-worker-handler))
 
 (in-package #:cl-mcp/src/worker/handlers)
 
@@ -467,35 +465,6 @@ Returns a success payload."
 ;;; Public API
 ;;; ---------------------------------------------------------------------------
 
-;;; ---------------------------------------------------------------------------
-;;; worker/spec-symbol, worker/spec-describe, worker/spec-check
-;;; ---------------------------------------------------------------------------
-;;;
-;;; These run in the worker because the cl-spec registry lives here: the
-;;; load-system that defined the properties ran in this image, so this is the
-;;; only process that can see them.  Running them in the parent would answer
-;;; from an empty registry and report "nothing registered" for every symbol.
-
-(defun %handle-spec-list (params)
-  "List the cl-spec specs and properties registered in this worker."
-  (spec-list-response params))
-
-(defun %handle-spec-symbol (params)
-  "Find the cl-spec contracts registered about a symbol."
-  (unless (gethash "symbol" params)
-    (error "symbol is required"))
-  (spec-symbol-response params))
-
-(defun %handle-spec-describe (params)
-  "Read one registered cl-spec definition in full."
-  (unless (and (gethash "kind" params) (gethash "name" params))
-    (error "kind and name are required"))
-  (spec-describe-response params))
-
-(defun %handle-spec-check (params)
-  "Run cl-spec properties and return structured results."
-  (spec-check-response params))
-
 (defun %with-project-fasls-isolated (handler)
   "Return HANDLER behind a call to ENSURE-PROJECT-FASLS-ISOLATED, so whatever a
 request compiles goes to this worker's own FASL cache even after an earlier
@@ -505,13 +474,100 @@ call does nothing."
     (ensure-project-fasls-isolated)
     (funcall handler params)))
 
-(defun register-all-handlers (server)
-  "Register all worker method handlers on SERVER.
+(defvar *extension-handlers* (make-hash-table :test 'equal :synchronized t)
+  "Method implementations installed by trusted worker extension systems.")
 
-The logged count is derived from the table rather than written out beside it.
-It had said 11 since before three more methods were added, so anyone
-diagnosing a missing handler from the logs was told the wrong number -- and a
-hand-maintained count is wrong again the next time a method is added."
+(defun register-worker-handler (method handler)
+  "Install HANDLER for the declared worker METHOD in this Lisp image.
+HANDLER accepts the request parameters and returns the worker result payload.
+Loading a provider again replaces its previous handler."
+  (check-type method string)
+  (check-type handler function)
+  (setf (gethash method *extension-handlers*) handler))
+
+(defun %extension-setup-timeout (message budget leaked)
+  (make-ht "status" "extension-setup-timeout" "execution_status" "not-executed"
+           "timeout_seconds" (if (integerp budget) budget (float budget 1d0))
+           "worker_reuse" (if leaked "unsafe" "safe") "thread_leaked" (json-bool leaked)
+           "content" (text-content message)))
+
+(defun %call-cold-extension (method system loaded-systems params)
+  ;; Loading and then running must fit in the same RPC. In particular the init thread may
+  ;; hold the ASDF lock longer than the proxy will wait for a short request.
+  (let* ((provider-default (worker-method-default-timeout method system))
+         (budget (or (coerce-timeout-seconds
+                      (and (hash-table-p params) (gethash "timeout_seconds" params)))
+                     ;; The proxy allows 300 seconds when the caller supplies no deadline.
+                     (min 300 (or (coerce-timeout-seconds provider-default) 300))))
+         (lock-budget (min *asdf-load-lock-timeout* (* budget 9/10)))
+         (registry *extension-handlers*)
+         (handler-started nil))
+    (flet ((load-and-call ()
+             ;; The thread doing ASDF work owns the mutex. Let its more informative
+             ;; init/lock diagnosis win before the outer deadline, as for load-system.
+             (let ((*extension-handlers* registry)
+                   (*asdf-load-lock-timeout* lock-budget))
+               (let ((handler (with-asdf-load-lock
+                                (asdf:load-system system)
+                                (or (gethash method registry)
+                                    (error "Worker extension ~S did not register method ~S."
+                                           system method)))))
+                 (setf (gethash system loaded-systems) t
+                       handler-started t)
+                 (funcall handler params)))))
+      (multiple-value-bind (result status leaked)
+          (call-with-deadline-thread #'load-and-call budget
+                                     :name "mcp-worker-extension" :share-budget t
+                                     ;; Spec providers can describe work that never started.
+                                     ;; This fits inside the proxy's 30-second transport margin.
+                                     :response-grace (if provider-default 5 0))
+        (ecase status
+          (:ok (values-list result))
+          (:error
+           (if (and provider-default (not handler-started) (typep result 'transient-error))
+               (%extension-setup-timeout (princ-to-string result) budget leaked)
+               (error result)))
+          (:timeout
+           (when (and provider-default (not handler-started))
+             (return-from %call-cold-extension
+               (%extension-setup-timeout
+                (format nil "Provider ~S did not finish loading in time to run ~S." system method)
+                budget leaked)))
+           (error "The first call to ~S exceeded its ~A second deadline ~A.~:[~; ~
+                   Its thread could not be stopped.~]"
+                  method budget
+                  (cond (handler-started "during execution. The handler may have made changes")
+                        (leaked "during provider loading")
+                        (t "during provider loading. The handler did not run"))
+                  leaked)))))))
+
+(defun %extension-handler (method system loaded-systems)
+  ;; Each server has one connection. Its methods share one load of each provider.
+  ;; Look up the current handler on every call so a Lisp reload takes effect.
+  (lambda (params)
+    (let ((handler (and (gethash system loaded-systems)
+                        (gethash method *extension-handlers*))))
+      (if handler
+          (funcall handler params)
+          (%call-cold-extension method system loaded-systems params)))))
+
+(defun %register-extension-methods (server)
+  ;; The creating parent supplies the installed catalog, including providers
+  ;; declared by its Lisp startup code. A standalone server uses its own catalog.
+  (let* ((manifest (uiop:getenv "MCP_WORKER_METHOD_SYSTEMS"))
+         (systems (if manifest
+                      (hash-table-alist (decode-json-text manifest))
+                      (worker-method-systems)))
+         (loaded-systems (make-hash-table :test 'equal)))
+    (loop for (method . system) in systems
+          count (register-method server method
+                                 (%with-project-fasls-isolated
+                                  (%extension-handler method system loaded-systems))
+                                 :replace nil))))
+
+(defun register-all-handlers (server)
+  "Install core handlers and entry points for the declared worker extensions on SERVER.
+Log how many methods this call registered."
   (loop for (method . handler)
           in (list (cons "worker/eval" #'%handle-eval)
                    (cons "worker/load-system" #'%handle-load-system)
@@ -523,17 +579,12 @@ hand-maintained count is wrong again the next time a method is added."
                    (cons "worker/clos-verify-source" #'%handle-clos-verify-source)
                    (cons "worker/inspect-object" #'%handle-inspect-object)
                    (cons "worker/macroexpand" #'%handle-macroexpand)
-                   (cons "worker/spec-list" #'%handle-spec-list)
-                   (cons "worker/spec-symbol" #'%handle-spec-symbol)
-                   (cons "worker/spec-describe" #'%handle-spec-describe)
-                   (cons "worker/spec-check" #'%handle-spec-check)
-                   (cons "worker/spec-check-input" #'spec-input-response)
-                   (cons "worker/spec-check-batch" #'spec-batch-response)
                    (cons "worker/set-project-root" #'%handle-set-project-root)
                    (cons "worker/init-start" #'handle-init-start)
                    (cons "worker/init-status" #'handle-init-status))
         count (register-method server method (%with-project-fasls-isolated handler))
           into registered
-        finally (log-event :info "worker.handlers.registered"
-                           "count" registered))
+        finally (let ((extensions (%register-extension-methods server)))
+                  (log-event :info "worker.handlers.registered"
+                             "count" (+ registered extensions))))
   server)

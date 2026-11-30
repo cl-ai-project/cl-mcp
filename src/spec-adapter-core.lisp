@@ -273,13 +273,14 @@ keyword has no external/internal distinction to enforce."
                  (subseq designator start)
                  double))))))
 
-(defun resolve-symbol-designator (designator &key package)
+(defun resolve-symbol-designator (designator &key package syntax-only)
   "Return (values SYMBOL NIL) for DESIGNATOR, or (values NIL REASON).
 
 DESIGNATOR is \"SYM\", \"PKG:SYM\" or \"PKG::SYM\".  PACKAGE is consulted only
 for the unqualified form and defaults to COMMON-LISP-USER.  A single colon
 accepts only an external symbol, as the reader would; a double colon accepts
-an internal one.
+an internal one. With SYNTAX-ONLY, return NIL and NIL for a valid spelling
+without consulting the package or looking up the symbol.
 
 REASON is a plist headed by :REASON, one of :MALFORMED, :PACKAGE-NOT-FOUND,
 :SYMBOL-NOT-FOUND or :NOT-EXTERNAL, carrying the names involved so the caller
@@ -298,6 +299,7 @@ can say which package and which name it looked in."
       (return-from resolve-symbol-designator
         (values nil (list :reason :malformed :input designator
                           :detail "expected SYM, PKG:SYM or PKG::SYM"))))
+    (when syntax-only (return-from resolve-symbol-designator (values nil nil)))
     (let* ((package-name (or package-part
                              (and (stringp package) (plusp (length package))
                                   package)

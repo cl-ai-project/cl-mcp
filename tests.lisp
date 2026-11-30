@@ -45,6 +45,8 @@
   (:import-from #:cl-mcp/tests/validate-test)
   (:import-from #:cl-mcp/tests/tools-test)
   (:import-from #:cl-mcp/tests/define-tool-test)
+  (:import-from #:cl-mcp/tests/extension-registry-test)
+  (:import-from #:cl-mcp/tests/phase1-layers-test)
   (:import-from #:cl-mcp/tests/integration-test)
   (:import-from #:cl-mcp/tests/parinfer-test)
   (:import-from #:cl-mcp/tests/paren-diagnostics-test)
@@ -89,6 +91,8 @@
     "cl-mcp/tests/pool-ownership-test"
     "cl-mcp/tests/debugger-boundary-worker-test"
     "cl-mcp/tests/spec-worker-test"
+    "cl-mcp/tests/extension-wire-test"
+    "cl-mcp/tests/startup-profile-test"
     "cl-mcp/tests/spec-workflow-wire-test"
     "cl-mcp/tests/pool-kill-worker-test"
     "cl-mcp/tests/pool-startup-latency-test"

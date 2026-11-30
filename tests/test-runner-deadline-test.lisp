@@ -60,6 +60,33 @@
         (ok (eq condition result) "ordinary serious conditions retain their identity")
         (ok (not leaked))))))
 
+(deftest shared-deadline-preserves-the-inner-timeout-report
+  ;; Neither delay exhausts the request by itself. The nested operation must use
+  ;; what the enclosing request has left and get time to report its own timeout.
+  (multiple-value-bind (result status leaked)
+      (call-with-deadline-thread
+       (lambda ()
+         (sleep 1/4)
+         (multiple-value-bind (value inner-status)
+             (call-with-deadline-thread (lambda () (sleep 2/5) :finished) 5)
+           (sleep 1/10)
+           (list inner-status value)))
+       1/2 :share-budget t)
+    (ok (eq :ok status))
+    (ok (equal '((:timeout 5)) result))
+    (ok (not leaked))))
+
+(deftest shared-deadline-does-not-extend-work-after-a-completed-child
+  (multiple-value-bind (value status)
+      (call-with-deadline-thread
+       (lambda ()
+         (call-with-deadline-thread (lambda () :done) 5)
+         (sleep 1/2)
+         :late)
+       1/5 :share-budget t)
+    (ok (eql 1/5 value))
+    (ok (eq :timeout status))))
+
 (deftest deadline-request-policy-preserves-inline-execution
   (let ((*request-debugger-boundary-active* t)
         (caller (current-thread)))

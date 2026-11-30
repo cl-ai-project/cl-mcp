@@ -14,6 +14,7 @@
                 #:*fs-read-max-bytes*
                 #:fs-project-directory-names)
   (:import-from #:cl-mcp/src/project-root)
+  (:import-from #:cl-mcp/src/tools/registry #:*enabled-tool-groups* #:get-tool-handler)
   (:import-from #:cl-mcp/src/test-runner
                 #:detect-test-framework)
   (:import-from #:cl-mcp/src/tools/response-builders
@@ -496,10 +497,14 @@ callers do not need to reference it."
                      (cl-mcp/src/validate:lisp-check-parens
                       :code (alexandria:read-file-into-string test))))))))
 
+(defun %scaffold-tool-handler ()
+  (let ((*enabled-tool-groups* '("SCAFFOLD")))
+    (get-tool-handler "project-scaffold")))
+
 (deftest scaffold-tool-response-shape
   (with-temp-project-root (root)
     (declare (ignorable root))
-    (let ((handler (cl-mcp/src/tools/registry:get-tool-handler "project-scaffold"))
+    (let ((handler (%scaffold-tool-handler))
           (args (make-hash-table :test #'equal)))
       (setf (gethash "name" args) "shape-test")
       (setf (gethash "description" args) "tool response shape test")
@@ -737,7 +742,7 @@ exists to prove such a payload cannot execute."
 
 (deftest scaffold-tool-preserves-user-files-on-overwrite-refusal
   (with-temp-project-root (root)
-    (let* ((handler (cl-mcp/src/tools/registry:get-tool-handler "project-scaffold"))
+    (let* ((handler (%scaffold-tool-handler))
            (args (alexandria:alist-hash-table '(("name" . "saved-work")) :test 'equal))
            (target (merge-pathnames "scaffolds/saved-work/" root))
            (readme (merge-pathnames "README.md" target))
@@ -979,7 +984,7 @@ exists to prove such a payload cannot execute."
     ;; Loading the generated .asd would evaluate freshly generated code in
     ;; the cl-mcp parent process, outside the worker isolation boundary.
     ;; The tool must leave this process's ASDF registry untouched.
-    (let ((handler (cl-mcp/src/tools/registry:get-tool-handler "project-scaffold"))
+    (let ((handler (%scaffold-tool-handler))
           (args (make-hash-table :test #'equal))
           (system-name "no-autoload-demo"))
       (setf (gethash "name" args) system-name)
@@ -1186,7 +1191,7 @@ path, and signals rather than silently doing nothing when the call is absent."
 
 (deftest scaffold-tool-accepts-framework-argument
   (with-temp-project-root (root)
-    (let ((handler (cl-mcp/src/tools/registry:get-tool-handler "project-scaffold"))
+    (let ((handler (%scaffold-tool-handler))
           (args (make-hash-table :test #'equal)))
       (setf (gethash "name" args) "fa-tool-demo")
       (setf (gethash "destination" args) "scaffolds")
@@ -1205,7 +1210,7 @@ path, and signals rather than silently doing nothing when the call is absent."
 
 (deftest scaffold-tool-rejects-unknown-framework
   (with-temp-project-root (root)
-    (let ((handler (cl-mcp/src/tools/registry:get-tool-handler "project-scaffold"))
+    (let ((handler (%scaffold-tool-handler))
           (args (make-hash-table :test #'equal)))
       (setf (gethash "name" args) "bad-fw")
       (setf (gethash "destination" args) "scaffolds")

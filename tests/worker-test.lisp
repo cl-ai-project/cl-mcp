@@ -198,6 +198,128 @@
                      (ignore-errors (usocket:socket-close socket)))))
             (stop-server server))))))
 
+(deftest worker-reports-the-number-of-installed-methods
+  (let* ((server (cl-mcp/src/worker/server::%make-worker-server))
+         (log (with-output-to-string (stream)
+                (let ((cl-mcp/src/log:*log-level* :info)
+                      (cl-mcp/src/log:*log-stream* stream))
+                  (register-all-handlers server))))
+         (event (yason:parse log))
+         (methods (cl-mcp/src/worker/server::worker-server-methods server)))
+    (ok (equal "worker.handlers.registered" (gethash "event" event)))
+    (ok (gethash "worker/eval" methods))
+    (ok (= (hash-table-count methods) (gethash "count" event)))))
+
+(deftest worker-core-methods-are-reserved-before-a-provider-loads
+  (let ((server (cl-mcp/src/worker/server::%make-worker-server))
+        (manifest (uiop:getenv "MCP_WORKER_METHOD_SYSTEMS"))
+        (cl-mcp/extensions::*extensions* nil))
+    ;; Use only the core table regardless of the manifest of a test runner's own worker.
+    (unwind-protect
+         (progn (setf (uiop:getenv "MCP_WORKER_METHOD_SYSTEMS") "{}")
+                (register-all-handlers server))
+      (%restore-env "MCP_WORKER_METHOD_SYSTEMS" manifest))
+    (let ((methods (cl-mcp/src/worker/server::worker-server-methods server)))
+      ;; Authentication is dispatched directly. The listener constructor installs ping.
+      (dolist (method (list* "worker/authenticate" "worker/ping"
+                             (loop for name being the hash-keys of methods collect name)))
+        (ok (handler-case
+                (progn (cl-mcp/extensions:register-extension
+                        :collision :parent-system "parent" :worker-system "worker"
+                        :worker-methods (list method))
+                       nil)
+              (error () t))
+            method)))))
+
+(deftest worker-extension-registration-can-recover-and-reload
+  (let* ((method "worker/recover-registration")
+         (system "cl-mcp/src/tools/helpers")
+         (systems (make-hash-table :test 'equal))
+         (cl-mcp/src/worker/handlers::*extension-handlers* (make-hash-table :test 'equal))
+         (dispatch (cl-mcp/src/worker/handlers::%extension-handler method system systems)))
+    (ok (handler-case (progn (funcall dispatch nil) nil)
+          (error (condition) (search method (princ-to-string condition)))))
+    (ok (null (gethash system systems))
+        "An incomplete provider can be loaded again on the next request")
+    (cl-mcp/src/worker/handlers:register-worker-handler method #'identity)
+    (ok (equal 7 (funcall dispatch 7)))
+    (cl-mcp/src/worker/handlers:register-worker-handler method #'list)
+    (ok (equal '(8) (funcall dispatch 8))
+        "The existing worker uses the handler installed by a reload")))
+
+(defun %call-with-delayed-extension (load-seconds thunk)
+  ;; A real ASDF load registers the method only after LOAD-SECONDS. Each test gets a
+  ;; fresh system so a previously loaded FASL cannot turn a cold request into a warm one.
+  (uiop:with-temporary-file (:stream stream :pathname path :type "asd")
+    (let ((system (pathname-name path))
+          (method "worker/deadline-fixture")
+          (server (cl-mcp/src/worker/server::%make-worker-server :authenticated-p t))
+          (cl-mcp/src/worker/handlers::*extension-handlers* (make-hash-table :test 'equal)))
+      (with-standard-io-syntax
+        (write `(asdf:defsystem ,system
+                  :perform (asdf:load-op (op sys)
+                             (sleep ,load-seconds)
+                             (cl-mcp/src/worker/handlers:register-worker-handler
+                              ,method (lambda (params)
+                                        (sleep (gethash "work" params))
+                                        (cl-mcp/src/tools/helpers:make-ht "finished" t)))))
+               :stream stream))
+      (finish-output stream)
+      (unwind-protect
+           (progn
+             (asdf:load-asd path)
+             (register-method server method
+                              (cl-mcp/src/worker/handlers::%extension-handler
+                               method system (make-hash-table :test 'equal)))
+             (flet ((request (timeout work)
+                      (yason:parse
+                       (cl-mcp/src/worker/server::%dispatch-request
+                        server 1 method (cl-mcp/src/tools/helpers:make-ht
+                                         "timeout_seconds" timeout "work" work)))))
+               (funcall thunk #'request)))
+        (asdf:clear-system system)))))
+
+(deftest cold-worker-extension-times-out-behind-init
+  (%call-with-delayed-extension
+   0 (lambda (request)
+       (let* ((held (bt:make-semaphore))
+              (release (bt:make-semaphore))
+              (init (bt:make-thread
+                     (lambda ()
+                       (cl-mcp/src/worker/init-hook:with-asdf-load-lock
+                         (bt:signal-semaphore held)
+                         ;; Also let the broken implementation return so the test can fail.
+                         (bt:wait-on-semaphore release :timeout 4)))
+                     :name "mcp-worker-init")))
+         (unwind-protect
+              (progn
+                (bt:wait-on-semaphore held)
+                (let ((error (gethash "error" (funcall request 1 0))))
+                  (ok (and error (search "init hook is still loading" (gethash "message" error)))
+                      "A short cold request reports the init that holds the lock")))
+           (bt:signal-semaphore release)
+           (bt:join-thread init))
+         (ok (gethash "finished" (gethash "result" (funcall request 4 0)))
+             "The same worker can retry after init releases the lock")))))
+
+(deftest cold-worker-extension-times-out-during-load
+  (%call-with-delayed-extension
+   3/2 (lambda (request)
+         (let ((error (gethash "error" (funcall request 1 0))))
+           (ok (and error (search "handler did not run" (gethash "message" error)))
+               "The caller can retry when only the ASDF load timed out"))
+         (ok (gethash "finished" (gethash "result" (funcall request 4 0)))
+             "An interrupted load can be retried"))))
+
+(deftest cold-worker-extension-shares-deadline-with-its-handler
+  (%call-with-delayed-extension
+   4/5 (lambda (request)
+         (let ((error (gethash "error" (funcall request 1 4/5))))
+           (ok (and error (search "handler may have made changes" (gethash "message" error)))
+               "Loading and execution share a deadline, and executed work is identified"))
+         (ok (gethash "finished" (gethash "result" (funcall request 1 0)))
+             "The loaded handler still answers on the same worker"))))
+
 (deftest worker-server-returns-method-not-found-for-unknown
   (testing "unknown method returns JSON-RPC error -32601"
     (if (not (socket-available-p))
@@ -1219,6 +1341,22 @@ Cleans up server and socket on exit. AUTHENTICATED selects post-auth tests."
                    "inherited MCP_PARENT_PID=99999 is stripped from env")))
         (%restore-env "MCP_PARENT_PID" prev)))))
 
+(deftest worker-build-env-carries-the-installed-method-catalog
+  (let* ((variable "MCP_WORKER_METHOD_SYSTEMS")
+         (previous (uiop:getenv variable))
+         (prefix (concatenate 'string variable "=")))
+    (unwind-protect
+         (progn
+           (setf (uiop:getenv variable) "{\"unregistered\":\"unregistered/system\"}")
+           (let* ((entries (remove-if-not
+                            (lambda (entry) (uiop:string-prefix-p prefix entry))
+                            (cl-mcp/src/worker-client::%build-environment "secret" 1)))
+                  (catalog (yason:parse (subseq (first entries) (length prefix)))))
+             (ok (= 1 (length entries)))
+             (ok (equal "cl-mcp/ext/cl-spec/worker" (gethash "worker/spec-list" catalog)))
+             (ok (null (gethash "unregistered" catalog)))))
+      (%restore-env variable previous))))
+
 (deftest worker-build-env-inherits-parent-env
   (testing "%build-environment inherits parent env vars (local-only tool)"
     (let ((prev-fake (uiop/os:getenv "FAKE_API_KEY_FOR_TEST")))
@@ -1269,7 +1407,7 @@ Cleans up server and socket on exit. AUTHENTICATED selects post-auth tests."
              (position-if
               (lambda (s)
                 (and (stringp s)
-                     (search "(asdf:load-system :cl-mcp/src/worker/main)" s)))
+                     (search "(asdf:load-system :cl-mcp/worker)" s)))
               args)))
       (ok require-pos
           "(require :sb-posix) appears in args")

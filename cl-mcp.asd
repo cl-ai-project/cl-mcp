@@ -22,17 +22,12 @@
   :author "cxxxr, Satoshi Imai"
   :license "MIT"
   :version "3.3.0"
-  :depends-on ("alexandria"
-               "cl-ppcre"
-               "yason"
-               "quri"
-               "ironclad"
-               "usocket"
-               "bordeaux-threads"
-               "eclector"
-               "named-readtables"
-               "hunchentoot"
-               "flexi-streams"
-               "chunga"
-               "cl-mcp/main")
+  :depends-on ("cl-mcp/main")
   :in-order-to ((test-op (test-op "cl-mcp/tests"))))
+
+;; The public API imports symbols from their historical home packages. Declare this
+;; boundary explicitly so package inference does not load the optional implementations.
+(asdf:defsystem "cl-mcp/extension-api"
+  :description "Public Lisp symbols for optional cl-mcp tools"
+  :depends-on ("cl-mcp/src/tools/registry")
+  :components ((:file "src/extension-api")))

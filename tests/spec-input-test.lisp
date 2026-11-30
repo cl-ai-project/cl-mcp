@@ -4,6 +4,9 @@
   (:use #:cl)
   (:import-from #:rove #:deftest #:ok #:skip)
   (:import-from #:cl-mcp/src/object-registry #:register-object #:lookup-object)
+  (:import-from #:cl-mcp/src/tools/spec-input)
+  (:import-from #:cl-mcp/src/utils/deadline
+                #:call-with-deadline-thread #:remaining-deadline-seconds)
   (:import-from #:cl-mcp/src/tools/helpers #:make-ht)
   (:import-from #:cl-mcp/tests/spec-integration-test
                 #:%contracts-available-p #:%fixture-name #:with-fixture-registry)
@@ -215,6 +218,55 @@
       (ok (hash-table-p result))
       (when result (ok (nth-value 1 (gethash "thread_leaked" result))))
       (ok (not (field result "thread_leaked"))))))
+
+(defvar *delayed-wrapper-calls* 0)
+
+(defun delay-concrete-wrapper (check)
+  (incf *delayed-wrapper-calls*)
+  (sleep 2)
+  (funcall check))
+
+(deftest expired-concrete-checks-report-provable-input-errors
+  (with-self-specs
+    (setf *delayed-wrapper-calls* 0)
+    (let ((bad-id (vector (make-ht "object_id" "not-an-object-id"))))
+      (flet ((answer (input &optional (field "arguments") (name "CL:CAR"))
+               (cl-mcp/src/tools/spec-input:spec-input-response
+                (make-ht "function" name field input "timeout_seconds" 1
+                         "around_function"
+                         "cl-mcp/tests/spec-input-test::delay-concrete-wrapper"))))
+        (multiple-value-bind (answers status)
+            (call-with-deadline-thread
+             (lambda ()
+               (sleep 0.05d0)
+               (values (remaining-deadline-seconds 1)
+                       (answer bad-id)
+                       (answer (vector (make-ht "keyword" ":invalid")) "recipe")
+                       (answer #() "arguments" "CL::")
+                       (answer #())
+                       (answer (vector (make-ht "object_id"
+                                                "o-00000000000000000000000000000000-1")))))
+             0.01d0 :share-budget t :response-grace 3)
+          (ok (eq status :ok))
+          (destructuring-bind (remaining malformed recipe target valid opaque) answers
+            (ok (zerop remaining))
+            (ok (equal "invalid-arguments" (field malformed "status")))
+            (ok (equal "INVALID_OBJECT_ID" (field malformed "code")))
+            (ok (equal "arguments" (field malformed "input_kind")))
+            (ok (equal "invalid-arguments" (field recipe "status")))
+            (ok (equal "recipe" (field recipe "input_kind")))
+            (ok (equal "unresolved-symbol" (field target "status")))
+            (dolist (skipped (list valid opaque))
+              (ok (equal "not-run" (field skipped "status"))))
+            (dolist (unstarted (list malformed recipe target valid opaque))
+              (ok (equal "safe" (field unstarted "worker_reuse")))
+              (ok (eq 'yason:false (field unstarted "thread_leaked"))))))
+        (ok (zerop *delayed-wrapper-calls*))
+        (let ((started (answer bad-id)))
+          (ok (= 1 *delayed-wrapper-calls*))
+          (ok (equal "timeout" (field started "status")))
+          (ok (equal "unknown" (field started "worker_reuse")))
+          (ok (null (field started "code"))))))))
 
 (defun run-input-probe (probe)
   (funcall probe))

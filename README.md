@@ -11,11 +11,11 @@ system loading, file operations, code introspection, and structure-aware editing
 - **REPL evaluation with object inspection** — evaluate forms, drill down into complex results (CLOS instances, hash-tables, etc.), and capture structured error context with stack frames and local variables
 - **Sandboxed file operations** — read/write/list files restricted to the project root and ASDF system source directories, preventing accidental access outside the project
 - **Structure-aware Lisp editing** — replace, insert, and patch top-level forms using Eclector CST parsing with automatic parinfer repair, preserving formatting and comments
-- **Code intelligence** — symbol lookup and description; callers with their exact call sites and the tests that exercise them; CLOS class hierarchies, slots and generic-function methods; macroexpansion of a form straight from its file; Lisp-aware search and file viewing with collapsed signatures; CLHS lookup
+- **Code intelligence** — symbol lookup and description; callers with their exact call sites and the tests that exercise them; CLOS class hierarchies, slots and generic-function methods; macroexpansion of a form straight from its file; Lisp-aware search and file viewing with collapsed signatures; optional CLHS lookup
 - **Structured test runner** — run Rove, FiveAM and prove tests with pass/fail counts, failure details, and source locations
 - **Worker pool isolation** — eval-dependent tools run in isolated child SBCL processes with automatic crash recovery, circuit breaker, and per-session affinity; an optional init hook can start your app inside the worker
 - **Three transports** — stdio, TCP (multi-client), and Streamable HTTP (for Claude Code)
-- **Project scaffolding** — generate a throwaway package-inferred project with Rove or FiveAM tests
+- **Optional project scaffolding** — generate a throwaway package-inferred project with Rove or FiveAM tests
 - **Optional contract checking** — the `cl-spec` tool group (off by default) lists, reads and checks [cl-spec](https://github.com/masatoi/cl-spec) contracts; see [Optional tool groups](docs/tools.md#optional-tool-groups)
 
 ### Tools at a glance
@@ -25,7 +25,7 @@ system loading, file operations, code introspection, and structure-aware editing
 | Project & files | `fs-set-project-root` | Set this session's project root | parent (the worker follows) |
 | | `fs-get-project-info` | Show the root and working directory | parent |
 | | `fs-read-file` / `fs-write-file` / `fs-list-directory` | Text I/O inside the allowed roots | parent |
-| | `project-scaffold` | Generate a new project skeleton | parent |
+| `scaffold` (opt-in) | `project-scaffold` | Generate a new project skeleton | parent |
 | Lisp source | `lisp-read-file` | Collapsed or pattern-expanded view of a file | parent |
 | | `lisp-edit-form` / `lisp-patch-form` | Replace, insert or delete a top-level form; scoped text patch | parent |
 | | `lisp-check-parens` | Diagnose unbalanced delimiters and suggest the fix | parent |
@@ -38,7 +38,7 @@ system loading, file operations, code introspection, and structure-aware editing
 | Introspection | `code-find` / `code-describe` | Definition location; signature and documentation | worker |
 | | `code-find-references` | Callers, call sites and affected tests | worker (xref) + parent (source scan) |
 | | `clos-describe` | Classes, slots and generic-function methods | worker, verified against source by the parent |
-| Reference | `clhs-lookup` | Common Lisp HyperSpec | parent |
+| `clhs` (opt-in) | `clhs-lookup` | Common Lisp HyperSpec | parent |
 | Pool | `pool-status` / `pool-kill-worker` | Diagnose or replace the session's worker | parent |
 | `cl-spec` (opt-in) | `spec-list`, `spec-symbol`, `spec-describe`, `spec-check`, `spec-check-input`, `spec-check-batch` | Discover contracts, check a concrete input, or run generated checks | worker |
 
@@ -47,7 +47,7 @@ For every tool's input/output schema, see [docs/tools.md](docs/tools.md).
 ## Requirements
 - SBCL 2.x (developed with SBCL 2.5.x)
 - Quicklisp (optional; pure ASDF also works)
-- Dependencies (via ASDF/Quicklisp): runtime — `alexandria`, `cl-ppcre`, `yason`, `usocket`, `bordeaux-threads`, `eclector`, `hunchentoot`, `named-readtables`, `ironclad`; tests — `rove`; optional — `fiveam` (for running FiveAM suites), `clhs` (loaded on-demand by `clhs-lookup` tool), `swank` (only for `MCP_WORKER_SWANK`), `cl-spec` (only for the `cl-spec` tool group).
+- Dependencies (via ASDF/Quicklisp): runtime — `alexandria`, `cl-ppcre`, `yason`, `usocket`, `bordeaux-threads`, `eclector`, `hunchentoot`, `named-readtables`; tests — `rove`; optional — `ironclad` (scaffolding), `fiveam` (for running FiveAM suites), `clhs` (loaded on-demand by `clhs-lookup` tool), `swank` (only for `MCP_WORKER_SWANK`), `cl-spec` (only for the `cl-spec` tool group).
 
 ## Quick Start
 
@@ -83,6 +83,25 @@ ros run -s cl-mcp -e "(cl-mcp:run :transport :stdio)"
 sbcl --eval '(require :asdf)' \
      --eval '(asdf:load-system :cl-mcp)' \
      --eval '(cl-mcp:run :transport :stdio)'
+```
+
+The standard `cl-mcp` system leaves optional providers unloaded in a fresh image and
+advertises 22 tools by default. For the previous 24-tool catalog, load `cl-mcp/compat`.
+ASDF loads the `scaffold` and `clhs` providers with this profile, which enables
+`project-scaffold` and `clhs-lookup` by default. Both profiles use `cl-mcp:run`.
+To enable individual groups, set `MCP_ENABLE_TOOL_GROUPS` or supply `:tool-groups` at startup.
+
+On a fresh Quicklisp installation, run `(ql:quickload "cl-mcp/compat")` to install the
+compatibility profile and its dependencies. For scaffolding on the standard profile,
+install the server and provider with `(ql:quickload '("cl-mcp" "cl-mcp/ext/scaffold"))`,
+then start the server with `MCP_ENABLE_TOOL_GROUPS=scaffold`.
+
+```bash
+# Previous standalone catalog (24 tools)
+ros run -s cl-mcp/compat -e '(cl-mcp:run :transport :stdio)'
+
+# Default catalog plus the six contract tools (28 tools)
+MCP_ENABLE_TOOL_GROUPS=cl-spec ros run -s cl-mcp -e '(cl-mcp:run :transport :stdio)'
 ```
 
 **Project root**: File operations require a project root to be set. The root
@@ -306,7 +325,7 @@ Disable the worker pool with `MCP_NO_WORKER_POOL=1` or the `:worker-pool` keywor
 | `MCP_LOG_LEVEL` | Log level: `debug`, `info`, `warn` (or `warning`), `error`; an unrecognized value is ignored | `debug` |
 | `MCP_LOG_FILE` | Also log to a file, named `<stem>-<timestamp>-<pid>.<ext>` beside the given path; workers do not inherit it | (stderr only) |
 | `MCP_NO_WORKER_POOL` | Any non-empty value (even `0`) disables worker pool isolation | (not set = pool enabled) |
-| `MCP_ENABLE_TOOL_GROUPS` | Optional tool groups to enable, separated by commas or spaces, case-insensitive (`cl-spec`); read when the system loads. The `:tool-groups` argument of `run`, `start-http-server`, `serve-tcp`, `start-tcp-server-thread` and `ensure-tcp-server-thread` overrides it | (empty: all groups off) |
+| `MCP_ENABLE_TOOL_GROUPS` | Optional tool groups to enable, separated by commas or spaces, case-insensitive (`cl-spec`, `scaffold`, `clhs`); read when the system loads. The `:tool-groups` argument of `run`, `start-http-server`, `serve-tcp`, `start-tcp-server-thread` and `ensure-tcp-server-thread` overrides it | empty (the compatibility profile includes `scaffold` and `clhs`) |
 | `MCP_WORKER_SWANK` | Any non-empty value makes each worker `(ql:quickload :swank)` and start a Swank server on a free port, reported in the `worker.swank.started` log event (needs Quicklisp in the worker; without it the worker runs without Swank) | (off) |
 | `CL_MCP_WORKER_POOL_WARMUP` | Number of standby workers to maintain (non-negative integer) | `1` |
 | `CL_MCP_MAX_POOL_SIZE` | Maximum total workers, bound + standby (positive integer) | `16` |

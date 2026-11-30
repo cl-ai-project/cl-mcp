@@ -26,6 +26,7 @@
                 #:stop-tcp-server-thread)
   (:import-from #:cl-mcp/src/proxy
                 #:*use-worker-pool*)
+  (:import-from #:cl-mcp/src/tools/registry #:*enabled-tool-groups*)
   (:import-from #:cl-mcp/src/log
                 #:*log-level*)
   (:import-from #:cl-mcp/src/tools/helpers
@@ -63,18 +64,18 @@ the whole of it.")
 ;;; ------------------------------------------------------------------------
 ;;; The server
 
-(defun %start-server (worker-pool)
+(defun %start-server (worker-pool &optional (tool-groups '(:cl-spec)))
   "Start a TCP server accepting any number of sessions and return its port.
 
-The cl-spec group is switched on here, as a client's server would have it."
+TOOL-GROUPS is the explicit selection for this server."
   (let ((port nil))
     (start-tcp-server-thread :port 0 :accept-once nil
                              :worker-pool worker-pool
-                             :tool-groups (list :cl-spec)
+                             :tool-groups tool-groups
                              :on-listening (lambda (actual) (setf port actual)))
     (or port (error "The TCP server did not report a port."))))
 
-(defmacro with-wire-server ((port &key worker-pool) &body body)
+(defmacro with-wire-server ((port &key worker-pool (tool-groups ''(:cl-spec))) &body body)
   "Run BODY with PORT bound to a fresh server's port, and stop the server --
 its pool, its workers and its listener -- however BODY exits.
 
@@ -84,17 +85,20 @@ to warnings while the server runs, set rather than bound because the server
 logs from threads of its own: at the default it writes every line it sends,
 and a failure would be buried under the answers these tests read anyway."
   (let ((previous (gensym "PREVIOUS"))
-        (level (gensym "LEVEL")))
+        (level (gensym "LEVEL"))
+        (groups (gensym "GROUPS")))
     `(let ((,previous *use-worker-pool*)
-           (,level *log-level*))
+           (,level *log-level*)
+           (,groups *enabled-tool-groups*))
        (unwind-protect
             (progn
               (setf *log-level* :warn)
-              (let ((,port (%start-server ,worker-pool)))
+              (let ((,port (%start-server ,worker-pool ,tool-groups)))
                 ,@body))
          (stop-tcp-server-thread)
          (setf *use-worker-pool* ,previous
-               *log-level* ,level)))))
+               *log-level* ,level
+               *enabled-tool-groups* ,groups)))))
 
 ;;; ------------------------------------------------------------------------
 ;;; The client
@@ -468,6 +472,38 @@ even there a number against a null is a difference."
                                           :connection-timeout 2))
                  t))))))
 
+(deftest invalid-read-timeouts-use-the-public-argument-response
+  (dolist (pooled '(nil t))
+    (with-wire-server (port :worker-pool pooled)
+      (with-session (client port)
+        (dolist (call '(("spec-list") ("spec-symbol" "symbol" "CL:CAR")
+                        ("spec-describe" "kind" "property" "name" "CL:CAR")))
+          (multiple-value-bind (reply text)
+              (apply #'%tool client (first call) "timeout_seconds" 0.01d0 (rest call))
+            (ok (equal "invalid-arguments" (json-at reply "status")))
+            (ok (search "timeout_seconds must be a positive integer" text))))))))
+
+(deftest a-cold-check-with-an-exhausted-budget-reports-unstarted-work
+  (with-wire-server (port :worker-pool t)
+    (with-session (client port)
+      (%load-fixture client)
+      (%tool client "repl-eval" "package" +fixture-package+ "code"
+             "(progn (defparameter cl-user::*cold-check-entries* 0)
+                     (defun cl-user::record-cold-check (thunk)
+                       (incf cl-user::*cold-check-entries*) (funcall thunk))
+                     (cl-spec:defproperty cold-entry-probe ((x wire-int))
+                       (:about wire-clamp) (incf cl-user::*cold-check-entries*) (<= 0 x)) t)")
+      (let ((reply (%tool client "spec-check" "property" (%fixture "COLD-ENTRY-PROBE")
+                          "profile" "normal" "timeout_seconds" 0.01d0
+                          "around_function" "CL-USER::RECORD-COLD-CHECK")))
+        (ok (equal "incomplete" (json-at reply "status")))
+        (ok (equal "not-run" (json-at (%first-result reply) "status")))
+        (ok (equal "safe" (json-at reply "worker_reuse")))
+        (ok (json-false-p (json-at reply "verified"))))
+      (ok (equal "0" (nth-value 1 (%tool client "repl-eval" "code"
+                                          "cl-user::*cold-check-entries*")))
+          "An exhausted request never entered its project wrapper"))))
+
 (deftest inline-and-pool-send-the-same-json
   ;; Last in the file: the inline half loads the declarations into this
   ;; process, which the session test above asserts has not happened.
@@ -505,3 +541,121 @@ even there a number against a null is a difference."
 differs at ~{~S~^, ~}~]"
                              label
                              (subseq differences 0 (min 6 (length differences))))))))))
+
+(defmacro with-held-worker-init ((client) &body body)
+  "Hold the assigned worker's ASDF mutex in an init thread while BODY runs."
+  (let ((session (gensym "CLIENT")))
+    `(let ((,session ,client))
+       (%tool ,session "repl-eval" "code"
+              "(progn
+                 (defparameter cl-user::*setup-release* (bt:make-semaphore))
+                 (defparameter cl-user::*setup-thread*
+                   (let ((ready (bt:make-semaphore)))
+                     (prog1 (bt:make-thread
+                             (lambda ()
+                               (cl-mcp/src/worker/init-hook:with-asdf-load-lock
+                                 (bt:signal-semaphore ready)
+                                 (bt:wait-on-semaphore cl-user::*setup-release* :timeout 90)))
+                             :name \"mcp-worker-init\")
+                       (bt:wait-on-semaphore ready))))
+                 :ready)")
+       (unwind-protect (progn ,@body)
+         (%tool ,session "repl-eval" "code"
+                "(progn (bt:signal-semaphore cl-user::*setup-release*)
+                        (bt:join-thread cl-user::*setup-thread*) :released)")))))
+
+(deftest a-busy-worker-reports-the-usual-argument-errors
+  (with-wire-server (port :worker-pool t)
+    (with-session (client port)
+      (%load-fixture client)
+      (%tool client "load-system" "system" "cl-mcp/src/tools/spec-entry")
+      (%tool client "repl-eval" "code"
+             "(progn (setf cl-mcp/src/tools/spec-entry::*maximum-trials* 1000001)
+                     (defun cl-user::worker-only-around (check) (funcall check))
+                     :worker-only-profile)")
+      (let ((requests
+              `(("spec-list" 1 "limit" 0)
+                ("spec-list" 1 "package_mode" "external")
+                ("spec-symbol" 0.01d0 "symbol" "CL:CAR")
+                ("spec-describe" 1 "kind" "property" "name" "X" "max_chars" -1)
+                ("spec-describe" 1 "kind" "property" "name" "X" "detail" "summary")
+                ("spec-check" 1 "function" "CL:CAR" "property" "X")
+                ("spec-check" 1 "property" "X" "seed" "not-a-number")
+                ("spec-check" 1 "property" "X" "trials" 2)
+                ("spec-check" 1 "function" "CL:CAR" "profile" "normal")
+                ("spec-check" 1 "property" "X" "around_function" "unqualified")
+                ("spec-check" 1 "property" "X" "around_function" "CL::")
+                ("spec-check" 1 "property" "X" "around_function" "PKG:::X")
+                ("spec-check-input" 1 "function" "CL:CAR" "arguments" #() "recipe" ,(make-ht))
+                ("spec-check-input" 1 "function" "CL:CAR")
+                ("spec-check-batch" 1 "symbol" "X" "functions" #("CL:CAR"))
+                ("spec-check-batch" 1 "functions" #("CL:CAR") "max_value_chars" 0))))
+        (flet ((answer (request)
+                 (destructuring-bind (tool seconds &rest args) request
+                   (apply #'%tool client tool "timeout_seconds" seconds args))))
+          (let ((busy (with-held-worker-init (client)
+                    (dolist (request '(("spec-check" 1 "function" "CL:CAR" "trials" 1000001
+                                        "around_function" "CL-USER::WORKER-ONLY-AROUND")
+                                       ("spec-check-batch" 1 "properties" #("X")
+                                        "profile" "worker-only-profile")))
+                      (ok (equal "incomplete" (json-at (answer request) "status")) request))
+                    (mapcar #'answer requests))))
+            (loop for cold in busy
+                  for request in requests
+                  for warm = (answer request)
+                  do (ok (equal "invalid-arguments" (json-at warm "status")) request)
+                     (ok (equal "invalid-arguments" (json-at cold "status")) request)
+                     (ok (equal (json-at warm "message") (json-at cold "message")) request))))))))
+
+(deftest a-busy-worker-checks-the-syntax-of-concrete-inputs
+  (with-wire-server (port :worker-pool t)
+    (with-session (client port)
+      (%load-fixture client)
+      (let* ((keyword (symbol-name (gensym "WIRE-INPUT-KEYWORD-")))
+             (code (format nil "(progn (defpackage #:wire-input-local (:export #:item))
+                                       (list :~A 73134))" keyword))
+             (handle (json-at (%tool client "repl-eval" "code" code) "result_object_id"))
+             (foreign (list "arguments" (vector (make-ht "object_id"
+                                                       "o-00000000000000000000000000000000-1"))))
+             (local (make-ht "symbol" "WIRE-INPUT-LOCAL:ITEM"))
+             (invalid (list (list "arguments" (vector (make-ht "object_id" "not-an-object-id")))
+                            (list "arguments" (vector (make-ht "keyword" ":invalid")))
+                            (list "arguments" (vector (make-ht "abc" 3)))
+                            (list "recipe" (make-ht "symbol" "CL:CAR" "object_id" "irrelevant"))
+                            (list "recipe" (make-ht))
+                            (list "recipe" (vector local (vector (make-ht "object_id" 3))))
+                            (list "arguments" (vector (vector (make-ht "symbol" "CL::"))))
+                            (list "arguments" (vector (make-ht "symbol" 42)))
+                            (list "recipe" (make-ht "keyword" "name|with-escape"))
+                            (list "recipe" (make-ht "keyword" ""))
+                            (list "arguments" #() "CL::")))
+             (valid (list foreign
+                          (list "arguments" (vector (make-ht "object_id" handle)))
+                          (list "recipe" (vector 3 "value" nil t
+                                                 (vector local (make-ht "keyword" keyword)))))))
+        (ok (stringp handle))
+        (flet ((answer (request)
+                 (destructuring-bind (field value &optional (function "CL:CAR")) request
+                   (%tool client "spec-check-input" "timeout_seconds" 1
+                          "function" function field value))))
+          (let ((busy (with-held-worker-init (client)
+                        (dolist (request valid)
+                          (let ((reply (answer request)))
+                            (ok (equal "timeout" (json-at reply "status")) request)
+                            (ok (equal "not-executed" (json-at reply "execution_status")) request)))
+                        (mapcar #'answer invalid))))
+            (ok (equal "INVALID_OBJECT_ID" (json-at (first busy) "code")))
+            ;; Give the reference call enough time to compile the provider after release.
+            (%tool client "spec-list" "limit" 1 "timeout_seconds" 30)
+            (loop for cold in busy
+                  for request in invalid
+                  for warm = (answer request)
+                  do (ok (equal (if (third request) "unresolved-symbol" "invalid-arguments")
+                                (json-at warm "status")) request)
+                     (ok (equal (first request) (json-at warm "input_kind")) request)
+                     (dolist (field '("status" "input_kind" "code" "message"))
+                       (ok (equal (json-at warm field) (json-at cold field)) request)))
+            (ok (equal "stale-object-id" (json-at (answer foreign) "status")))
+            (ok (search "73134" (nth-value 1 (%tool client "inspect-object" "id" handle))))
+            (ok (null (find-package "WIRE-INPUT-LOCAL")))
+            (ok (null (find-symbol keyword "KEYWORD")))))))))

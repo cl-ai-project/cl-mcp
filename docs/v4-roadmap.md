@@ -13,24 +13,22 @@ the host's Yason array setting. Deadline waits wake when the child exits, with t
 timeout budget. The REPL and macroexpander stop writing a result once its display prefix is
 known. Printer-internal traversal and buffering can still precede those writes.
 
-The main ASDF system lists `quri` and `ironclad` directly. Tool calls go straight to the
+Phase 0 declared `quri` and `ironclad` directly. Phase 1 assigns `ironclad` to scaffolding. Tool calls go straight to the
 registry, and ASDF's public `test-op` still propagates a failing Rove suite.
 
 ## Phase 1 · Packages and extensions
 
-The RFC proposes separate wire, worker, source, server, and HTTP systems with load-time
-dependency checks. The extension API would register a parent tool and its worker handler.
-The cl-spec adapter, scaffold generator, and HyperSpec lookup are candidates for extraction.
-The existing `cl-mcp/specs` system checks cl-mcp's own contracts. Its purpose differs from
-the proposed `cl-mcp-spec` adapter. [Contract bundle](specs.md)
+The public ASDF entry points are `cl-mcp/wire` for framing, `cl-mcp/source` for the source
+reader, `cl-mcp/worker` for a managed worker, `cl-mcp/server` for stdio and TCP, and
+`cl-mcp/http` for HTTP. Existing Lisp integrations can continue loading `cl-mcp` for its
+transport entry points. The unified CST and source document are scheduled for Phase 3.
 
-Measure the loaded systems in fresh parent and worker images with extensions off and on.
-At `e22cf9e`, `asdf:already-loaded-systems` in a fresh worker included 52 `cl-mcp/src/`
-systems, among them `worker-client`, `inspect`, `tools/registry`, `utils/clgrep`, and
-`tools/spec-entry`. Eclector was also loaded.
-With the adapter enabled, check discovery, instructions, and a real worker call for the six
-`spec-*` tools. Decide where the extension ships and which Lisp exports, launch options, and
-standalone file tools existing clients can continue to use. [Phase 1 tracker](https://github.com/cl-ai-project/cl-mcp/issues/488) · [Optional tool groups](tools.md#optional-tool-groups)
+The three extracted extensions ship in this repository. The default server exposes 22 tools,
+including the standalone file and structural editing tools. Load `cl-mcp/compat` to keep the
+previous 24-tool catalog, or select the `scaffold`, `clhs`, and `cl-spec` groups individually.
+The six contract tools use `cl-mcp/ext/cl-spec` and its worker provider. The separate
+`cl-mcp/specs` system checks cl-mcp's own contracts.
+[Phase 1 tracker](https://github.com/cl-ai-project/cl-mcp/issues/488) · [Startup profiles and tool groups](tools.md#optional-tool-groups) · [Contract bundle](specs.md)
 
 ## Phase 2 · Execution and transport
 

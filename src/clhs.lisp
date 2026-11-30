@@ -1,7 +1,8 @@
 ;;;; src/clhs.lisp --- Common Lisp HyperSpec lookup tool
 
-(defpackage #:cl-mcp/src/clhs
+(uiop:define-package #:cl-mcp/src/clhs
   (:use #:cl)
+  (:import-from #:cl-mcp/extension-api)
   (:import-from #:cl-mcp/src/log
                 #:log-event)
   (:import-from #:cl-mcp/src/tools/helpers
@@ -262,17 +263,8 @@ the Description sentinel is reached."
 ;;; Main Lookup Function
 ;;; ---------------------------------------------------------------------------
 
-(defun clhs-lookup (query &key (include-content t) brief)
-  "Look up QUERY in the Common Lisp HyperSpec.
-QUERY can be either:
-  - A symbol name (e.g., 'loop', 'format', 'handler-case')
-  - A section number (e.g., '22.3', '3.1.2')
-
-Returns a hash table with:
-  - symbol or section: The query identifier
-  - url: The HyperSpec URL (file:// or http://)
-  - source: 'local' or 'remote'
-  - content: Extracted text content (when INCLUDE-CONTENT is true and local)"
+(defun %lookup-query (query &key (include-content t) brief)
+  "Resolve QUERY and return its HyperSpec fields and optional text content."
   (if (%section-number-p query)
       (clhs-lookup-section query :include-content include-content :brief brief)
       ;; Symbol lookup
@@ -299,6 +291,7 @@ Returns a hash table with:
 ;;; ---------------------------------------------------------------------------
 
 (define-tool "clhs-lookup"
+  :group :clhs
   :description "Look up a symbol or section in the Common Lisp HyperSpec (ANSI standard).
 
 Accepts either:

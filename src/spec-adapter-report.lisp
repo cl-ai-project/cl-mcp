@@ -35,6 +35,7 @@
                 #:measured-case-report)
   (:import-from #:cl-mcp/src/object-registry
                 #:register-object)
+  (:import-from #:cl-mcp/src/utils/deadline #:remaining-deadline-seconds)
   (:import-from #:cl-mcp/src/utils/bounded-stream
                 #:make-bounded-output-stream
                 #:bounded-output-string)
@@ -580,6 +581,16 @@ image, so nothing can be listed from it. It was looked up, not created."
                       (reader (funcall reader name))
                       (t (symbol-data name)))))
 
+(defun %list-argument-error (kind package package-mode detail)
+  (cond ((not (member kind '("specs" "properties" "function-specs" "both") :test #'equal))
+         (format nil "kind must be one of specs, properties, function-specs or both; got ~S" kind))
+        ((not (member package-mode '("home" "external") :test #'equal))
+         "package_mode must be home or external")
+        ((and (equal package-mode "external") (null package))
+         "package_mode external requires a package to search for exports")
+        ((not (member detail '("full" "compact") :test #'equal))
+         "detail must be full or compact for spec-list")))
+
 (defun list-report (api api-status &key kind package (package-mode "home") tag
                                     (detail "full") (limit 200))
   "Return the plist behind the spec-list tool.
@@ -600,20 +611,7 @@ result, for the same reason."
         (compact-p (equal detail "compact")))
     (unless (eq api-status :ok)
       (return-from list-report (unavailable-report api-status environment)))
-    (unless (and (stringp kind)
-                 (member kind '("specs" "properties" "function-specs" "both")
-                         :test #'string=))
-      (return-from list-report
-        (list :status :invalid-arguments
-              :message (format nil "kind must be one of specs, properties, ~
-function-specs or both; got ~S" kind)
-              :environment environment)))
-    (let ((message (cond ((not (member package-mode '("home" "external") :test #'equal))
-                          "package_mode must be home or external")
-                         ((and (equal package-mode "external") (null package))
-                          "package_mode external requires a package to search for exports")
-                         ((not (member detail '("full" "compact") :test #'equal))
-                          "detail must be full or compact for spec-list"))))
+    (let ((message (%list-argument-error kind package package-mode detail)))
       (when message
         (return-from list-report
           (list :status :invalid-arguments :message message :environment environment))))
@@ -1178,6 +1176,16 @@ with no arguments and no :returns." reason)))))
             :source-form-omitted-chars omitted
             :source-location (getf data :source-location)))))
 
+(defun %describe-argument-error (kind detail case-name)
+  (cond ((not (member kind '("property" "spec" "function-spec") :test #'equal))
+         (format nil "kind must be one of property, spec or function-spec; got ~S" kind))
+        ((not (member detail '("full" "summary") :test #'equal))
+         "detail must be full or summary for spec-describe")
+        ((and case-name (not (and (stringp case-name) (plusp (length case-name)))))
+         "case must be a non-empty string naming a declared case")
+        ((and (not (equal kind "function-spec")) (or case-name (equal detail "summary")))
+         "case and detail=summary require kind=function-spec")))
+
 (defun describe-report (api api-status kind name &key package (max-chars 8000)
                                                  (detail "full") ((:case case-name)))
   "Return the plist behind the spec-describe tool.
@@ -1186,21 +1194,7 @@ KIND is \"property\", \"spec\" or \"function-spec\"."
   (let ((environment (environment-data api api-status)))
     (unless (eq api-status :ok)
       (return-from describe-report (unavailable-report api-status environment)))
-    (unless (and (stringp kind)
-                 (member kind '("property" "spec" "function-spec") :test #'string=))
-      (return-from describe-report
-        (list :status :invalid-arguments
-              :message (format nil "kind must be one of property, spec or ~
-function-spec; got ~S" kind)
-              :environment environment)))
-    (let ((message (cond ((not (member detail '("full" "summary") :test #'equal))
-                          "detail must be full or summary for spec-describe")
-                         ((and case-name
-                               (not (and (stringp case-name) (plusp (length case-name)))))
-                          "case must be a non-empty string naming a declared case")
-                         ((and (not (equal kind "function-spec"))
-                               (or case-name (equal detail "summary")))
-                          "case and detail=summary require kind=function-spec"))))
+    (let ((message (%describe-argument-error kind detail case-name)))
       (when message
         (return-from describe-report
           (list :status :invalid-arguments :message message :environment environment))))
@@ -2281,6 +2275,21 @@ reproduction that was in fact faithful."
   (/ (float (- (get-internal-real-time) start))
      internal-time-units-per-second))
 
+(defun %unstarted-check (property kind trials digest &optional (message +budget-exhausted-message+))
+  "Describe a selected PROPERTY that could not begin before its whole-call deadline."
+  (list :property property
+        :kind kind
+        :status :not-run
+        :reason :budget-exhausted
+        :trials trials
+        :definition-digest (getf digest :value)
+        :definition-digest-covers (getf digest :covers)
+        :definition-digest-complete (getf digest :complete)
+        :definition-match :not-checked
+        :counterexample-status :not-run
+        :shrink-status :not-run
+        :message message))
+
 (defun %run-one (api name registry kind profile seed trials digest expected-digest
                  remaining max-value-chars backend facts)
   "Run property or contract NAME within REMAINING seconds and return its plist.
@@ -2300,18 +2309,7 @@ cl-spec's specials are PROGV-bound inside the thread.  RUN-PROPERTY reads
 bindings, so without this a caller who rebound the backend would have the
 budget computed from one backend and the trials run under another."
   (if (< remaining *minimum-run-budget-seconds*)
-      (list :property (symbol-data name)
-            :kind kind
-            :status :not-run
-            :reason :budget-exhausted
-            :trials trials
-            :definition-digest (getf digest :value)
-            :definition-digest-covers (getf digest :covers)
-            :definition-digest-complete (getf digest :complete)
-            :definition-match :not-checked
-            :counterexample-status :not-run
-            :shrink-status :not-run
-            :message +budget-exhausted-message+)
+      (%unstarted-check (symbol-data name) kind trials digest)
       (let* ((bindings
                (remove nil
                        (list (let ((symbol (api-special api :generator-backend)))
@@ -2320,7 +2318,7 @@ budget computed from one backend and the trials run under another."
                                (when symbol (cons symbol registry))))))
              (names (mapcar #'car bindings))
              (settings (mapcar #'cdr bindings)))
-        (multiple-value-bind (value status leaked)
+        (multiple-value-bind (value status leaked unstarted)
             (call-with-check-deadline
              (lambda ()
                (progv names settings
@@ -2343,6 +2341,10 @@ budget computed from one backend and the trials run under another."
                                 max-value-chars facts)))
              remaining
              :name "mcp-spec-check")
+          (when unstarted
+            (return-from %run-one
+              (list* :thread-leaked leaked
+                     (%unstarted-check (symbol-data name) kind trials digest))))
           (ecase status
             (:ok (first value))
             (:timeout
@@ -2803,7 +2805,8 @@ anything holds."
                               (digest (append (%digest-facts api name registry facts)
                                               (list :covers
                                                     (if (eq kind :contract) :contract :property))))
-                              (remaining (- budget (%elapsed-since start)))
+                              (remaining (remaining-deadline-seconds
+                                          (- budget (%elapsed-since start))))
                               (result (%run-one api name registry kind profile-keyword seed
                                                 budget-plist digest
                                                 expect-definition-digest remaining

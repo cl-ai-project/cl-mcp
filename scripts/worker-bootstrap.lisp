@@ -39,7 +39,7 @@
       (asdf/session:with-asdf-session ()
         (some (lambda (action) (asdf:output-files (car action) (cdr action)))
               (asdf/plan:plan-actions
-               (asdf:make-plan nil 'asdf:load-op (asdf:find-system "cl-mcp/src/worker/main")))))
+               (asdf:make-plan nil 'asdf:load-op (asdf:find-system "cl-mcp/worker")))))
     ;; The launcher's normal loader (notably Roswell/Quicklisp) may still
     ;; discover or install a dependency. Let it do that with exclusive access.
     (error () t)))

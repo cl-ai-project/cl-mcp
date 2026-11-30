@@ -2,6 +2,7 @@
 
 (defpackage #:cl-mcp/tests/spec-batch-test
   (:use #:cl)
+  (:import-from #:cl-mcp/src/spec-execution)
   (:import-from #:rove #:deftest #:ok #:skip)
   (:import-from #:bordeaux-threads #:current-thread #:thread-alive-p)
   (:import-from #:cl-mcp/src/utils/deadline #:wait-until)

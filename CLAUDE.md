@@ -49,7 +49,8 @@ per-file subsystems that only `:force :all` reaches.)
 
 **Linting** (required before commit; the same globs the Lint CI job runs, tests included):
 ```bash
-mallet src/*.lisp src/*/*.lisp tests/*.lisp specs.lisp specs/*.lisp scripts/*.lisp
+mallet *.lisp ext/*.lisp ext/*/*.lisp src/*.lisp src/*/*.lisp \
+  tests/*.lisp tests/fixtures/*.lisp specs/*.lisp scripts/*.lisp
 ```
 
 **Contracts on cl-mcp's own code** (`cl-mcp/specs`, opt-in, see `docs/specs.md`): when a change
@@ -139,7 +140,8 @@ Elsewhere the bundle is not required.
 | Tool plumbing | `src/tools/define-tool.lisp`, `src/tools/registry.lisp`, `src/tools/all.lisp`, `src/tools/response-builders.lisp`, `src/server-instructions.lisp` | Tool definition and registration, optional groups, response text, the `initialize` instructions |
 | cl-spec (opt-in) | `src/spec-adapter-core.lisp`, `src/spec-adapter-report.lisp`, `src/tools/spec-*.lisp` | Registry discovery, contract inspection, single-input and generated checks, and batch selection. **Optional tool group `cl-spec`, off by default** |
 
-**Optional tool groups:** a tool declared with `define-tool`'s `:group` stays
+**Optional tool groups:** the `cl-mcp` default has 22 tools. `cl-mcp/compat` includes
+`scaffold` and `clhs` for the previous 24-tool catalog. A tool declared with `define-tool`'s `:group` stays
 out of `tools/list` and refuses calls until its group is enabled, via
 `MCP_ENABLE_TOOL_GROUPS=cl-spec` in the server's environment or the
 `:tool-groups` argument of any server entry point (`run`, `start-http-server`,

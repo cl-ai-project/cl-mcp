@@ -14,6 +14,8 @@
                 #:deftest #:testing #:ok)
   (:import-from #:cl-mcp/src/protocol #:process-json-line)
   (:import-from #:cl-mcp/src/proxy #:*use-worker-pool*)
+  (:import-from #:cl-mcp/src/utils/deadline #:call-with-deadline-thread)
+  (:import-from #:cl-mcp/specs/spec-response-fixtures #:json-at #:json-null-p #:parse-response)
   (:import-from #:cl-mcp/src/tools/spec-entry #:parse-seed-string)
   (:import-from #:cl-mcp/src/utils/request-debugger-boundary
                 #:*request-debugger-boundary-active*)
@@ -57,7 +59,7 @@ ones that drive a spec tool have to turn it on the way a deployment would."
   `(let ((*enabled-tool-groups* (list "CL-SPEC")))
      ,@body))
 
-(defun %call (name arguments-json)
+(defun %call (name arguments-json &optional (parser #'parse))
   "Call tool NAME with ARGUMENTS-JSON and return the parsed JSON-RPC object.
 
 The whole object, not its result: argument validation on a protocol version
@@ -67,7 +69,7 @@ a helper that returned only the result would hide exactly those messages."
         (*enabled-tool-groups* (list "CL-SPEC"))
         (line (format nil "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",~
 \"params\":{\"name\":\"~A\",\"arguments\":~A}}" name arguments-json)))
-    (parse (process-json-line line))))
+    (funcall parser (process-json-line line))))
 
 (defun %text (object)
   "Return the caller-visible text of a JSON-RPC OBJECT.
@@ -284,6 +286,31 @@ are what a test about the message has to look at."
               do (let ((properties (gethash "properties"
                                             (gethash "inputSchema" tool))))
                    (ok (nth-value 1 (gethash "timeout_seconds" properties))))))))
+
+(deftest read-tools-report-a-cutoff-before-the-registry-read-starts
+  (let ((cases '(("spec-list" "{\"package_mode\":\"external\"}" "invalid-arguments")
+                 ("spec-describe" "{\"kind\":\"property\",\"name\":\"X\",\"detail\":\"summary\"}"
+                  "invalid-arguments")
+                 ("spec-symbol" "{\"symbol\":\"CL::\"}" "unresolved-symbol")
+                 ("spec-describe" "{\"kind\":\"property\",\"name\":\"CL::\"}" "unresolved-symbol")
+                 ("spec-list" "{\"limit\":1}" "timeout"))))
+    (multiple-value-bind (values status)
+        (call-with-deadline-thread
+         (lambda ()
+           (sleep 0.04)
+           (loop for (name arguments) in cases
+                 collect (gethash "result" (%call name arguments #'parse-response))))
+         0.01 :share-budget t :response-grace 5)
+      (ok (eq status :ok))
+      (loop for spec in cases
+            for reply in (first values)
+            do (ok (equal (third spec) (json-at reply "status")) spec)
+               (ok (equal "not-executed" (json-at reply "execution_status")) spec)
+               (ok (equal "safe" (json-at reply "worker_reuse")) spec)
+               (ok (json-null-p (json-at reply "environment" "cl_spec_loaded")) spec)
+               (ok (json-null-p (json-at reply "environment" "backend_available")) spec))
+      (let ((valid (car (last (first values)))))
+        (ok (search "did not start" (json-at valid "message")))))))
 
 (deftest parse-seed-string-round-trips-a-big-seed
   (testing "a seed beyond JSON's safe integer parses exactly"

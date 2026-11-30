@@ -45,19 +45,25 @@
     (when code (setf (gethash "code" result) code))
     result))
 
-(defun %symbol-input (name package &optional (status :invalid-arguments))
-  (multiple-value-bind (symbol reason) (resolve-symbol-designator name :package package)
+(defun %input-problem-response (condition &optional input-kind)
+  (%message (input-problem-status condition) (princ-to-string condition)
+            :input-kind input-kind :code (input-problem-code condition)))
+
+(defun %symbol-input (name package &optional (status :invalid-arguments) syntax-only)
+  (multiple-value-bind (symbol reason)
+      (resolve-symbol-designator name :package package :syntax-only syntax-only)
     (when reason
       (error 'input-problem :status status :format-control "~A"
                             :format-arguments (list (%reason-line reason))))
     symbol))
 
-(defun %object-input (id)
+(defun %object-input (id &optional syntax-only)
   ;; LOOKUP-OBJECT identifies the generation and eviction. Check the wire spelling
   ;; too, so a permissively parsed integer suffix cannot alias a differently spelled id.
   (unless (and (stringp id) (scan "^o-[0-9a-fA-F]{32}-[1-9][0-9]*\\z" id))
     (error 'input-problem :status :invalid-arguments :code "INVALID_OBJECT_ID"
                           :format-control "object_id requires a handle from this worker."))
+  (when syntax-only (return-from %object-input nil))
   (multiple-value-bind (object found-p why) (lookup-object id)
     (if found-p object
         (ecase why
@@ -70,26 +76,40 @@ previous registry generation. Obtain a current handle in this session."))
                                  :format-control "This worker no longer retains the object."))
           (:invalid (%invalid "Malformed object_id."))))))
 
-(defun %decode-input (value package)
+(defun %decode-input (value package &key syntax-only)
+  "Decode VALUE recursively, or only validate its wire syntax when SYNTAX-ONLY is true."
   (cond
     ((hash-table-p value)
      (unless (= 1 (hash-table-count value))
        (%invalid "A value token must contain exactly one of symbol, keyword, or object_id."))
      (cond
        ((nth-value 1 (gethash "symbol" value))
-        (%symbol-input (gethash "symbol" value) package))
+        (%symbol-input (gethash "symbol" value) package :invalid-arguments syntax-only))
        ((nth-value 1 (gethash "keyword" value))
         (let ((name (gethash "keyword" value)))
           (unless (and (stringp name) (plusp (length name)) (not (find #\: name)))
             (%invalid "keyword requires a non-empty keyword name without a package prefix."))
-          (%symbol-input (concatenate 'string ":" name) nil)))
-       ((nth-value 1 (gethash "object_id" value)) (%object-input (gethash "object_id" value)))
+          (%symbol-input (concatenate 'string ":" name) nil :invalid-arguments syntax-only)))
+       ((nth-value 1 (gethash "object_id" value))
+        (%object-input (gethash "object_id" value) syntax-only))
        (t (%invalid "Unknown value token. Use symbol, keyword, or object_id."))))
     ((or (stringp value) (realp value)) value)
     ((or (null value) (eq value 'yason:false) (eq value :null)) nil)
     ((or (eq value t) (eq value 'yason:true)) t)
-    ((vectorp value) (map 'list (lambda (item) (%decode-input item package)) value))
+    ((vectorp value)
+     (map (unless syntax-only 'list)
+          (lambda (item) (%decode-input item package :syntax-only syntax-only)) value))
     (t (%invalid "Expected a JSON scalar, array, or typed value token."))))
+
+(defun %input-syntax-error-response (function package input input-kind)
+  "Return any syntax error in FUNCTION and INPUT without resolving names or object handles."
+  (handler-case
+      (progn
+        (%symbol-input function package :unresolved-symbol t)
+        (%decode-input input package :syntax-only t)
+        nil)
+    (input-problem (condition)
+      (%input-problem-response condition input-kind))))
 
 (defun %input-outcome (observation fixture-p)
   (let ((outcome (and observation (gethash "outcome" observation))))
@@ -160,8 +180,7 @@ previous registry generation. Obtain a current handle in this session."))
 
 (defun %input-error (api condition input-kind max-chars)
   (if (typep condition 'input-problem)
-      (%message (input-problem-status condition) (princ-to-string condition)
-                :input-kind input-kind :code (input-problem-code condition))
+      (%input-problem-response condition input-kind)
       (flet ((is-a (key)
                (let ((class (api-class api key))) (and class (typep condition class)))))
         (%message (cond ((or (is-a :invalid-call-arguments) (is-a :invalid-argument))
@@ -182,7 +201,7 @@ previous registry generation. Obtain a current handle in this session."))
       (return-from %run-input
         (%message :unsupported (format nil "The loaded cl-spec must provide ~A and ~A."
                                        runner reader) :input-kind input-kind)))
-    (multiple-value-bind (value status leaked)
+    (multiple-value-bind (value status leaked unstarted)
         (call-with-check-deadline
          (lambda ()
            (progv specials bindings
@@ -198,6 +217,14 @@ previous registry generation. Obtain a current handle in this session."))
                  (serious-condition (condition)
                    (%input-error api condition input-kind max-chars))))))
          seconds :name "mcp-spec-input" :wrapper wrapper)
+      (when unstarted
+        (let ((response (or (%input-syntax-error-response function package input input-kind)
+                            (%message :not-run
+                                      "The budget expired before the concrete check started."
+                                      :input-kind input-kind))))
+          (setf (gethash "worker_reuse" response) (if leaked "unsafe" "safe")
+                (gethash "thread_leaked" response) (json-bool leaked))
+          (return-from %run-input response)))
       (ecase status
         (:ok (first value))
         (:error
@@ -218,8 +245,9 @@ Replace this worker before further checks.~]" seconds leaked) :input-kind input-
                  (gethash "worker_reuse" response) (if leaked "unsafe" "unknown"))
            response))))))
 
-(defun spec-input-response (params)
-  "Check one caller-supplied argument array or one fixture recipe and return its MCP response."
+(defun spec-input-response (params &key validate-only)
+  "Check one caller-supplied argument array or one fixture recipe and return its MCP response.
+With VALIDATE-ONLY, check the request without resolving any of its inputs."
   (flet ((positive-parameter (key default)
            (multiple-value-bind (number error) (%positive-integer-arg params key default)
              (if error (%invalid error) number))))
@@ -229,6 +257,7 @@ Replace this worker before further checks.~]" seconds leaked) :input-kind input-
                (arguments (gethash "arguments" params))
                (args-p (nth-value 1 (gethash "arguments" params)))
                (fixture-p (nth-value 1 (gethash "recipe" params)))
+               (input (if fixture-p (gethash "recipe" params) arguments))
                (seconds (positive-parameter "timeout_seconds" *default-check-timeout-seconds*))
                (max-chars (positive-parameter "max_value_chars" 2000)))
           (unless (and (stringp function) (plusp (length function)))
@@ -240,14 +269,16 @@ Replace this worker before further checks.~]" seconds leaked) :input-kind input-
           (when (and args-p (not (and (vectorp arguments) (not (stringp arguments)))))
             (%invalid "arguments must be a JSON array."))
           (multiple-value-bind (wrapper message)
-              (resolve-check-wrapper (gethash "around_function" params))
+              (resolve-check-wrapper (gethash "around_function" params) :syntax-only validate-only)
             (when message (%invalid message))
+            (when validate-only
+              (return-from spec-input-response
+                (%input-syntax-error-response function package input
+                                              (if fixture-p "recipe" "arguments"))))
             (multiple-value-bind (api status) (resolve-cl-spec-api)
               (if (eq status :ok)
-                  (%run-input api function package
-                              (if fixture-p (gethash "recipe" params) arguments)
-                              fixture-p seconds max-chars wrapper)
+                  (%run-input api function package input fixture-p seconds max-chars wrapper)
                   (let ((report (unavailable-report status (environment-data api status))))
                     (%message (getf report :status) (getf report :message)))))))
       (input-problem (condition)
-        (%message (input-problem-status condition) (princ-to-string condition))))))
+        (%input-problem-response condition)))))

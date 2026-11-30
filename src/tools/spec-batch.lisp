@@ -15,7 +15,7 @@
   (:import-from #:cl-mcp/src/tools/helpers
                 #:make-ht #:json-bool #:text-content #:extract-arg #:extract-array-arg
                 #:arg-validation-error #:validation-message)
-  (:import-from #:cl-mcp/src/utils/deadline #:leaked-threads)
+  (:import-from #:cl-mcp/src/utils/deadline #:leaked-threads #:remaining-deadline-seconds)
   (:import-from #:cl-mcp/src/spec-execution
                 #:resolve-check-wrapper #:call-with-check-deadline #:check-wrapper-message)
   (:import-from #:cl-mcp/src/utils/request-debugger-boundary
@@ -26,7 +26,7 @@
 
 (declaim (optimize (debug 3) (safety 3)))
 
-(defun %options (params)
+(defun %options (params &key validate-only)
   "Return normalized budgets and an argument error, if any, before running any item."
   (handler-case
       (let ((symbol (extract-arg params "symbol" :type :string))
@@ -39,7 +39,7 @@
         (multiple-value-bind (seed seed-error)
             (parse-seed-string (and params (gethash "seed" params)))
           (multiple-value-bind (trials trials-error)
-              (%bounded-integer-arg params "trials" *maximum-trials*)
+              (%bounded-integer-arg params "trials" (unless validate-only *maximum-trials*))
             (multiple-value-bind (chars chars-error)
                 (%positive-integer-arg params "max_value_chars" 2000)
               (values (list :symbol symbol :functions functions :properties properties
@@ -51,7 +51,8 @@
                             "symbol must be a non-empty string.")
                           (unless (realp timeout) "timeout_seconds must be a real number.")
                           seed-error trials-error chars-error
-                          (when profile (nth-value 1 (%resolve-profile profile)))))))))
+                          (when (and profile (not validate-only))
+                            (nth-value 1 (%resolve-profile profile)))))))))
     (arg-validation-error (condition) (values nil (validation-message condition)))))
 
 (defun %targets (kind names package)
@@ -91,8 +92,10 @@
   ;; The inner check's timeout alone bounds none of these.
   (let ((remaining (%remaining deadline)))
     (if (plusp remaining)
-        (call-with-check-deadline
-         (lambda () (progv specials values (funcall thunk))) remaining :name "mcp-spec-batch")
+        (multiple-value-bind (value status leaked unstarted)
+            (call-with-check-deadline
+             (lambda () (progv specials values (funcall thunk))) remaining :name "mcp-spec-batch")
+          (values value (if unstarted :not-run status) leaked))
         (values nil :not-run nil))))
 
 (defun %condition-message (condition)
@@ -270,13 +273,16 @@
 
 (defun %wrapped-batch (wrapper options deadline targets)
   (let ((snapshot (list nil targets nil (not (getf options :symbol)))))
-    (multiple-value-bind (value status leaked)
+    (multiple-value-bind (value status leaked unstarted)
         (call-with-check-deadline
          (lambda ()
            (%check-batch options deadline targets
                          (lambda (results pending active)
                            (setf snapshot (list results pending active t)))))
          (%remaining deadline) :wrapper wrapper :name "mcp-spec-batch-around")
+      (when unstarted
+        (return-from %wrapped-batch
+          (%discovery-failure targets (getf options :symbol) :not-run nil leaked)))
       (if (eq status :ok)
           (first value)
           (destructuring-bind (results pending active selected) snapshot
@@ -297,21 +303,27 @@
                                             "The deadline expired during around_function or its checks."
                                             (check-wrapper-message value)))))))))
 
-(defun spec-batch-response (params)
-  "Return the MCP response for a selection of checks, with optional wrapper setup."
+(defun spec-batch-response (params &key validate-only)
+  "Return the MCP response for a selection of checks, with optional wrapper setup.
+With VALIDATE-ONLY, check the options without resolving profiles, wrappers or targets."
   (let ((start (get-internal-real-time)))
-    (multiple-value-bind (options error) (%options params)
+    (multiple-value-bind (options error) (%options params :validate-only validate-only)
       (when error
         (return-from spec-batch-response
           (%batch-response nil :status "invalid-arguments" :selection-complete nil :message error)))
       (multiple-value-bind (wrapper wrapper-error)
-          (resolve-check-wrapper (gethash "around_function" params))
+          (resolve-check-wrapper (gethash "around_function" params) :syntax-only validate-only)
         (when wrapper-error
           (return-from spec-batch-response
             (%batch-response nil :status "invalid-arguments" :selection-complete nil
                              :message wrapper-error)))
+        (when validate-only (return-from spec-batch-response nil))
         (setf (getf options :around-function) (gethash "around_function" params))
-        (let* ((deadline (+ start (* (getf options :timeout) internal-time-units-per-second)))
+        (let* ((budget (getf options :timeout))
+               (deadline (min (+ start (* budget internal-time-units-per-second))
+                              (+ (get-internal-real-time)
+                                 (* (remaining-deadline-seconds budget)
+                                    internal-time-units-per-second))))
                (package (getf options :package))
                (targets (append (%targets :contract (getf options :functions) package)
                                 (%targets :property (getf options :properties) package))))
