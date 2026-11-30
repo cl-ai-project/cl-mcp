@@ -247,6 +247,79 @@
     (ok (equal '(8) (funcall dispatch 8))
         "The existing worker uses the handler installed by a reload")))
 
+(defun %call-with-delayed-extension (load-seconds thunk)
+  ;; A real ASDF load registers the method only after LOAD-SECONDS. Each test gets a
+  ;; fresh system so a previously loaded FASL cannot turn a cold request into a warm one.
+  (uiop:with-temporary-file (:stream stream :pathname path :type "asd")
+    (let ((system (pathname-name path))
+          (method "worker/deadline-fixture")
+          (server (cl-mcp/src/worker/server::%make-worker-server :authenticated-p t))
+          (cl-mcp/src/worker/handlers::*extension-handlers* (make-hash-table :test 'equal)))
+      (with-standard-io-syntax
+        (write `(asdf:defsystem ,system
+                  :perform (asdf:load-op (op sys)
+                             (sleep ,load-seconds)
+                             (cl-mcp/src/worker/handlers:register-worker-handler
+                              ,method (lambda (params)
+                                        (sleep (gethash "work" params))
+                                        (cl-mcp/src/tools/helpers:make-ht "finished" t)))))
+               :stream stream))
+      (finish-output stream)
+      (unwind-protect
+           (progn
+             (asdf:load-asd path)
+             (register-method server method
+                              (cl-mcp/src/worker/handlers::%extension-handler
+                               method system (make-hash-table :test 'equal)))
+             (flet ((request (timeout work)
+                      (yason:parse
+                       (cl-mcp/src/worker/server::%dispatch-request
+                        server 1 method (cl-mcp/src/tools/helpers:make-ht
+                                         "timeout_seconds" timeout "work" work)))))
+               (funcall thunk #'request)))
+        (asdf:clear-system system)))))
+
+(deftest cold-worker-extension-times-out-behind-init
+  (%call-with-delayed-extension
+   0 (lambda (request)
+       (let* ((held (bt:make-semaphore))
+              (release (bt:make-semaphore))
+              (init (bt:make-thread
+                     (lambda ()
+                       (cl-mcp/src/worker/init-hook:with-asdf-load-lock
+                         (bt:signal-semaphore held)
+                         ;; Also let the broken implementation return so the test can fail.
+                         (bt:wait-on-semaphore release :timeout 4)))
+                     :name "mcp-worker-init")))
+         (unwind-protect
+              (progn
+                (bt:wait-on-semaphore held)
+                (let ((error (gethash "error" (funcall request 1 0))))
+                  (ok (and error (search "init hook is still loading" (gethash "message" error)))
+                      "A short cold request reports the init that holds the lock")))
+           (bt:signal-semaphore release)
+           (bt:join-thread init))
+         (ok (gethash "finished" (gethash "result" (funcall request 4 0)))
+             "The same worker can retry after init releases the lock")))))
+
+(deftest cold-worker-extension-times-out-during-load
+  (%call-with-delayed-extension
+   3/2 (lambda (request)
+         (let ((error (gethash "error" (funcall request 1 0))))
+           (ok (and error (search "handler did not run" (gethash "message" error)))
+               "The caller can retry when only the ASDF load timed out"))
+         (ok (gethash "finished" (gethash "result" (funcall request 4 0)))
+             "An interrupted load can be retried"))))
+
+(deftest cold-worker-extension-shares-deadline-with-its-handler
+  (%call-with-delayed-extension
+   4/5 (lambda (request)
+         (let ((error (gethash "error" (funcall request 1 4/5))))
+           (ok (and error (search "handler may have made changes" (gethash "message" error)))
+               "Loading and execution share a deadline, and executed work is identified"))
+         (ok (gethash "finished" (gethash "result" (funcall request 1 0)))
+             "The loaded handler still answers on the same worker"))))
+
 (deftest worker-server-returns-method-not-found-for-unknown
   (testing "unknown method returns JSON-RPC error -32601"
     (if (not (socket-available-p))

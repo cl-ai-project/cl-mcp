@@ -8,7 +8,8 @@
            #:call-with-parent-system
            #:group-for-tool
            #:worker-system-for-method
-           #:worker-method-systems))
+           #:worker-method-systems
+           #:worker-method-default-timeout))
 
 (in-package #:cl-mcp/extensions)
 
@@ -206,11 +207,28 @@ Release the reservation even if loading fails. ASDF and the registry record what
                     :parent-system "cl-mcp/ext/clhs"
                     :tools '("clhs-lookup"))
 
+(defparameter +cl-spec-worker-system+ "cl-mcp/ext/cl-spec/worker")
+
+(defparameter +cl-spec-worker-timeouts+
+  '(("CL-MCP/SRC/TOOLS/SPEC-ENTRY" "*DEFAULT-INTROSPECTION-TIMEOUT-SECONDS*" 30
+     "worker/spec-list" "worker/spec-symbol" "worker/spec-describe")
+    ("CL-MCP/SRC/SPEC-ADAPTER-REPORT" "*DEFAULT-CHECK-TIMEOUT-SECONDS*" 60
+     "worker/spec-check" "worker/spec-check-input" "worker/spec-check-batch")))
+
+(defun worker-method-default-timeout (method system)
+  "Return METHOD's default timeout for SYSTEM, or NIL when none is declared.
+Honor an override in this worker without loading the provider to discover its default."
+  (when (equal system +cl-spec-worker-system+)
+    (loop for (package-name variable default . methods) in +cl-spec-worker-timeouts+
+          when (member method methods :test #'equal)
+            do (let* ((package (find-package package-name))
+                      (symbol (and package (find-symbol variable package))))
+                 (return (if (and symbol (boundp symbol)) (symbol-value symbol) default))))))
+
 (register-extension :cl-spec
                     :parent-system "cl-mcp/ext/cl-spec"
                     :tools '("spec-list" "spec-symbol" "spec-describe"
                              "spec-check" "spec-check-input" "spec-check-batch")
-                    :worker-system "cl-mcp/ext/cl-spec/worker"
-                    :worker-methods '("worker/spec-list" "worker/spec-symbol" "worker/spec-describe"
-                                      "worker/spec-check" "worker/spec-check-input"
-                                      "worker/spec-check-batch"))
+                    :worker-system +cl-spec-worker-system+
+                    :worker-methods (loop for policy in +cl-spec-worker-timeouts+
+                                          append (cdddr policy)))

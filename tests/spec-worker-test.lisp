@@ -129,6 +129,38 @@ tests/spec-integration-test.lisp follows, carried into the worker."
             (ok (%json-false-p (gethash "cl_spec_loaded" (gethash "environment" result)))))
           (ok (string-equal ":adapter-loaded" (%text (%eval-in-worker probe))))))))
 
+(deftest cold-spec-read-uses-the-workers-default-deadline
+  (if (not (spawn-available-p))
+      (skip "no ros/sbcl available to spawn a worker")
+      (let ((*use-worker-pool* t)
+            (*current-session-id* "spec-worker-default-session"))
+        (with-pool ()
+          ;; Configure the public operation in the worker before its provider first dispatches.
+          (proxy-to-worker 2 "worker/load-system"
+                           (make-ht "system" "cl-mcp/src/tools/spec-entry" "force" nil))
+          (%eval-in-worker
+           "(progn
+              (setf cl-mcp/src/tools/spec-entry::*default-introspection-timeout-seconds* 1)
+              (defparameter cl-user::*release-default-test-init*
+                (let* ((held (bt:make-semaphore)) (release (bt:make-semaphore))
+                       (init (bt:make-thread
+                              (lambda ()
+                                (cl-mcp/src/worker/init-hook:with-asdf-load-lock
+                                  (bt:signal-semaphore held)
+                                  (bt:wait-on-semaphore release :timeout 4)))
+                              :name \"mcp-worker-init\")))
+                  (bt:wait-on-semaphore held)
+                  (lambda () (bt:signal-semaphore release) (bt:join-thread init))))
+              t)")
+          (unwind-protect
+               (let ((first (proxy-to-worker 3 "worker/spec-list" (make-ht))))
+                 (ok (search "init hook is still loading" (%text first))
+                     "The configured default also bounds an omitted timeout during load"))
+            (%eval-in-worker "(funcall cl-user::*release-default-test-init*)"))
+          (let ((retry (proxy-to-worker 4 "worker/spec-list" (make-ht "timeout_seconds" 10))))
+            (ok (equal "cl-spec-not-loaded" (gethash "status" retry))
+                "The same worker can answer after the competing init releases the lock"))))))
+
 (deftest spec-tools-see-what-this-session-loaded
   (let ((reason (%skip-reason)))
     (if reason
@@ -227,6 +259,9 @@ tests/spec-integration-test.lisp follows, carried into the worker."
               (*current-session-id* "spec-worker-timeout-session"))
           (with-pool ()
             (%load-cl-spec-and-fixture)
+            ;; This case needs the property to start. Prepare its provider FASLs
+            ;; before the first dispatch so a slow compiler cannot spend the two seconds.
+            (%eval-in-worker "(progn (asdf:compile-system \"cl-mcp/ext/cl-spec/worker\") t)")
             (%eval-in-worker
              "(progn (cl-spec:defproperty slow-property ((x small-int))
                        (:about clamp)

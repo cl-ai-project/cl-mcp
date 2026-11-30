@@ -41,6 +41,8 @@
                 #:ensure-project-fasls-isolated)
   (:import-from #:cl-mcp/src/log
                 #:log-event)
+  (:import-from #:cl-mcp/src/utils/deadline
+                #:call-with-deadline-thread)
   (:import-from #:cl-mcp/src/utils/paths
                 #:broad-root-p
                 #:native-path-namestring)
@@ -60,7 +62,7 @@
                 #:build-inspect-response
                 #:expand-and-build-response)
   (:import-from #:alexandria #:hash-table-alist)
-  (:import-from #:cl-mcp/extensions #:worker-method-systems)
+  (:import-from #:cl-mcp/extensions #:worker-method-systems #:worker-method-default-timeout)
   (:import-from #:cl-mcp/src/utils/sanitize #:decode-json-text)
   (:import-from #:cl-mcp/src/worker/server
                 #:register-method)
@@ -483,20 +485,55 @@ Loading a provider again replaces its previous handler."
   (check-type handler function)
   (setf (gethash method *extension-handlers*) handler))
 
+(defun %call-cold-extension (method system loaded-systems params)
+  ;; Loading and then running must fit in the same RPC. In particular the init thread may
+  ;; hold the ASDF lock longer than the proxy will wait for a short request.
+  (let* ((budget (or (coerce-timeout-seconds
+                      (and (hash-table-p params) (gethash "timeout_seconds" params)))
+                     ;; The proxy allows 300 seconds when the caller supplies no deadline.
+                     (min 300 (or (coerce-timeout-seconds
+                                   (worker-method-default-timeout method system))
+                                  300))))
+         (lock-budget (min *asdf-load-lock-timeout* (* budget 9/10)))
+         (registry *extension-handlers*)
+         (handler-started nil))
+    (flet ((load-and-call ()
+             ;; The thread doing ASDF work owns the mutex. Let its more informative
+             ;; init/lock diagnosis win before the outer deadline, as for load-system.
+             (let ((*extension-handlers* registry)
+                   (*asdf-load-lock-timeout* lock-budget))
+               (let ((handler (with-asdf-load-lock
+                                (asdf:load-system system)
+                                (or (gethash method registry)
+                                    (error "Worker extension ~S did not register method ~S."
+                                           system method)))))
+                 (setf (gethash system loaded-systems) t
+                       handler-started t)
+                 (funcall handler params)))))
+      (multiple-value-bind (result status leaked)
+          (call-with-deadline-thread #'load-and-call budget
+                                     :name "mcp-worker-extension" :share-budget t)
+        (ecase status
+          (:ok (values-list result))
+          (:error (error result))
+          (:timeout
+           (error "The first call to ~S exceeded its ~A second deadline ~A.~:[~; ~
+                   Its thread could not be stopped.~]"
+                  method budget
+                  (cond (handler-started "during execution. The handler may have made changes")
+                        (leaked "during provider loading")
+                        (t "during provider loading. The handler did not run"))
+                  leaked)))))))
+
 (defun %extension-handler (method system loaded-systems)
   ;; Each server has one connection. Its methods share one load of each provider.
   ;; Look up the current handler on every call so a Lisp reload takes effect.
   (lambda (params)
     (let ((handler (and (gethash system loaded-systems)
                         (gethash method *extension-handlers*))))
-      (unless handler
-        (with-asdf-load-lock
-          (asdf:load-system system)
-          (setf handler (or (gethash method *extension-handlers*)
-                            (error "Worker extension ~S did not register method ~S."
-                                   system method))
-                (gethash system loaded-systems) t)))
-      (funcall handler params))))
+      (if handler
+          (funcall handler params)
+          (%call-cold-extension method system loaded-systems params)))))
 
 (defun %register-extension-methods (server)
   ;; The creating parent supplies the installed catalog, including providers

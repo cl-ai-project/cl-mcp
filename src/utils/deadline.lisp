@@ -138,11 +138,26 @@ one and too little on a loaded one."
       ;; supervisor checks liveness and the separately published outcome.
       (sb-thread:join-thread thread :timeout budget :default nil))))
 
-(defun call-with-deadline-thread (thunk timeout-seconds &key (name "mcp-deadline"))
+(defvar *limit-nested-deadline* nil
+  "When bound, a function mapping a nested operation's timeout to its remaining share.")
+
+(defun %shared-time-limit (seconds delegated)
+  (let ((end (+ (get-internal-real-time) (round (* seconds internal-time-units-per-second)))))
+    (lambda (requested)
+      (let ((remaining (/ (- end (get-internal-real-time)) internal-time-units-per-second)))
+        (if (<= remaining requested)
+            (progn (bt:signal-semaphore delegated) (values remaining delegated))
+            requested)))))
+
+(defun call-with-deadline-thread (thunk timeout-seconds &key (name "mcp-deadline") share-budget)
   "Run THUNK on a dedicated thread with a TIMEOUT-SECONDS budget.
 
 The wait wakes at thread exit. The budget rounds up to a whole
 *POLL-INTERVAL* to preserve the completion window before deadline cleanup.
+
+With SHARE-BUDGET, nested positive deadlines use at most the time left here.
+A nested operation limited by this deadline gets a bounded cleanup window
+to return its own timeout report.
 
 Returns three values:
   RESULT  the list of THUNK's values on :OK, TIMEOUT-SECONDS on :TIMEOUT,
@@ -184,17 +199,28 @@ called SB-THREAD:ABORT-THREAD, say -- is reported as :ERROR rather than
 :TIMEOUT, so a deadline that never elapsed is not blamed for it."
   (if (not (and timeout-seconds (realp timeout-seconds) (plusp timeout-seconds)))
       (values (multiple-value-list (funcall thunk)) :ok nil)
-      (let ((tag (list :deadline))
-            (deadline-marker (list :deadline-marker))
-            (request-active *request-debugger-boundary-active*)
-            (debugger-config *request-debugger-config*)
-            ;; The request's paths: a new thread sees only global values, and
-            ;; a session's root is a binding of the request that set it (#129).
-            (project-root *project-root*)
-            (pathname-defaults *default-pathname-defaults*)
-            (outcome nil)
-            (thread nil)
-            (answered nil))
+      (let* ((parent-claim nil)
+             (budget (if *limit-nested-deadline*
+                         (multiple-value-bind (remaining claim)
+                             (funcall *limit-nested-deadline* timeout-seconds)
+                           (setf parent-claim claim)
+                           remaining)
+                         timeout-seconds))
+             (delegated (and share-budget (bt:make-semaphore)))
+             (limit (if delegated (%shared-time-limit budget delegated) *limit-nested-deadline*))
+             (tag (list :deadline))
+             (deadline-marker (list :deadline-marker))
+             (request-active *request-debugger-boundary-active*)
+             (debugger-config *request-debugger-config*)
+             ;; The request's paths: a new thread sees only global values, and
+             ;; a session's root is a binding of the request that set it (#129).
+             (project-root *project-root*)
+             (pathname-defaults *default-pathname-defaults*)
+             (outcome nil)
+             (thread nil)
+             (answered nil))
+        (unless (plusp budget)
+          (return-from call-with-deadline-thread (values timeout-seconds :timeout nil)))
         (flet ((run ()
                  ;; Only user execution is interruptible. Publishing its
                  ;; values or serious condition remains one short region.
@@ -253,6 +279,9 @@ called SB-THREAD:ABORT-THREAD, say -- is reported as :ERROR rather than
                      (pushnew thread %leaked-threads%))))
                (finish (timed-out leaked)
                  (let ((settled outcome))
+                   ;; Completed children leave no claim on the parent's cleanup window.
+                   (when (and parent-claim (not timed-out) (not (eq (car settled) :timeout)))
+                     (sb-thread:try-semaphore parent-claim))
                    (cond
                      (settled (values (cdr settled) (car settled) leaked))
                      (timed-out (values timeout-seconds :timeout leaked))
@@ -281,7 +310,8 @@ called SB-THREAD:ABORT-THREAD, say -- is reported as :ERROR rather than
                             ;; Inherit policy, immutable settings and the
                             ;; request's paths only. Each
                             ;; boundary still owns its context, hook, and tags.
-                            (let ((*request-debugger-boundary-active* request-active)
+                            (let ((*limit-nested-deadline* limit)
+                                  (*request-debugger-boundary-active* request-active)
                                   (*request-debugger-config* debugger-config)
                                   (*project-root* project-root)
                                   (*default-pathname-defaults* pathname-defaults))
@@ -305,7 +335,14 @@ called SB-THREAD:ABORT-THREAD, say -- is reported as :ERROR rather than
                                   (catch tag (run)))))
                           :name name))
                    (sb-sys:with-local-interrupts
-                     (%wait-until-dead thread timeout-seconds)
+                     (%wait-until-dead thread budget)
+                     ;; A nested deadline shares the absolute cutoff. Let its stop and
+                     ;; reporting finish before interrupting the thread that will answer.
+                     (when (and delegated (thread-alive-p thread)
+                                (sb-thread:try-semaphore delegated))
+                       (%wait-until-dead thread (+ *unwind-grace-seconds*
+                                                   *destroy-grace-seconds*
+                                                   (* 2 *poll-interval*))))
                      (let ((timed-out (thread-alive-p thread)))
                        (stop)
                        ;; STOP has already recorded the thread if it survived;
