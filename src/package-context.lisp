@@ -7,7 +7,7 @@
 
 (defpackage #:cl-mcp/src/package-context
   (:use #:cl)
-  (:import-from #:cl-mcp/src/fs
+  (:import-from #:cl-mcp/src/fs-read
                 #:fs-read-file)
   (:import-from #:cl-mcp/src/project-root
                 #:*project-root*)

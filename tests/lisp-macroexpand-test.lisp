@@ -1100,6 +1100,26 @@ USE-WORKER-POOL to take the proxy branch instead."
                (ok (= 1 (gethash "count" payload))
                    "addressing the whole form is unaffected"))))))))
 
+(deftest lisp-macroexpand-keeps-sub-form-positions-after-in-readtable-nil
+  (let ((*project-root* (asdf:system-source-directory :cl-mcp)))
+    (call-with-temp-source
+     "tests/tmp/macroexpand-in-readtable-nil.lisp"
+     "(in-package #:cl-mcp/tests/lisp-macroexpand-test)
+(named-readtables:in-readtable nil)
+
+(progn
+  (defun uses-double-after-nil (n)
+    (double-it n)))
+"
+     (lambda (path)
+       (let ((payload (lisp-macroexpand :path path
+                                       :form-type "defun"
+                                       :form-name "uses-double-after-nil"
+                                       :sub-form "double-it")))
+         (ok (= 1 (gethash "count" payload)))
+         (ok (search "(* 2 n)" (response-text payload))
+             "Resetting to the standard readtable keeps nested form positions"))))))
+
 (deftest lisp-macroexpand-tool-reports-a-missing-form-without-a-wrapper
   (testing "a wrong form_name reads like lisp-edit-form's, not like an internal error"
     (let ((*project-root* (asdf:system-source-directory :cl-mcp)))

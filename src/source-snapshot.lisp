@@ -11,10 +11,7 @@
   (:import-from #:cl-mcp/src/utils/paths
                 #:allowed-read-path
                 #:native-path-namestring)
-  ;; No cycle: fs depends on paths, proxy, pool and paren-diagnostics, none of
-  ;; which reach this file.  The parent-only consumers (lisp-edit-form-core and
-  ;; the clos-describe response builders) already load fs.
-  (:import-from #:cl-mcp/src/fs
+  (:import-from #:cl-mcp/src/fs-read
                 #:fs-read-source-octets)
   (:export #:read-source-snapshot
            #:snapshot-decode-lossy-p

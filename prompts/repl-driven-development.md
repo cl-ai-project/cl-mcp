@@ -55,9 +55,8 @@ Tools run in two process types when the worker pool is enabled (default):
 - `inspect-object`
 - `spec-list`, `spec-symbol`, `spec-describe`, `spec-check`, `spec-check-input` and `spec-check-batch` (optional `cl-spec` group)
 
-`lisp-macroexpand` splits across both: the parent resolves `path`/`form_type`/`form_name`
-against the CST to locate the form's source text, then the worker expands it, because only
-the worker image has the macro's definition loaded.
+`lisp-macroexpand` locates and expands file forms in a single worker request. The worker
+uses its own packages and readtables for both steps.
 
 `clos-describe` splits the other way: the worker reads the classes and methods from its image,
 then the parent reads their source files and the worker re-resolves each token to confirm the

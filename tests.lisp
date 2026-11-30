@@ -100,6 +100,7 @@
     "cl-mcp/tests/http-test"
     "cl-mcp/tests/pool-init-config-test"
     "cl-mcp/tests/worker-test"
+    "cl-mcp/tests/lisp-macroexpand-worker-test"
     "cl-mcp/tests/clos-describe-integration-test"
     "cl-mcp/tests/tcp-test"
     "cl-mcp/tests/cancel-test"
