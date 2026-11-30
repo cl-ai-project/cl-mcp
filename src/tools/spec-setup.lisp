@@ -8,6 +8,7 @@
   (:import-from #:cl-mcp/src/spec-adapter-report #:%check-run-report #:%unstarted-check)
   (:import-from #:cl-mcp/src/tools/spec-response-builders #:build-spec-check-response)
   (:import-from #:cl-mcp/src/tools/spec-entry #:%positive-integer-arg)
+  (:import-from #:cl-mcp/src/tools/spec-setup-validation #:spec-argument-error-response)
   (:import-from #:cl-mcp/src/tools/spec-input #:%message)
   (:import-from #:cl-mcp/src/tools/spec-batch #:%unexecuted-item #:%batch-response)
   (:export #:dispatch-spec-call))
@@ -71,7 +72,9 @@
   (let* ((message (gethash "text" (aref (gethash "content" marker) 0)))
          (reuse (gethash "worker_reuse" marker))
          (response
-           (cond (read-builder
+           (or (spec-argument-error-response method params)
+               (cond
+                 (read-builder
                   (funcall read-builder (list :status :timeout :message message
                                               :environment '(:cl-spec-status :not-consulted))))
                  ((equal method "worker/spec-check")
@@ -81,7 +84,13 @@
                   (%unstarted-batch params message reuse))
                  (t (%message :timeout message
                               :input-kind (if (nth-value 1 (gethash "recipe" params))
-                                              "recipe" "arguments"))))))
+                                              "recipe" "arguments")))))))
+    ;; Only the worker can observe its Lisp implementation, loaded systems and backend.
+    (let ((environment (gethash "environment" response)))
+      (when environment
+        (setf (gethash "cl_spec_loaded" environment) nil
+              (gethash "backend_available" environment) nil
+              (gethash "lisp" environment) nil)))
     (setf (gethash "worker_reuse" response) reuse
           (gethash "thread_leaked" response) (gethash "thread_leaked" marker)
           (gethash "execution_status" response) "not-executed")

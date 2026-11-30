@@ -541,3 +541,68 @@ even there a number against a null is a difference."
 differs at ~{~S~^, ~}~]"
                              label
                              (subseq differences 0 (min 6 (length differences))))))))))
+
+(defmacro with-held-worker-init ((client) &body body)
+  "Hold the assigned worker's ASDF mutex in an init thread while BODY runs."
+  (let ((session (gensym "CLIENT")))
+    `(let ((,session ,client))
+       (%tool ,session "repl-eval" "code"
+              "(progn
+                 (defparameter cl-user::*setup-release* (bt:make-semaphore))
+                 (defparameter cl-user::*setup-thread*
+                   (let ((ready (bt:make-semaphore)))
+                     (prog1 (bt:make-thread
+                             (lambda ()
+                               (cl-mcp/src/worker/init-hook:with-asdf-load-lock
+                                 (bt:signal-semaphore ready)
+                                 (bt:wait-on-semaphore cl-user::*setup-release* :timeout 90)))
+                             :name \"mcp-worker-init\")
+                       (bt:wait-on-semaphore ready))))
+                 :ready)")
+       (unwind-protect (progn ,@body)
+         (%tool ,session "repl-eval" "code"
+                "(progn (bt:signal-semaphore cl-user::*setup-release*)
+                        (bt:join-thread cl-user::*setup-thread*) :released)")))))
+
+(deftest a-busy-worker-reports-the-usual-argument-errors
+  (with-wire-server (port :worker-pool t)
+    (with-session (client port)
+      (%load-fixture client)
+      (%tool client "load-system" "system" "cl-mcp/src/tools/spec-entry")
+      (%tool client "repl-eval" "code"
+             "(progn (setf cl-mcp/src/tools/spec-entry::*maximum-trials* 1000001)
+                     (defun cl-user::worker-only-around (check) (funcall check))
+                     :worker-only-profile)")
+      (let ((requests
+              `(("spec-list" 1 "limit" 0)
+                ("spec-list" 1 "package_mode" "external")
+                ("spec-symbol" 0.01d0 "symbol" "CL:CAR")
+                ("spec-describe" 1 "kind" "property" "name" "X" "max_chars" -1)
+                ("spec-describe" 1 "kind" "property" "name" "X" "detail" "summary")
+                ("spec-check" 1 "function" "CL:CAR" "property" "X")
+                ("spec-check" 1 "property" "X" "seed" "not-a-number")
+                ("spec-check" 1 "property" "X" "trials" 2)
+                ("spec-check" 1 "function" "CL:CAR" "profile" "normal")
+                ("spec-check" 1 "property" "X" "around_function" "unqualified")
+                ("spec-check" 1 "property" "X" "around_function" "CL::")
+                ("spec-check" 1 "property" "X" "around_function" "PKG:::X")
+                ("spec-check-input" 1 "function" "CL:CAR" "arguments" #() "recipe" ,(make-ht))
+                ("spec-check-input" 1 "function" "CL:CAR")
+                ("spec-check-batch" 1 "symbol" "X" "functions" #("CL:CAR"))
+                ("spec-check-batch" 1 "functions" #("CL:CAR") "max_value_chars" 0))))
+        (flet ((answer (request)
+                 (destructuring-bind (tool seconds &rest args) request
+                   (apply #'%tool client tool "timeout_seconds" seconds args))))
+          (let ((busy (with-held-worker-init (client)
+                    (dolist (request '(("spec-check" 1 "function" "CL:CAR" "trials" 1000001
+                                        "around_function" "CL-USER::WORKER-ONLY-AROUND")
+                                       ("spec-check-batch" 1 "properties" #("X")
+                                        "profile" "worker-only-profile")))
+                      (ok (equal "incomplete" (json-at (answer request) "status")) request))
+                    (mapcar #'answer requests))))
+            (loop for cold in busy
+                  for request in requests
+                  for warm = (answer request)
+                  do (ok (equal "invalid-arguments" (json-at warm "status")) request)
+                     (ok (equal "invalid-arguments" (json-at cold "status")) request)
+                     (ok (equal (json-at warm "message") (json-at cold "message")) request))))))))

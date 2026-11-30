@@ -15,7 +15,7 @@
                 #:list-report
                 #:symbol-report
                 #:describe-report
-                #:check-report #:*default-check-timeout-seconds*)
+                #:check-report #:%target-argument-error #:*default-check-timeout-seconds*)
   (:import-from #:cl-mcp/src/tools/spec-response-builders
                 #:build-spec-list-response
                 #:build-spec-symbol-response
@@ -95,11 +95,11 @@ that lets the bad case through is worth having only if nobody reads it as a
 guarantee.")
 
 (defun %bounded-integer-arg (params name maximum)
-  "Return (values N NIL) for a positive integer at most MAXIMUM, else an error."
+  "Read a positive integer and enforce its upper bound when MAXIMUM is non-NIL."
   (multiple-value-bind (value message) (%positive-integer-arg params name nil)
     (cond
       (message (values nil message))
-      ((and value (> value maximum))
+      ((and value maximum (> value maximum))
        (values nil (format nil "~A must be at most ~:D; a larger budget can ~
 outlive its timeout and go on calling the function in this worker"
                            name maximum)))
@@ -249,15 +249,16 @@ worker_reuse: ~A." seconds reuse)
                 (gethash "thread_leaked" result) (json-bool leaked))
           result))))
 
-(defun spec-check-response (params)
-  "Return the spec-check response for PARAMS, including an optional project wrapper."
+(defun spec-check-response (params &key validate-only)
+  "Return the spec-check response for PARAMS, including an optional project wrapper.
+With VALIDATE-ONLY, return only an error that can be established without the worker."
   (multiple-value-bind (seed seed-error) (parse-seed-string (gethash "seed" params))
     (multiple-value-bind (max-value-chars chars-error)
         (%positive-integer-arg params "max_value_chars" 2000)
       (multiple-value-bind (trials trials-error)
-          (%bounded-integer-arg params "trials" *maximum-trials*)
+          (%bounded-integer-arg params "trials" (unless validate-only *maximum-trials*))
         (multiple-value-bind (wrapper wrapper-error)
-            (resolve-check-wrapper (gethash "around_function" params))
+            (resolve-check-wrapper (gethash "around_function" params) :syntax-only validate-only)
           (let* ((detail (or (gethash "detail" params) "full"))
                  (seconds (or (gethash "timeout_seconds" params) *default-check-timeout-seconds*))
                  (message (or seed-error chars-error trials-error wrapper-error
@@ -267,6 +268,16 @@ worker_reuse: ~A." seconds reuse)
             (when message
               (return-from spec-check-response
                 (%argument-error-response message #'build-spec-check-response)))
+            (when validate-only
+              (let ((problem (%target-argument-error
+                              (%string-arg params "property") (%string-arg params "symbol")
+                              (%string-arg params "function") trials
+                              (%string-arg params "profile"))))
+                (return-from spec-check-response
+                  (when problem
+                    (build-spec-check-response
+                     (list* :detail detail :around-function (gethash "around_function" params)
+                            :environment (%environment-stub) problem))))))
             (let ((wrapped (and wrapper (plusp (remaining-deadline-seconds seconds))))
                   (checkpoint nil))
               (labels ((render (report)

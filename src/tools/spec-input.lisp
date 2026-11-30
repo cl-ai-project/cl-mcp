@@ -224,8 +224,9 @@ Replace this worker before further checks.~]" seconds leaked) :input-kind input-
                  (gethash "worker_reuse" response) (if leaked "unsafe" "unknown"))
            response))))))
 
-(defun spec-input-response (params)
-  "Check one caller-supplied argument array or one fixture recipe and return its MCP response."
+(defun spec-input-response (params &key validate-only)
+  "Check one caller-supplied argument array or one fixture recipe and return its MCP response.
+With VALIDATE-ONLY, check the request without resolving any of its inputs."
   (flet ((positive-parameter (key default)
            (multiple-value-bind (number error) (%positive-integer-arg params key default)
              (if error (%invalid error) number))))
@@ -246,8 +247,9 @@ Replace this worker before further checks.~]" seconds leaked) :input-kind input-
           (when (and args-p (not (and (vectorp arguments) (not (stringp arguments)))))
             (%invalid "arguments must be a JSON array."))
           (multiple-value-bind (wrapper message)
-              (resolve-check-wrapper (gethash "around_function" params))
+              (resolve-check-wrapper (gethash "around_function" params) :syntax-only validate-only)
             (when message (%invalid message))
+            (when validate-only (return-from spec-input-response nil))
             (multiple-value-bind (api status) (resolve-cl-spec-api)
               (if (eq status :ok)
                   (%run-input api function package

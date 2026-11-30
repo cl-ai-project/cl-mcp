@@ -26,19 +26,22 @@
              (write-string (check-wrapper-error-message condition) stream)))
   (:documentation "A spec wrapper failed or did not invoke its thunk as required."))
 
-(defun resolve-check-wrapper (name)
-  "Return the loaded function named by NAME and NIL, or NIL and an argument error."
+(defun resolve-check-wrapper (name &key syntax-only)
+  "Return the loaded function named by NAME and NIL, or NIL and an argument error.
+With SYNTAX-ONLY, check its spelling without looking up a function in this image."
   (when (null name)
     (return-from resolve-check-wrapper (values nil nil)))
   (unless (and (stringp name) (let ((separator (position #\: name)))
                                (and separator (plusp separator))))
     (return-from resolve-check-wrapper
       (values nil "around_function must be a package-qualified function name.")))
-  (let ((symbol (resolve-symbol-designator name)))
-    (if (and symbol (fboundp symbol)
-             (not (or (macro-function symbol) (special-operator-p symbol))))
-        (values (fdefinition symbol) nil)
-        (values nil (format nil "around_function ~S must name a loaded Lisp function." name)))))
+  (multiple-value-bind (symbol reason) (resolve-symbol-designator name :syntax-only syntax-only)
+    (cond ((and syntax-only (null reason)) (values nil nil))
+          ((and symbol (fboundp symbol)
+                (not (or (macro-function symbol) (special-operator-p symbol))))
+           (values (fdefinition symbol) nil))
+          (t (values nil
+                     (format nil "around_function ~S must name a loaded Lisp function." name))))))
 
 (defun check-wrapper-message (condition)
   "Return the recorded wrapper diagnostic without invoking CONDITION's printer."

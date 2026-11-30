@@ -2163,7 +2163,10 @@ includes waiting for another system to finish loading. If the provider cannot st
 requested operation in time, the tool reports `execution_status="not-executed"` and
 `worker_reuse` in its usual result. `spec-check` lists an explicitly requested property
 or function as `not-run` with reason `budget-exhausted`. If discovering checks would have
-required the worker's registry, `selection_complete` is `false`. When `worker_reuse` is
+required the worker's registry, `selection_complete` is `false`. When the parent cannot
+consult the worker, it reports `null` for `cl_spec_loaded` and `backend_available`.
+Invalid arguments that can be diagnosed from the request, such as conflicting
+targets or a malformed seed, still return `invalid-arguments`. When `worker_reuse` is
 `"safe"`, callers can retry in the same session once loading finishes.
 
 With cl-spec's versioned Lisp API, `spec-describe` and completed per-result
