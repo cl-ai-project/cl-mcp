@@ -101,6 +101,16 @@ previous registry generation. Obtain a current handle in this session."))
           (lambda (item) (%decode-input item package :syntax-only syntax-only)) value))
     (t (%invalid "Expected a JSON scalar, array, or typed value token."))))
 
+(defun %input-syntax-error-response (function package input input-kind)
+  "Return any syntax error in FUNCTION and INPUT without resolving names or object handles."
+  (handler-case
+      (progn
+        (%symbol-input function package :unresolved-symbol t)
+        (%decode-input input package :syntax-only t)
+        nil)
+    (input-problem (condition)
+      (%input-problem-response condition input-kind))))
+
 (defun %input-outcome (observation fixture-p)
   (let ((outcome (and observation (gethash "outcome" observation))))
     (cond ((and fixture-p (hash-table-p outcome)) outcome)
@@ -208,8 +218,10 @@ previous registry generation. Obtain a current handle in this session."))
                    (%input-error api condition input-kind max-chars))))))
          seconds :name "mcp-spec-input" :wrapper wrapper)
       (when unstarted
-        (let ((response (%message :not-run "The budget expired before the concrete check started."
-                                  :input-kind input-kind)))
+        (let ((response (or (%input-syntax-error-response function package input input-kind)
+                            (%message :not-run
+                                      "The budget expired before the concrete check started."
+                                      :input-kind input-kind))))
           (setf (gethash "worker_reuse" response) (if leaked "unsafe" "safe")
                 (gethash "thread_leaked" response) (json-bool leaked))
           (return-from %run-input response)))
@@ -261,13 +273,8 @@ With VALIDATE-ONLY, check the request without resolving any of its inputs."
             (when message (%invalid message))
             (when validate-only
               (return-from spec-input-response
-                (handler-case
-                    (progn
-                      (%symbol-input function package :unresolved-symbol t)
-                      (%decode-input input package :syntax-only t)
-                      nil)
-                  (input-problem (condition)
-                    (%input-problem-response condition (if fixture-p "recipe" "arguments"))))))
+                (%input-syntax-error-response function package input
+                                              (if fixture-p "recipe" "arguments"))))
             (multiple-value-bind (api status) (resolve-cl-spec-api)
               (if (eq status :ok)
                   (%run-input api function package input fixture-p seconds max-chars wrapper)

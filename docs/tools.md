@@ -2169,6 +2169,11 @@ Invalid arguments that can be diagnosed from the request, such as conflicting
 targets or a malformed seed, still return `invalid-arguments`. When `worker_reuse` is
 `"safe"`, callers can retry in the same session once loading finishes.
 
+If the provider finishes loading after the execution budget expires, a registry read
+reports that it did not start. A concrete check with valid input reports `not-run`.
+Malformed input keeps its usual diagnostic, including `INVALID_OBJECT_ID` for an
+invalid object handle. The worker can determine these errors without running project code.
+
 With cl-spec's versioned Lisp API, `spec-describe` and completed per-result
 `spec-check` records include `core_schema`. Its integer `schema_version` is
 independent of the adapter's existing string `schema_version`. It carries

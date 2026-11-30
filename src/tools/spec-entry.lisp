@@ -10,8 +10,9 @@
 (defpackage #:cl-mcp/src/tools/spec-entry
   (:use #:cl)
   (:import-from #:cl-mcp/src/spec-adapter-core
-                #:resolve-cl-spec-api)
+                #:resolve-cl-spec-api #:resolve-symbol-designator)
   (:import-from #:cl-mcp/src/spec-adapter-report
+                #:%list-argument-error #:%describe-argument-error
                 #:list-report
                 #:symbol-report
                 #:describe-report
@@ -29,7 +30,8 @@
   (:import-from #:cl-mcp/src/utils/request-debugger-boundary
                 #:request-debugger-escape-error-p
                 #:request-debugger-escape-error-display-text)
-  (:export #:spec-list-response
+  (:export #:spec-read-argument-response #:mark-spec-operation-unstarted
+           #:spec-list-response
            #:spec-symbol-response
            #:spec-describe-response
            #:spec-check-response
@@ -123,6 +125,54 @@ response that never looked at either."
                       (lisp-implementation-type)
                       (lisp-implementation-version))))
 
+(defun %malformed-designator-response (name builder)
+  (let ((reason (nth-value 1 (resolve-symbol-designator name :syntax-only t))))
+    (when reason
+      (funcall builder (list :status :unresolved-symbol :input name :reason reason
+                             :environment (%environment-stub))))))
+
+(defun %read-error-response (params builder &key integer-key options-error target-key)
+  (let ((message
+          (or (when integer-key (nth-value 1 (%positive-integer-arg params integer-key nil)))
+              (nth-value 1 (%positive-integer-arg params "timeout_seconds" nil))
+              (when options-error (funcall options-error)))))
+    (cond (message (%argument-error-response message builder))
+          (target-key (%malformed-designator-response (gethash target-key params) builder)))))
+
+(defun spec-read-argument-response (method params)
+  "Return the diagnostic for a read request whose arguments are invalid on their own."
+  (cond
+    ((equal method "worker/spec-list")
+     (%read-error-response
+      params #'build-spec-list-response :integer-key "limit"
+      :options-error (lambda ()
+                       (%list-argument-error (or (%string-arg params "kind") "both")
+                                             (%string-arg params "package")
+                                             (or (gethash "package_mode" params) "home")
+                                             (or (gethash "detail" params) "full")))))
+    ((equal method "worker/spec-symbol")
+     (%read-error-response params #'build-spec-symbol-response :target-key "symbol"))
+    ((equal method "worker/spec-describe")
+     (%read-error-response
+      params #'build-spec-describe-response :integer-key "max_chars" :target-key "name"
+      :options-error (lambda ()
+                       (%describe-argument-error (gethash "kind" params)
+                                                 (or (gethash "detail" params) "full")
+                                                 (gethash "case" params)))))))
+
+(defun mark-spec-operation-unstarted (response reuse thread-leaked &key in-worker)
+  "Mark RESPONSE with the observed REUSE and JSON boolean THREAD-LEAKED.
+IN-WORKER means the Lisp implementation in RESPONSE belongs to the current worker."
+  (let ((environment (gethash "environment" response)))
+    (when environment
+      (setf (gethash "cl_spec_loaded" environment) nil
+            (gethash "backend_available" environment) nil)
+      (unless in-worker (setf (gethash "lisp" environment) nil))))
+  (setf (gethash "worker_reuse" response) reuse
+        (gethash "thread_leaked" response) thread-leaked
+        (gethash "execution_status" response) "not-executed")
+  response)
+
 (defvar *default-introspection-timeout-seconds* 30
   "Budget for spec-symbol and spec-describe when the caller names none.
 
@@ -132,7 +182,7 @@ transitive spec closure and prints it.  Without a deadline a large registry
 could hold the worker past the proxy's own ceiling, and a proxy timeout is not
 a timeout report -- it kills the worker and resets the session's Lisp state.")
 
-(defun %within-deadline (params builder thunk)
+(defun %within-deadline (params builder thunk &optional method)
   "Run THUNK under the request's deadline and build its answer.
 
 CALL-WITH-DEADLINE-THREAD answers :OK, :TIMEOUT or :ERROR, and the three are
@@ -145,8 +195,18 @@ make, in a second place."
                              *default-introspection-timeout-seconds*)
     (if message
         (%argument-error-response message builder)
-        (multiple-value-bind (value status leaked)
+        (multiple-value-bind (value status leaked unstarted)
             (call-with-deadline-thread thunk seconds :name "mcp-spec-read")
+          (when (and unstarted method)
+            (let ((response
+                    (or (spec-read-argument-response method params)
+                        (funcall builder
+                                 (list :status :timeout
+                                       :message "The registry read did not start before its cutoff."
+                                       :environment (%environment-stub))))))
+              (return-from %within-deadline
+                (mark-spec-operation-unstarted response (if leaked "unsafe" "safe")
+                                               (json-bool leaked) :in-worker t))))
           (ecase status
             (:ok (first value))
             (:timeout
@@ -189,7 +249,8 @@ cl-mcp: ~A"
                            :package-mode (or (gethash "package_mode" params) "home")
                            :detail (or (gethash "detail" params) "full")
                            :tag (%string-arg params "tag")
-                           :limit limit))))))))
+                           :limit limit))))
+         "worker/spec-list"))))
 
 (defun spec-symbol-response (params)
   "Return the spec-symbol response hash-table for PARAMS."
@@ -202,7 +263,8 @@ cl-mcp: ~A"
                        :package (%string-arg params "package")
                        :include-runtime (multiple-value-bind (value present)
                                             (gethash "include_runtime" params)
-                                          (if present value t))))))))
+                                          (if present value t))))))
+   "worker/spec-symbol"))
 
 (defun spec-describe-response (params)
   "Return the spec-describe response hash-table for PARAMS."
@@ -221,7 +283,8 @@ cl-mcp: ~A"
                                :package (%string-arg params "package")
                                :detail (or (gethash "detail" params) "full")
                                :case (gethash "case" params)
-                               :max-chars max-chars))))))))
+                               :max-chars max-chars))))
+         "worker/spec-describe"))))
 
 (defun %wrapped-check-response (wrapper seconds thunk recover)
   "Run THUNK in WRAPPER's environment and report a wrapper-level error or timeout."
@@ -269,15 +332,18 @@ With VALIDATE-ONLY, return only an error that can be established without the wor
               (return-from spec-check-response
                 (%argument-error-response message #'build-spec-check-response)))
             (when validate-only
-              (let ((problem (%target-argument-error
-                              (%string-arg params "property") (%string-arg params "symbol")
-                              (%string-arg params "function") trials
-                              (%string-arg params "profile"))))
+              (let* ((property (%string-arg params "property"))
+                     (symbol (%string-arg params "symbol"))
+                     (function (%string-arg params "function"))
+                     (problem (%target-argument-error property symbol function trials
+                                                      (%string-arg params "profile"))))
                 (return-from spec-check-response
-                  (when problem
-                    (build-spec-check-response
-                     (list* :detail detail :around-function (gethash "around_function" params)
-                            :environment (%environment-stub) problem))))))
+                  (if problem
+                      (build-spec-check-response
+                       (list* :detail detail :around-function (gethash "around_function" params)
+                              :environment (%environment-stub) problem))
+                      (%malformed-designator-response (or property symbol function)
+                                                     #'build-spec-check-response)))))
             (let ((wrapped (and wrapper (plusp (remaining-deadline-seconds seconds))))
                   (checkpoint nil))
               (labels ((render (report)

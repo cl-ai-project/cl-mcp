@@ -7,7 +7,8 @@
   (:import-from #:cl-mcp/src/spec-adapter-core #:%split-designator)
   (:import-from #:cl-mcp/src/spec-adapter-report #:%check-run-report #:%unstarted-check)
   (:import-from #:cl-mcp/src/tools/spec-response-builders #:build-spec-check-response)
-  (:import-from #:cl-mcp/src/tools/spec-entry #:%positive-integer-arg #:%string-arg)
+  (:import-from #:cl-mcp/src/tools/spec-entry
+                #:%positive-integer-arg #:%string-arg #:mark-spec-operation-unstarted)
   (:import-from #:cl-mcp/src/tools/spec-setup-validation #:spec-argument-error-response)
   (:import-from #:cl-mcp/src/tools/spec-input #:%message)
   (:import-from #:cl-mcp/src/tools/spec-batch #:%unexecuted-item #:%batch-response)
@@ -85,16 +86,7 @@
                  (t (%message :timeout message
                               :input-kind (if (nth-value 1 (gethash "recipe" params))
                                               "recipe" "arguments")))))))
-    ;; Only the worker can observe its Lisp implementation, loaded systems and backend.
-    (let ((environment (gethash "environment" response)))
-      (when environment
-        (setf (gethash "cl_spec_loaded" environment) nil
-              (gethash "backend_available" environment) nil
-              (gethash "lisp" environment) nil)))
-    (setf (gethash "worker_reuse" response) reuse
-          (gethash "thread_leaked" response) (gethash "thread_leaked" marker)
-          (gethash "execution_status" response) "not-executed")
-    response))
+    (mark-spec-operation-unstarted response reuse (gethash "thread_leaked" marker))))
 
 (defun dispatch-spec-call (id method params handler &optional read-builder)
   "Run the spec HANDLER inline or forward METHOD to the worker that owns the registry.
