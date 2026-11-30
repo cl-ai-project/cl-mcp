@@ -15,7 +15,7 @@
                 #:make-lock #:with-lock-held #:make-recursive-lock #:with-recursive-lock-held)
   (:import-from #:cl-mcp/extensions
                 #:call-with-parent-system #:parent-system-for-group #:group-for-tool
-                #:record-tool-group)
+                #:record-tool-group #:canonical-tool-name)
   (:import-from #:uiop #:getenv)
   (:export #:register-tool
            #:ensure-tool-group-loaded
@@ -163,10 +163,26 @@ a client about using it are decided by the same TOOL-GROUP-ENABLED-P.")
   "Register NAME with its MCP descriptor and handler. GROUP controls its visibility.
 A lazily loaded provider may omit GROUP for the tools declared by its own manifest."
   (let ((entry (make-tool-entry :name name :descriptor descriptor :handler handler)))
-    (setf (tool-entry-group entry) (record-tool-group name group (first *loading-parent-systems*)))
-    (with-lock-held (*registry-lock*)
-      (setf (gethash name *tool-registry*) entry)))
+    (multiple-value-bind (effective key)
+        (record-tool-group name group (first *loading-parent-systems*))
+      (setf (tool-entry-group entry) effective)
+      (with-lock-held (*registry-lock*)
+        (setf (gethash key *tool-registry*) entry))))
   name)
+
+;; A live v3 image already has entries, including tools registered by other Lisp systems.
+;; Preserve their advertised names, handlers and groups when adopting the wire index.
+(with-lock-held (*registry-lock*)
+  (dolist (entry (loop for value being the hash-values of *tool-registry* collect value))
+    (let* ((name (tool-entry-name entry))
+           (group (or (tool-entry-group entry)
+                      (and (member name '("project-scaffold" "clhs-lookup") :test #'equal)
+                           (group-for-tool name)))))
+      (multiple-value-bind (effective key) (record-tool-group name group nil)
+        (setf (tool-entry-group entry) effective)
+        (unless (equal key name)
+          (remhash name *tool-registry*)
+          (setf (gethash key *tool-registry*) entry))))))
 
 (defun get-tool-handler (name)
   "Return the handler for the enabled tool NAME, loading its provider on first use."
@@ -174,7 +190,7 @@ A lazily loaded provider may omit GROUP for the tools declared by its own manife
     (when (tool-group-enabled-p group)
       (when group (ensure-tool-group-loaded group))
       (with-lock-held (*registry-lock*)
-        (let ((entry (gethash name *tool-registry*)))
+        (let ((entry (gethash (canonical-tool-name name) *tool-registry*)))
           (when (and entry (tool-group-enabled-p (tool-entry-group entry)))
             (tool-entry-handler entry)))))))
 
@@ -182,7 +198,7 @@ A lazily loaded provider may omit GROUP for the tools declared by its own manife
   "Return the group keeping NAME hidden, including tools whose provider has never loaded."
   (let ((group (or (group-for-tool name)
                    (with-lock-held (*registry-lock*)
-                     (let ((entry (gethash name *tool-registry*)))
+                     (let ((entry (gethash (canonical-tool-name name) *tool-registry*)))
                        (when entry (tool-entry-group entry)))))))
     (when (and group (not (tool-group-enabled-p group))) group)))
 

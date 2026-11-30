@@ -89,9 +89,67 @@
     (ok (member "fs-get-project-info" (%fixture-names) :test #'equal))
     (ok (cl-mcp/src/tools/registry:get-tool-handler "fs-get-project-info"))))
 
+(deftest advertised-extension-names-follow-wire-aliases
+  (let ((cl-mcp/extensions::*extensions* nil)
+        (cl-mcp/extensions::*registered-tools* cl-mcp/extensions::*registered-tools*)
+        (cl-mcp/src/tools/registry::*tool-registry* (make-hash-table :test #'equal))
+        (*enabled-tool-groups* '(:wire-names)))
+    (register-extension :wire-names :parent-system "cl-mcp/src/tools/helpers"
+                        :tools '("Review_Greet"))
+    (cl-mcp/src/tools/registry:register-tool
+     "Review_Greet" (cl-mcp/src/tools/helpers:make-ht "name" "Review_Greet")
+     (lambda (state id arguments)
+       (declare (ignore state arguments))
+       (cl-mcp/src/tools/helpers:result id (cl-mcp/src/tools/helpers:make-ht "greeting" "hello")))
+     :group :wire-names)
+    (ok (equal '("Review_Greet") (%fixture-names)))
+    (dolist (name '("Review_Greet" "review-greet" "ns/REVIEW_GREET"))
+      (let* ((request (format nil
+                              "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",~
+                               \"params\":{\"name\":\"~A\",\"arguments\":{}}}" name))
+             (reply (gethash "result" (parse (process-json-line request)))))
+        (ok (and reply (equal "hello" (gethash "greeting" reply))) name)))
+    (dolist (name '("fs_get_project_info" "ns.FS-GET-PROJECT-INFO" "ns/review-greet"))
+      (ok (handler-case
+              (progn (register-extension :collision :parent-system "collision" :tools (list name))
+                     nil)
+            (error () t)) name))))
+
+(deftest a-legacy-grouped-tool-keeps-its-owner
+  (let ((cl-mcp/extensions::*extensions* nil)
+        (cl-mcp/extensions::*registered-tools* cl-mcp/extensions::*registered-tools*)
+        (cl-mcp/src/tools/registry::*tool-registry* (make-hash-table :test #'equal))
+        (*enabled-tool-groups* '(:existing)))
+    (cl-mcp/src/tools/registry:register-tool
+     "legacy-greet" (cl-mcp/src/tools/helpers:make-ht "name" "legacy-greet")
+     #'identity :group :existing)
+    (ok (handler-case
+            (progn (register-extension :different :parent-system "other" :tools '("legacy-greet"))
+                   nil)
+          (error () t)))
+    (ok (eq #'identity (cl-mcp/src/tools/registry:get-tool-handler "legacy-greet")))
+    (ok (register-extension "Existing" :parent-system "cl-mcp/src/tools/helpers"
+                            :tools '("legacy-greet")))
+    (ok (eq #'identity (cl-mcp/src/tools/registry:get-tool-handler "legacy-greet")))))
+
+(deftest reloading-the-registry-keeps-live-grouped-tools
+  (let ((cl-mcp/extensions::*extensions* nil)
+        (cl-mcp/extensions::*registered-tools* nil)
+        (cl-mcp/src/tools/registry::*tool-registry* (make-hash-table :test #'equal))
+        (*enabled-tool-groups* '(:existing)))
+    ;; A server started before the catalog kept its Lisp tools only in the registry.
+    (setf (gethash "Live_Greet" cl-mcp/src/tools/registry::*tool-registry*)
+          (cl-mcp/src/tools/registry::make-tool-entry
+           :name "Live_Greet" :group :existing :handler #'identity))
+    (load (asdf:system-relative-pathname "cl-mcp" "src/tools/registry.lisp"))
+    (ok (eq #'identity (cl-mcp/src/tools/registry:get-tool-handler "live-greet")))
+    (ok (handler-case
+            (progn (register-extension :other :parent-system "other" :tools '("live-greet")) nil)
+          (error () t)))))
+
 (deftest ungrouped-tools-and-providers-cannot-replace-each-other
   (let ((cl-mcp/extensions::*extensions* nil)
-        (cl-mcp/extensions::*ungrouped-tool-names* cl-mcp/extensions::*ungrouped-tool-names*)
+        (cl-mcp/extensions::*registered-tools* cl-mcp/extensions::*registered-tools*)
         (cl-mcp/src/tools/registry::*tool-registry* (make-hash-table :test #'equal)))
     (flet ((tool (name &optional group)
              (cl-mcp/src/tools/registry:register-tool

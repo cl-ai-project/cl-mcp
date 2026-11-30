@@ -2,6 +2,7 @@
 
 (defpackage #:cl-mcp/src/protocol
   (:use #:cl)
+  (:import-from #:cl-mcp/extensions #:canonical-tool-name)
   (:import-from #:quri)
   (:import-from #:cl-mcp/src/core
                 #:version)
@@ -347,24 +348,11 @@ Dispatches notifications/initialized and notifications/cancelled."
   (result id (make-ht "tools" (map 'vector #'repl-tool-descriptor
                                   (get-all-tool-descriptors)))))
 
-(defun %normalize-tool-name (name)
-  "Normalize a tool NAME possibly namespaced like 'ns.tool' or 'ns/tool'.
-Returns a downcased local tool name (string)."
-  (let* ((s (string-downcase name))
-         (dot (position #\. s :from-end t))
-         (sl (position #\/ s :from-end t))
-         (idx (max (or dot -1) (or sl -1))))
-    (subseq s (1+ idx))))
-
-(defun %normalize-tool-alias (name)
-  (let ((local (%normalize-tool-name name)))
-    (substitute #\- #\_ local)))
-
 (defun handle-tools-call (state id params)
   "Dispatch a tool call to the appropriate handler from the registry."
   (let* ((name (and params (gethash "name" params)))
          (args (and params (gethash "arguments" params)))
-         (local (and name (%normalize-tool-alias name))))
+         (local (and name (canonical-tool-name name))))
     (when name (log-event :debug "tools.call" "name" name "local" local))
     (let ((handler (and local (get-tool-handler local))))
       (cond

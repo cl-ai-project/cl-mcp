@@ -2,6 +2,7 @@
   (:use #:cl)
   (:import-from #:bordeaux-threads #:make-lock #:with-lock-held)
   (:export #:register-extension
+           #:canonical-tool-name
            #:record-tool-group
            #:parent-system-for-group
            #:call-with-parent-system
@@ -20,14 +21,15 @@
 
 (defvar *catalog-lock* (make-lock "cl-mcp extension catalog"))
 
-(defvar *ungrouped-tool-names*
-  '("clgrep-search" "clos-describe" "code-describe" "code-find" "code-find-references"
-    "fs-get-project-info" "fs-list-directory" "fs-read-file" "fs-set-project-root"
-    "fs-write-file" "inspect-object" "lisp-check-parens" "lisp-edit-form"
-    "lisp-macroexpand" "lisp-patch-form" "lisp-read-file" "load-system"
-    "pool-kill-worker" "pool-status" "repl-close" "repl-eval" "run-tests")
-  "Core tool names are reserved even in an image that loads a manifest before the
-server. Further ungrouped tools reserve their names when registered in that image.")
+(defvar *registered-tools*
+  (mapcar (lambda (name) (list name name nil))
+          '("clgrep-search" "clos-describe" "code-describe" "code-find" "code-find-references"
+            "fs-get-project-info" "fs-list-directory" "fs-read-file" "fs-set-project-root"
+            "fs-write-file" "inspect-object" "lisp-check-parens" "lisp-edit-form"
+            "lisp-macroexpand" "lisp-patch-form" "lisp-read-file" "load-system"
+            "pool-kill-worker" "pool-status" "repl-close" "repl-eval" "run-tests"))
+  "Registrations as (wire key, advertised name, normalized group). Reserve core
+names before the server has loaded and retain the owners of installed Lisp tools.")
 
 (defparameter +core-worker-methods+
   '("worker/authenticate" "worker/ping" "worker/eval" "worker/load-system" "worker/run-tests"
@@ -49,26 +51,36 @@ server. Further ungrouped tools reserve their names when registered in that imag
   (when entry
     (pushnew (extension-parent-system entry) *activated-parent-systems* :test #'equal)))
 
+(defun canonical-tool-name (name)
+  "Return the local wire key shared by NAME and its qualified, case or underscore aliases."
+  (let ((start (1+ (or (position-if (lambda (char) (find char "./")) name :from-end t) -1))))
+    (substitute #\- #\_ (string-downcase (subseq name start)))))
+
 (defun %entry-for-tool (name)
   (find-if (lambda (entry) (member name (extension-tools entry) :test #'equal))
            *extensions*))
 
 (defun record-tool-group (name group loading-system)
-  "Check the ownership of NAME as it registers and return its effective GROUP.
+  "Record NAME's ownership and return its effective group and canonical wire key.
 A provider loaded by the registry may omit GROUP for its own declared tools."
   (with-lock-held (*catalog-lock*)
-    (let* ((entry (%entry-for-tool name))
+    (let* ((key (canonical-tool-name name))
+           (entry (%entry-for-tool key))
            (owner (when entry (extension-group entry)))
            (own-load-p (and entry (equal loading-system (extension-parent-system entry))))
-           (effective (or group (and own-load-p owner))))
+           (effective (or group (and own-load-p owner)))
+           (group-name (and effective (string-upcase effective)))
+           (registered (assoc key *registered-tools* :test #'equal)))
       (when (and owner (not (and effective (string-equal owner effective))))
         (error "Tool ~S is declared by group ~A. Register it with that group." name owner))
-      (if effective
-          (when (member name *ungrouped-tool-names* :test #'equal)
-            (error "Ungrouped tool ~S cannot be registered by group ~A." name effective))
-          (pushnew name *ungrouped-tool-names* :test #'equal))
+      (when (and registered
+                 (not (and (equal name (second registered))
+                           (equal group-name (third registered)))))
+        (error "Tool ~S is already registered as ~S with group ~S."
+               name (second registered) (third registered)))
+      (unless registered (push (list key name group-name) *registered-tools*))
       (when effective (%pin-parent (or entry (%entry-for-group effective))))
-      effective)))
+      (values effective key))))
 
 (defun %same-provider-p (old new)
   (and (equal (extension-parent-system old) (extension-parent-system new))
@@ -101,16 +113,27 @@ image. An identical declaration can always be reloaded."
   (assert (every #'stringp worker-methods) (worker-methods) "Worker method names must be strings.")
   (assert (or (null worker-methods) worker-system) (worker-system)
           "A worker method declaration needs a worker system.")
-  (let ((entry (make-extension :group group :parent-system parent-system
-                               :worker-system worker-system
-                               :tools (remove-duplicates (copy-list tools) :test #'equal)
-                               :worker-methods (remove-duplicates (copy-list worker-methods)
-                                                                  :test #'equal))))
+  (let* ((names (remove-duplicates tools :test #'equal))
+         (keys (mapcar #'canonical-tool-name names))
+         (entry (make-extension :group group :parent-system parent-system
+                                :worker-system worker-system :tools keys
+                                :worker-methods (remove-duplicates (copy-list worker-methods)
+                                                                   :test #'equal))))
+    (when (or (member "" keys :test #'equal)
+              (/= (length names) (length (remove-duplicates keys :test #'equal))))
+      (error "Extension ~A needs a distinct local wire name for each tool in ~S." group tools))
     (with-lock-held (*catalog-lock*)
       (let* ((old (%entry-for-group group))
              (others (remove old *extensions*))
-             (reserved (or (intersection tools *ungrouped-tool-names* :test #'equal)
-                           (intersection worker-methods +core-worker-methods+ :test #'equal))))
+             (reserved (intersection worker-methods +core-worker-methods+ :test #'equal))
+             (installed nil))
+        (dolist (key keys)
+          (let ((registered (assoc key *registered-tools* :test #'equal)))
+            (when registered
+              (unless (equal (third registered) (string-upcase group))
+                (error "Extension ~A cannot claim the registered tool ~S."
+                       group (second registered)))
+              (setf installed t))))
         (when reserved
           (error "Extension ~A cannot claim reserved name ~S." group (first reserved)))
         (when old
@@ -119,12 +142,13 @@ image. An identical declaration can always be reloaded."
             (error "Extension ~A is in use. Start a fresh server to change its declaration."
                    group)))
         (dolist (other others)
-          (let ((conflict (or (intersection tools (extension-tools other) :test #'equal)
+          (let ((conflict (or (intersection keys (extension-tools other) :test #'equal)
                               (intersection worker-methods (extension-worker-methods other)
                                             :test #'equal))))
             (when conflict
               (error "Extension ~A already declares ~S."
                      (extension-group other) (first conflict)))))
+        (when installed (%pin-parent entry))
         (setf *extensions* (cons entry others)))))
   group)
 
@@ -157,7 +181,7 @@ Release the reservation even if loading fails. ASDF and the registry record what
 (defun group-for-tool (name)
   "Return the installed group declaring the MCP tool NAME, even in a cold server."
   (with-lock-held (*catalog-lock*)
-    (let ((entry (%entry-for-tool name)))
+    (let ((entry (%entry-for-tool (canonical-tool-name name))))
       (when entry (extension-group entry)))))
 
 (defun worker-system-for-method (method)
