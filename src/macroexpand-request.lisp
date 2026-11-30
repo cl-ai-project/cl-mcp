@@ -327,7 +327,7 @@ form_name) or 'code'.")))
   "Locate the addressed form in PATH.
 Returns (values ENTRIES PACKAGE-NAME NOTE SOURCE-READTABLE)."
   (let ((designator
-          (handler-case (%parse-readtable-designator readtable)
+          (handler-case (%parse-readtable-designator readtable :intern-missing-p nil)
             (error (e)
               (error "~A. Load the system that registers the readtable with load-system." e)))))
     (multiple-value-bind (absolute relative original nodes target snippet
@@ -350,7 +350,10 @@ Returns (values ENTRIES PACKAGE-NAME NOTE SOURCE-READTABLE)."
                               (%package-in-effect-at nodes
                                                      (cst-node-start target))
                               file-package-name
-                              "COMMON-LISP-USER")))
+                              "COMMON-LISP-USER"))
+            (source-readtable (unless readtable
+                                (%resolve-named-readtable
+                                 (%detect-readtable-before-node nodes target)))))
         (if sub-form
             (progn
               ;; The argument guard above covers a readtable the CALLER
@@ -371,7 +374,7 @@ call itself as 'code'."
               (multiple-value-bind (entries note)
                   (%sub-form-entries original target sub-form
                                      (native-path-namestring absolute))
-                (values entries package-name note)))
+                (values entries package-name note source-readtable)))
             (values (list (cons (format nil "~A ~A (~A line ~D)"
                                         form-type-string form-name
                                         (file-namestring absolute)
@@ -379,9 +382,7 @@ call itself as 'code'."
                                 snippet))
                     package-name
                     nil
-                    (unless readtable
-                      (%resolve-named-readtable
-                       (%detect-readtable-before-node nodes target)))))))))
+                    source-readtable))))))
 
 (defun lisp-macroexpand (&key path form-type form-name sub-form code package
                               level readtable print-level print-length max-output-length)

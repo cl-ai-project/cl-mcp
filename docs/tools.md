@@ -1371,9 +1371,10 @@ Other inputs:
 - `max_output_length` (integer, default `50000`): characters per expansion; longer output ends
   in `...(truncated)`.
 
-`sub_form` cannot be combined with `readtable` or with `code`, and is refused for a file that
-declares its own `in-readtable`. Expansion uses a null lexical environment, so a form inside
-`macrolet` or `symbol-macrolet` may expand differently than the compiler sees it.
+`sub_form` cannot be combined with `readtable` or with `code`. An `in-readtable` declaration
+that switches to the Common Lisp reader removes sub-form positions. A leading
+`(in-readtable nil)` keeps those positions. Expansion uses a null lexical environment, so a
+form inside `macrolet` or `symbol-macrolet` may expand differently than the compiler sees it.
 
 Output:
 - `content`: a header `lisp-macroexpand (level: L, package: P)` (plus any note), then one block

@@ -91,8 +91,8 @@ list whose head is the name, so the variable of a let binding pair is still
 reported just like a call. Quoted subtrees and #'name are skipped, but the body
 of #'(lambda ...) is searched, and a match inside a backquote template is
 labelled as such.
-'sub_form' cannot be combined with 'readtable', nor used on a file that
-declares its own (in-readtable ...). Expanding runs the macro's expander
+'sub_form' cannot be combined with 'readtable' or used after a readtable
+switch that removes sub-form positions. Expanding runs the macro's expander
 function, i.e. arbitrary code, in the isolated worker process — or in the
 server process itself when the worker pool is disabled."
  :args

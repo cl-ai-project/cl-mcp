@@ -46,7 +46,10 @@
 (defmacro define-probe (name value)
   (declare (ignore name))
   (list 'quote value))
+(defun in-readtable (value)
+  value)
 (named-readtables:in-readtable worker-syntax)
+(in-readtable :ordinary-data)
 (define-probe sample !)
 (named-readtables:in-readtable final-syntax)
 (define-probe later !))
@@ -149,4 +152,17 @@
                          (error (gethash "error" legacy)))
                     (ok (and error (eql -32603 (gethash "code" error))
                              (search "load-system" (gethash "message" error)))
-                        "A missing readtable package also points to load-system"))))))))))
+                        "A missing readtable package also points to load-system"))
+                  (let* ((legacy (call-tool "lisp-macroexpand" "path" path
+                                            "form_type" "define-probe" "form_name" "sample"
+                                            "readtable" "cl-mcp-macroexpand-worker-fixture:typo"))
+                         (error (gethash "error" legacy))
+                         (probe (call-tool "repl-eval" "code"
+                                           "(nth-value 1 (find-symbol \"TYPO\"
+                                              \"CL-MCP-MACROEXPAND-WORKER-FIXTURE\"))"))
+                         (result (gethash "result" probe)))
+                    (ok (and error (eql -32602 (gethash "code" error)))
+                        "An unregistered name keeps the legacy validation code")
+                    (ok (and result
+                             (string= "nil" (gethash "text" (aref (gethash "content" result) 0))))
+                        "A misspelled readtable leaves the worker's package unchanged"))))))))))

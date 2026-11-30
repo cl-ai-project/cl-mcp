@@ -129,7 +129,7 @@ Elsewhere the bundle is not required.
 | Lisp Patching | `src/lisp-patch-form.lisp` | Token-efficient sub-form text replacement |
 | Code Intel | `src/code.lisp`, `src/code-refs-scan.lisp`, `src/code-refs-core.lisp` | Symbol lookup, describe; callers with call sites and tests (xref + source scan) |
 | CLOS | `src/clos.lisp`, `src/clos-core.lisp`, `src/clos-verify-core.lisp`, `src/tools/clos-response-builders.lisp` | Generic function methods, class hierarchy, slots and specialized methods (clos-describe; worker reads the image, parent reads the source, worker re-verifies each token so a `form_type`/`form_name` is only handed out once source and image agree — see `clos-describe` in docs/tools.md) |
-| Macroexpand | `src/lisp-macroexpand.lisp`, `src/macroexpand-core.lisp` | `lisp-macroexpand`: parent locates the form (CST), worker expands it |
+| Macroexpand | `src/lisp-macroexpand.lisp`, `src/macroexpand-request.lisp`, `src/macroexpand-core.lisp` | `lisp-macroexpand`: the session worker locates and expands the form in one request |
 | Search & Reference | `src/clgrep.lisp`, `src/utils/clgrep.lisp`, `src/clhs.lisp` | `clgrep-search` (Lisp-aware grep, no loading), `clhs-lookup` |
 | Inspection | `src/inspect.lisp`, `src/object-registry.lisp`, `src/frame-inspector.lisp` | `inspect-object`, object ids, backtrace frames and locals |
 | Tests | `src/test-runner.lisp`, `src/test-runner-core.lisp` | `run-tests`: Rove/FiveAM/prove detection, structured results |

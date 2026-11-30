@@ -489,31 +489,34 @@ is standard in all but name."
   (let ((rt (and designator (%resolve-named-readtable designator))))
     (and rt (not (%standard-syntax-readtable-p rt)) t)))
 
-(defun %parse-readtable-designator (readtable-string)
-  "Parse a readtable string from MCP tool args into a symbol designator.
-Handles three forms:
-  \"pkg:sym\"  or \"pkg::sym\" → interned symbol in PKG
-  \":keyword\" or \"keyword\"  → keyword symbol
-Returns NIL if READTABLE-STRING is NIL or blank."
+(defun %parse-readtable-designator (readtable-string &key (intern-missing-p t))
+  "Parse a readtable name as a keyword or a symbol in the named package.
+Return NIL for a blank string. When INTERN-MISSING-P is NIL, an unknown
+name gets an uninterned symbol so the reader can report it as unregistered."
   (let ((trimmed (and (stringp readtable-string)
                       (string-trim '(#\Space #\Tab #\Newline #\Return)
                                    readtable-string))))
     (when (and trimmed (plusp (length trimmed)))
-      (let ((colon-pos (position #\: trimmed)))
-        (if (and colon-pos (plusp colon-pos))
-            (let* ((pkg-name (subseq trimmed 0 colon-pos))
-                   (sym-start (if (and (< (1+ colon-pos) (length trimmed))
-                                       (char= (char trimmed (1+ colon-pos)) #\:))
-                                  (+ colon-pos 2)
-                                  (1+ colon-pos)))
-                   (sym-name (subseq trimmed sym-start))
-                   (pkg (find-package (string-upcase pkg-name))))
-              (if pkg
-                  (intern (string-upcase sym-name) pkg)
-                  (error "Package ~A not found for readtable ~A"
-                         pkg-name readtable-string)))
-            (intern (string-upcase (string-left-trim ":" trimmed))
-                    :keyword))))))
+      (flet ((lookup (name package)
+               (let ((name (string-upcase name)))
+                 (if intern-missing-p
+                     (intern name package)
+                     (multiple-value-bind (symbol status) (find-symbol name package)
+                       (if status symbol (make-symbol name)))))))
+        (let ((colon-pos (position #\: trimmed)))
+          (if (and colon-pos (plusp colon-pos))
+              (let* ((pkg-name (subseq trimmed 0 colon-pos))
+                     (sym-start (if (and (< (1+ colon-pos) (length trimmed))
+                                         (char= (char trimmed (1+ colon-pos)) #\:))
+                                    (+ colon-pos 2)
+                                    (1+ colon-pos)))
+                     (sym-name (subseq trimmed sym-start))
+                     (pkg (find-package (string-upcase pkg-name))))
+                (if pkg
+                    (lookup sym-name pkg)
+                    (error "Package ~A not found for readtable ~A"
+                           pkg-name readtable-string)))
+              (lookup (string-left-trim ":" trimmed) :keyword)))))))
 
 (defun %strip-name-prefix (name)
   "Strip reader macro prefixes (#: : \"...\") from NAME for form-name matching.

@@ -20,15 +20,8 @@
   (:import-from #:cl-mcp/src/utils/nesting
                 #:check-lisp-nesting
                 #:lisp-too-deep-p)
-  ;; No symbol is wanted from it: the registry is reached through FIND-PACKAGE
-  ;; and FIND-SYMBOL so that either of its package names works.  The import is
-  ;; what makes package-inferred-system load it, and it has to be loaded for
-  ;; "this readtable is not registered" to mean anything.  Without it,
-  ;; CALL-WITH-LENIENT-PACKAGES answers a qualified
-  ;; named-readtables:in-readtable with a temporary stub package -- which
-  ;; FIND-PACKAGE then finds, while FIND-READTABLE is not in it -- so a
-  ;; perfectly parseable file looked like one naming a missing readtable.
-  (:import-from #:named-readtables)
+  ;; Load the real macro before reading source that refers to it.
+  (:import-from #:named-readtables #:in-readtable)
   (:export #:cst-node
            #:cst-node-kind
            #:cst-node-value
@@ -94,13 +87,16 @@ whitespace still mean what the structural checks assume. Never modified.")
 
 (defun %in-readtable-form-p (form)
   "Return FORM's IN-READTABLE designator, or NIL if it is not a declaration.
-Literal NIL is the standard readtable's alternate name."
+A second value identifies a literal NIL reset to the standard readtable.
+Unloaded source can name the macro through a temporary symbol."
   (and (consp form)
        (let ((head (car form)))
          (and (symbolp head)
               (string= (symbol-name head) "IN-READTABLE")
+              (or (eq head 'in-readtable) (not (fboundp head)))
               (consp (cdr form))
-              (or (second form) :standard)))))
+              (let ((designator (second form)))
+                (values (or designator :standard) (null designator)))))))
 
 (defun text-reached-in-readtable (text)
   "Return the designator of the first IN-READTABLE form reached by reading
@@ -735,9 +731,12 @@ read without it has not been shown to read correctly."))
                            (let ((pkg (find-package pkg-name)))
                              (when pkg
                                (setf *package* pkg)))))
-                       (let ((designator
-                               (%in-readtable-form-p (cst-node-value result))))
-                         (when designator
+                       (multiple-value-bind (designator standard-reset)
+                           (%in-readtable-form-p (cst-node-value result))
+                         (when standard-reset
+                           ;; Eclector already reads standard syntax with child positions.
+                           (setf *readtable* (source-readtable *standard-readtable*)))
+                         (when (and designator (not standard-reset))
                            (let ((custom-rt (%try-switch-readtable designator)))
                              (if custom-rt
                                  (return
