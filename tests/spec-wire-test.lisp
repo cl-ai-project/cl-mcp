@@ -606,3 +606,56 @@ differs at ~{~S~^, ~}~]"
                   do (ok (equal "invalid-arguments" (json-at warm "status")) request)
                      (ok (equal "invalid-arguments" (json-at cold "status")) request)
                      (ok (equal (json-at warm "message") (json-at cold "message")) request))))))))
+
+(deftest a-busy-worker-checks-the-syntax-of-concrete-inputs
+  (with-wire-server (port :worker-pool t)
+    (with-session (client port)
+      (%load-fixture client)
+      (let* ((keyword (symbol-name (gensym "WIRE-INPUT-KEYWORD-")))
+             (code (format nil "(progn (defpackage #:wire-input-local (:export #:item))
+                                       (list :~A 73134))" keyword))
+             (handle (json-at (%tool client "repl-eval" "code" code) "result_object_id"))
+             (foreign (list "arguments" (vector (make-ht "object_id"
+                                                       "o-00000000000000000000000000000000-1"))))
+             (local (make-ht "symbol" "WIRE-INPUT-LOCAL:ITEM"))
+             (invalid (list (list "arguments" (vector (make-ht "object_id" "not-an-object-id")))
+                            (list "arguments" (vector (make-ht "keyword" ":invalid")))
+                            (list "arguments" (vector (make-ht "abc" 3)))
+                            (list "recipe" (make-ht "symbol" "CL:CAR" "object_id" "irrelevant"))
+                            (list "recipe" (make-ht))
+                            (list "recipe" (vector local (vector (make-ht "object_id" 3))))
+                            (list "arguments" (vector (vector (make-ht "symbol" "CL::"))))
+                            (list "arguments" (vector (make-ht "symbol" 42)))
+                            (list "recipe" (make-ht "keyword" "name|with-escape"))
+                            (list "recipe" (make-ht "keyword" ""))
+                            (list "arguments" #() "CL::")))
+             (valid (list foreign
+                          (list "arguments" (vector (make-ht "object_id" handle)))
+                          (list "recipe" (vector 3 "value" nil t
+                                                 (vector local (make-ht "keyword" keyword)))))))
+        (ok (stringp handle))
+        (flet ((answer (request)
+                 (destructuring-bind (field value &optional (function "CL:CAR")) request
+                   (%tool client "spec-check-input" "timeout_seconds" 1
+                          "function" function field value))))
+          (let ((busy (with-held-worker-init (client)
+                        (dolist (request valid)
+                          (let ((reply (answer request)))
+                            (ok (equal "timeout" (json-at reply "status")) request)
+                            (ok (equal "not-executed" (json-at reply "execution_status")) request)))
+                        (mapcar #'answer invalid))))
+            (ok (equal "INVALID_OBJECT_ID" (json-at (first busy) "code")))
+            ;; Give the reference call enough time to compile the provider after release.
+            (%tool client "spec-list" "limit" 1 "timeout_seconds" 30)
+            (loop for cold in busy
+                  for request in invalid
+                  for warm = (answer request)
+                  do (ok (equal (if (third request) "unresolved-symbol" "invalid-arguments")
+                                (json-at warm "status")) request)
+                     (ok (equal (first request) (json-at warm "input_kind")) request)
+                     (dolist (field '("status" "input_kind" "code" "message"))
+                       (ok (equal (json-at warm field) (json-at cold field)) request)))
+            (ok (equal "stale-object-id" (json-at (answer foreign) "status")))
+            (ok (search "73134" (nth-value 1 (%tool client "inspect-object" "id" handle))))
+            (ok (null (find-package "WIRE-INPUT-LOCAL")))
+            (ok (null (find-symbol keyword "KEYWORD")))))))))

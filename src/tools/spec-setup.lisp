@@ -7,7 +7,7 @@
   (:import-from #:cl-mcp/src/spec-adapter-core #:%split-designator)
   (:import-from #:cl-mcp/src/spec-adapter-report #:%check-run-report #:%unstarted-check)
   (:import-from #:cl-mcp/src/tools/spec-response-builders #:build-spec-check-response)
-  (:import-from #:cl-mcp/src/tools/spec-entry #:%positive-integer-arg)
+  (:import-from #:cl-mcp/src/tools/spec-entry #:%positive-integer-arg #:%string-arg)
   (:import-from #:cl-mcp/src/tools/spec-setup-validation #:spec-argument-error-response)
   (:import-from #:cl-mcp/src/tools/spec-input #:%message)
   (:import-from #:cl-mcp/src/tools/spec-batch #:%unexecuted-item #:%batch-response)
@@ -24,11 +24,11 @@
             :qualified (if prefix text (format nil "~A::~A" context name))))))
 
 (defun %unstarted-check-response (params message start budget leaked)
-  (let* ((keys (remove-if-not (lambda (key) (gethash (string-downcase key) params))
+  (let* ((keys (remove-if-not (lambda (key) (%string-arg params (string-downcase key)))
                               '(:property :function :symbol)))
          (key (when (= 1 (length keys)) (first keys)))
-         (requested (when key (%requested-name (gethash (string-downcase key) params)
-                                               (gethash "package" params))))
+         (requested (when key (%requested-name (%string-arg params (string-downcase key))
+                                               (%string-arg params "package"))))
          (explicit (member key '(:function :property)))
          (kind (if (eq :function key) :contract :property))
          (rows (when explicit (list (%unstarted-check requested kind nil nil message))))
@@ -39,8 +39,8 @@
                           :selected (when explicit (list requested)) :count (length rows)
                           :source "the request" :coverage "The worker registry was not consulted."
                           :notes (list message)))
-         (digest (gethash "expect_definition_digest" params))
-         (report (%check-run-report rows selection kind (gethash "profile" params) budget start
+         (digest (%string-arg params "expect_definition_digest"))
+         (report (%check-run-report rows selection kind (%string-arg params "profile") budget start
                                     digest '(:cl-spec-status :not-consulted) leaked nil)))
     (setf (getf report :status) :incomplete
           (getf report :verified) nil
