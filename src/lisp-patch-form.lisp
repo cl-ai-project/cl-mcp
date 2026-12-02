@@ -62,6 +62,13 @@
                 #:%whitespace-char-p
                 #:%normalize-paths
                 #:%locate-target-form
+                #:form-location-path
+                #:form-location-text
+                #:form-location-nodes
+                #:form-location-node
+                #:form-location-package-name
+                #:form-location-inactive-p
+                #:form-location-snippet
                 #:locate-form-in-text
                 #:%feature-prefix-end
                 #:file-unparseable-error)
@@ -316,16 +323,17 @@ deep, which is deeper than cl-mcp will read"
                                         reader-text)
                                 reader-text)))))))))
 
-(defun %patch-located (abs text nodes target old-text new-text readtable file-package-name
-                       &optional inactive-p)
-  "Replace OLD-TEXT by NEW-TEXT within TARGET, a form of NODES parsed from TEXT
-(the contents of ABS), and check the patched form still reads.  Returns
-(values UPDATED WOULD-CHANGE BRACKET-WARNING MODIFIED-FORM OLD-SIZE NEW-SIZE); signals
-PATCH-OPERATION-ERROR when OLD-TEXT is not found exactly once or the patched
-form does not read.  Nothing is written.  INACTIVE-P says TARGET is a form under
-a feature expression false here (issue #321): it is then checked past its
-expressions (%INACTIVE-FORM-TEXT), which would otherwise skip it again."
-  (let* ((readtable-designator (or readtable (%detect-readtable-before-node nodes target)))
+(defun %patch-located (location old-text new-text readtable
+                       &optional (file-package-name (form-location-package-name location)))
+  "Replace OLD-TEXT by NEW-TEXT within LOCATION and check the patched form reads.
+Return (values UPDATED WOULD-CHANGE BRACKET-WARNING MODIFIED-FORM OLD-SIZE NEW-SIZE).
+Signal PATCH-OPERATION-ERROR if OLD-TEXT is absent or ambiguous or the patched form
+does not read. For a form the reader skips, validate the text after its feature
+expressions. FILE-PACKAGE-NAME supplies the fallback package for validation."
+  (let* ((text (form-location-text location))
+         (target (form-location-node location))
+         (readtable-designator
+           (or readtable (%detect-readtable-before-node (form-location-nodes location) target)))
          (nonstandard-rt (%nonstandard-readtable-p readtable-designator)))
     (multiple-value-bind (updated modified-form form-text match-pos old-end new-end)
         (%apply-patch-operation text target old-text new-text
@@ -351,12 +359,12 @@ expressions (%INACTIVE-FORM-TEXT), which would otherwise skip it again."
                                             match-pos old-end new-end)))))
         (when would-change
           (%validate-form-parseable
-           (if inactive-p
+           (if (form-location-inactive-p location)
                (%inactive-form-text modified-form)
                modified-form)
            :readtable-designator readtable-designator
            :package-name file-package-name
-           :source-path abs
+           :source-path (form-location-path location)
            :depth-reason depth-reason
            :nonstandard-rt nonstandard-rt))
         ;; The form reads, but a ] or } where ) was meant reads too (as part
@@ -462,15 +470,12 @@ file changed, two further values give the old and new span sizes in characters."
     (error 'arg-validation-error :arg-name "old_text"
            :message "old_text must not be empty"))
   (with-file-lock ((%normalize-paths file-path))
-    (multiple-value-bind (abs rel original nodes target target-snippet _
-                          file-package-name inactive-p)
+    (multiple-value-bind (location rel)
         (%locate-target-form file-path form-type form-name readtable)
-      (declare (ignore _))
       (multiple-value-bind (updated would-change bracket-warning modified-form old-size new-size)
-          (%patch-located abs original nodes target old-text new-text readtable
-                          file-package-name inactive-p)
+          (%patch-located location old-text new-text readtable)
         (log-event :debug "lisp.patch.form"
-                   "path" (namestring abs)
+                   "path" (namestring (form-location-path location))
                    "form_type" form-type
                    "form_name" form-name
                    "dry_run" dry-run
@@ -479,9 +484,9 @@ file changed, two further values give the old and new span sizes in characters."
           (dry-run
            (let ((result (make-hash-table :test #'equal)))
              (setf (gethash "would_change" result) would-change
-                   (gethash "original" result) target-snippet
+                   (gethash "original" result) (form-location-snippet location)
                    (gethash "preview" result) modified-form
-                   (gethash "file_path" result) (namestring abs)
+                   (gethash "file_path" result) (namestring (form-location-path location))
                    (gethash "operation" result) "patch")
              (when bracket-warning
                (setf (gethash "bracket_warning" result) bracket-warning))
@@ -552,13 +557,13 @@ returned instead: would_change, preview (the whole file), file_path, operation
                                                       together or not at all."
                                                  number total form-type form-name message))))
                    (handler-case
-                       (multiple-value-bind (nodes target type inactive-p)
-                           (locate-form-in-text abs text form-type form-name readtable)
-                         (declare (ignore type))
+                       (let ((location (locate-form-in-text abs text form-type form-name
+                                                           readtable)))
                          (multiple-value-bind (updated would-change bracket-warning
                                                modified-form)
-                             (%patch-located abs text nodes target old-text new-text readtable
-                                             file-package-name inactive-p)
+                             ;; Keep the original file's package for validation across the batch.
+                             (%patch-located location old-text new-text readtable
+                                             file-package-name)
                            (declare (ignore would-change))
                            (when bracket-warning
                              (push (cons number bracket-warning) warnings))
