@@ -9,6 +9,14 @@
   (:import-from #:cl-mcp/src/lisp-edit-form-core
                 #:%detect-readtable-before-node
                 #:%locate-target-form
+                #:form-location-path
+                #:form-location-text
+                #:form-location-nodes
+                #:form-location-node
+                #:form-location-type
+                #:form-location-package-name
+                #:form-location-inactive-p
+                #:form-location-snippet
                 #:%parse-readtable-designator
                 #:%resolve-named-readtable)
   (:import-from #:cl-mcp/src/cst
@@ -330,26 +338,23 @@ Returns (values ENTRIES PACKAGE-NAME NOTE SOURCE-READTABLE)."
           (handler-case (%parse-readtable-designator readtable :intern-missing-p nil)
             (error (e)
               (error "~A. Load the system that registers the readtable with load-system." e)))))
-    (multiple-value-bind (absolute relative original nodes target snippet
-                          form-type-string file-package-name inactive-p)
-        (%locate-target-form path form-type form-name designator)
-      (declare (ignore relative))
+    (let* ((location (%locate-target-form path form-type form-name designator))
+           (absolute (form-location-path location))
+           (nodes (form-location-nodes location))
+           (target (form-location-node location)))
       ;; A form under a feature expression false here (issue #321) is not
       ;; read by the server, and its macros may well be another
       ;; implementation's: there is nothing to expand it against.
-      (when inactive-p
+      (when (form-location-inactive-p location)
         (error "~A ~A in ~A is under a feature expression false in this server, so it is ~
                 not read here and cannot be expanded."
                form-type form-name path))
-      ;; FILE-PACKAGE-NAME is the file's FIRST in-package, which is the
-      ;; right package only for a file without a prologue.  It stays as the
-      ;; fallback for a target that precedes every in-package form -- the
-      ;; defpackage itself, say -- where the file's declared package is a
-      ;; better guess than CL-USER.
+      ;; A form before the first IN-PACKAGE falls back to that declaration,
+      ;; as the file's declared package is a better guess than CL-USER.
       (let ((package-name (or package
                               (%package-in-effect-at nodes
                                                      (cst-node-start target))
-                              file-package-name
+                              (form-location-package-name location)
                               "COMMON-LISP-USER"))
             (source-readtable (unless readtable
                                 (%resolve-named-readtable
@@ -372,14 +377,14 @@ positions. Address the whole form without sub_form, or pass the nested ~
 call itself as 'code'."
                                         (file-namestring absolute))))
               (multiple-value-bind (entries note)
-                  (%sub-form-entries original target sub-form
+                  (%sub-form-entries (form-location-text location) target sub-form
                                      (native-path-namestring absolute))
                 (values entries package-name note source-readtable)))
             (values (list (cons (format nil "~A ~A (~A line ~D)"
-                                        form-type-string form-name
+                                        (form-location-type location) form-name
                                         (file-namestring absolute)
                                         (cst-node-start-line target))
-                                snippet))
+                                (form-location-snippet location)))
                     package-name
                     nil
                     source-readtable))))))

@@ -70,6 +70,13 @@
                 #:%whitespace-char-p
                 #:%normalize-paths
                 #:%locate-target-form
+                #:form-location-path
+                #:form-location-text
+                #:form-location-nodes
+                #:form-location-node
+                #:form-location-package-name
+                #:form-location-inactive-p
+                #:form-location-snippet
                 #:%reader-level-failure-p
                 #:%detect-readtable-before-node
                 #:file-unparseable-error
@@ -1438,20 +1445,24 @@ replaced form, and the line the matched form starts on. A dry run carries the re
     (when (stringp content)
       (check-lisp-nesting content))
     (with-file-lock ((%normalize-paths file-path))
-      (multiple-value-bind
-          (abs rel original nodes target target-snippet _ file-package-name inactive-p)
+      (multiple-value-bind (location rel)
           (%locate-target-form file-path form-type form-name readtable guard)
-        (declare (ignore _))
-        (let* ((inactive-feature
-                ;; A form under a feature expression false here (issue #321):
-                ;; the edit lands on a form this server does not read, which
-                ;; the result says, since load-system will show no change.
-                (and inactive-p (feature-key original (cst-node-start target))))
-              ;; A definition inside a wrapper (issue #322) is not one of NODES:
-              ;; blank lines inside the wrapper are its own, never normalized.
-              (normalize-blank-lines (and normalize-blank-lines
-                                          (member target nodes :test #'eq)
-                                          t))
+        (let* ((abs (form-location-path location))
+               (original (form-location-text location))
+               (nodes (form-location-nodes location))
+               (target (form-location-node location))
+               (target-snippet (form-location-snippet location))
+               (file-package-name (form-location-package-name location))
+               (inactive-p (form-location-inactive-p location))
+               ;; An inactive form is reported since loading the file in this
+               ;; server will show no change to that definition.
+               (inactive-feature
+                 (and inactive-p (feature-key original (cst-node-start target))))
+               ;; A definition inside a wrapper (issue #322) is not one of NODES:
+               ;; blank lines inside the wrapper are its own, never normalized.
+               (normalize-blank-lines (and normalize-blank-lines
+                                           (member target nodes :test #'eq)
+                                           t))
                ;; The caller's readtable, or the one in effect at the target.
                (content-readtable
                  (or readtable (%detect-readtable-before-node nodes target)))

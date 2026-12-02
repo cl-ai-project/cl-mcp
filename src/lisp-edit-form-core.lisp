@@ -65,6 +65,14 @@
            #:%ffi-definer-head-p
            #:wrapped-definition-nodes
            #:locate-form-in-text
+           #:form-location-path
+           #:form-location-text
+           #:form-location-nodes
+           #:form-location-node
+           #:form-location-type
+           #:form-location-package-name
+           #:form-location-inactive-p
+           #:form-location-snippet
            #:feature-key
            #:feature-verdict
            #:inactive-form-nodes
@@ -1723,181 +1731,118 @@ order visible at the call site that decides whether the edit proceeds."
         (%check-edit-guard-post-match guard snapshot node)
         (values nil conflict))))
 
+(defstruct (form-location (:constructor %make-form-location) (:copier nil))
+  "A form matched in a particular source text.
+NODES holds the top-level CST nodes, with NODE in place of a skipped node when
+INACTIVE-P is true. TYPE is the lower-cased head name that matched. PACKAGE-NAME
+is the file's first IN-PACKAGE name, used as a fallback reader context."
+  (path nil :read-only t)
+  (text nil :read-only t)
+  (nodes nil :read-only t)
+  (node nil :read-only t)
+  (type nil :read-only t)
+  (package-name nil :read-only t)
+  (inactive-p nil :read-only t))
+
+(defun form-location-snippet (location)
+  "Return the matched form's source slice from LOCATION."
+  (let ((node (form-location-node location)))
+    (subseq (form-location-text location) (cst-node-start node) (cst-node-end node))))
+
 (defun locate-form-in-text (abs text form-type form-name readtable)
-  "Parse TEXT, the contents of the file ABS, and find the form FORM-TYPE
-FORM-NAME in it, as %LOCATE-TARGET-FORM does once it has read the file.
-Returns (values NODES TARGET TYPE INACTIVE-P): the parsed top-level nodes, the
-matched node, the lower-cased head name FORM-TYPE matched as (%FIND-TARGET), and
-whether TARGET is a form the reader skips here for its feature expression
-(NODES then holds TARGET in the skipped node's place).
-Signals FILE-UNPARSEABLE-ERROR when TEXT does not parse, or when the form is
-not found and the lenient CL-reader pass stopped early; otherwise a form that
-is not found is an error naming the forms that are there.  Callers that edit
-text not yet written -- lisp-patch-form's later patches -- locate with this."
+  "Find FORM-TYPE FORM-NAME in TEXT from ABS and return its FORM-LOCATION.
+Signal FILE-UNPARSEABLE-ERROR if parsing fails, or if the lenient reader stops
+early and the form is absent. When the file parses and the form is absent, the
+error lists available forms. TEXT may be an edit that has not been written yet."
   (multiple-value-bind (nodes swallowed)
       (handler-case
           (parse-top-level-forms text :readtable readtable :source-path abs)
         (error (e)
           (signal-file-unparseable abs text e :readtable readtable)))
-    (multiple-value-bind (target matched-type skipped)
-        (%find-target nodes form-type form-name
-                      :text text
-                      :readtable readtable
-                      :package-name (extract-in-package-name-from-text text))
-      ;; A form under a feature expression false here (issue #321): the
-      ;; callers see it read, in the skipped node's place, so the forms around
-      ;; it, its comment and its twins are found as for any form.
-      (when skipped
-        (setf nodes (substitute target skipped nodes :test #'eq)))
-      (unless target
-        (when swallowed
-          ;; The lenient pass returned the forms before the breakage, which
-          ;; lisp-edit-form can still address.
-          (signal-file-unparseable abs text swallowed
-                                  :readtable readtable
-                                  :editable-prefix (and nodes t)))
-        ;; Named as the summaries of these tools name a file: relative to the
-        ;; project root when it lies under it.
-        (error "Form ~A ~A not found in ~A.~%~A" form-type form-name
-               (or (%project-relative-path abs) (native-path-namestring abs))
-               ;; The definitions inside wrappers are reachable too (#322).
-               (%forms-listing (sort (append nodes (wrapped-definition-nodes nodes))
-                                     #'< :key #'cst-node-start)
-                               matched-type
-                               (inactive-form-nodes
-                                nodes text readtable
-                                (extract-in-package-name-from-text text))
-                               text)))
-      (values nodes target matched-type (and skipped t)))))
+    (let ((package-name (extract-in-package-name-from-text text)))
+      (multiple-value-bind (target matched-type skipped)
+          (%find-target nodes form-type form-name
+                        :text text :readtable readtable :package-name package-name)
+        (when skipped
+          ;; Keep neighboring forms and comments discoverable for inactive targets.
+          (setf nodes (substitute target skipped nodes :test #'eq)))
+        (unless target
+          (when swallowed
+            ;; The lenient pass returned the forms before the breakage.
+            (signal-file-unparseable abs text swallowed
+                                    :readtable readtable
+                                    :editable-prefix (and nodes t)))
+          (error "Form ~A ~A not found in ~A.~%~A" form-type form-name
+                 (or (%project-relative-path abs) (native-path-namestring abs))
+                 ;; Definitions inside wrappers are reachable too (#322).
+                 (%forms-listing (sort (append nodes (wrapped-definition-nodes nodes))
+                                       #'< :key #'cst-node-start)
+                                 matched-type
+                                 (inactive-form-nodes nodes text readtable package-name)
+                                 text)))
+        (%make-form-location :path abs :text text :nodes nodes :node target
+                             :type matched-type :package-name package-name
+                             :inactive-p (and skipped t))))))
+
+(defun %read-guarded-edit-source (abs guard)
+  "Read the source and verify the file-level GUARD checks before parsing it."
+  (multiple-value-bind (snapshot failure) (read-source-snapshot abs)
+    (when (null snapshot)
+      (error "Cannot read ~A to verify guard: ~A" (native-path-namestring abs)
+             (if (eq failure :denied)
+                 "read not permitted for this path"
+                 failure)))
+    (let ((text (getf snapshot :text)))
+      ;; A snapshot does not truncate. Enforce the same cap as an unguarded read.
+      (when (> (length text) *fs-read-max-bytes*)
+        (error "~A exceeds the read limit (~D characters); ~
+                lisp-edit-form and lisp-patch-form cannot edit files ~
+                this large, and fs-write-file will not overwrite it ~
+                either. Split the file or edit it outside cl-mcp."
+               (native-path-namestring abs) (length text)))
+      ;; Reject lossy decoding before the edit can write replacement characters.
+      (when (snapshot-decode-lossy-p snapshot)
+        (error "~A is not valid UTF-8: reading it replaced at least one byte ~
+                with #\\?, and writing the file back would destroy that byte. ~
+                lisp-edit-form and lisp-patch-form cannot edit this file; ~
+                fix its encoding first."
+               (native-path-namestring abs)))
+      (multiple-value-bind (ok-p conflict)
+          (%check-edit-guard-pre-parse guard (native-path-namestring abs) snapshot)
+        (unless ok-p
+          (error 'edit-guard-conflict-error :conflict conflict)))
+      (values text snapshot))))
 
 (defun %locate-target-form (file-path form-type form-name readtable &optional guard)
-  "Shared prologue: resolve paths, read file, parse, find target, extract snippet.
-Signals FILE-UNPARSEABLE-ERROR (through SIGNAL-FILE-UNPARSEABLE, which owns the
-classification), carrying a delimiter diagnosis, when the file cannot be parsed
-at all, or when the target form is not found and the lenient CL-reader pass
-(after an IN-READTABLE switch, or under a READTABLE argument) stopped early on
-a read error; on that lenient pass the forms before the breakage remain
-editable, whereas the Eclector pass yields no forms at all from a file that
-does not parse. A file larger than the fs read cap is reported as such
-instead, because its truncated prefix would only yield a misleading delimiter
-diagnosis.
-
-GUARD, when non-NIL, is an edit_guard JSON object (design doc section 4.1), or
-the compact token clos-describe prints for one, which NORMALIZE-EDIT-GUARD
-reads into the same object before anything else happens -- a token that cannot
-be read signals EDIT-GUARD-CONFLICT-ERROR here rather than degrading into an
-unguarded edit.  It changes how the file is read: instead of FS-READ-FILE, the file is read
-once via CL-MCP/SRC/SOURCE-SNAPSHOT:READ-SOURCE-SNAPSHOT, so ORIGINAL (below)
-and the digests the guard is verified against come from the exact same bytes
--- this function never reads the file twice for one call. The six checks of
-design doc section 4.2 run in two parts, each as early as it can:
-%CHECK-EDIT-GUARD-PRE-PARSE (checks 1-4) as soon as the snapshot is in hand,
-before the parse, and CHECK-EDIT-GUARD (all six, its first four a free re-run)
-once TARGET is located. EDIT-GUARD-CONFLICT-ERROR is signaled on the first
-failing check, before any value is returned, so a stale or mismatched GUARD
-never reaches a write. Splitting it this way is what makes a file that changed
-since GUARD observed it conflict even when the lookup cannot finish: the
-observed form renamed or deleted, its name now matching several forms, or the
-file no longer parsing all reach the early check first and report the
-file_digest mismatch. When the file is unchanged, none of those is a guard
-problem, so a form_type/form_name the caller got wrong still gets the ordinary
-\"not found\" or \"Multiple matches\" error.
-READ-SOURCE-SNAPSHOT never truncates, so this path re-applies
-CL-MCP/SRC/FS:*FS-READ-MAX-BYTES* by hand against the whole text it read,
-refusing (not truncating) a file over the same limit FS-READ-FILE enforces
-below -- a GUARD never lets this tool read more than an unguarded call
-could. A file that is not valid UTF-8 is refused there too
-(SNAPSHOT-DECODE-LOSSY-P), with a plain error rather than an
-EDIT-GUARD-CONFLICT-ERROR: the snapshot's text has already replaced that
-file's invalid bytes with #\\?, so writing it back would destroy them, and
-the unguarded path's FS-READ-FILE refuses the same file with a decoding
-error. Without GUARD, behavior is unchanged.
-
-Returns nine values:
-  ABS — absolute pathname
-  REL — relative namestring for FS write
-  ORIGINAL — full file text
-  NODES — parsed CST nodes
-  TARGET — matched CST node
-  TARGET-SNIPPET — text of the matched form
-  FORM-TYPE-STR — the lower-cased head name FORM-TYPE matched (%FORM-TYPE-READINGS)
-  FILE-PACKAGE-NAME — package named by the file's first IN-PACKAGE form
-  INACTIVE-P — true when TARGET is a form the reader skips here for its
-    feature expression (%FIND-TARGET); NODES then holds TARGET in its place"
-  (let ((form-type-str (string-downcase form-type))
-        (guard (normalize-edit-guard guard)))
-    (multiple-value-bind (abs rel)
-        (%normalize-paths file-path)
-      (let (original snapshot)
-        (if guard
-            (multiple-value-bind (snap failure) (read-source-snapshot abs)
-              (when (null snap)
-                (error "Cannot read ~A to verify guard: ~A" (native-path-namestring abs)
-                       (if (eq failure :denied)
-                           "read not permitted for this path"
-                           failure)))
-              (let ((text (getf snap :text)))
-                ;; READ-SOURCE-SNAPSHOT never truncates, so the read cap
-                ;; FS-READ-FILE enforces below must be re-applied here by
-                ;; hand: a guarded call must refuse a file the unguarded
-                ;; path would refuse too, not read it in full instead.
-                (when (> (length text) *fs-read-max-bytes*)
-                  (error "~A exceeds the read limit (~D characters); ~
-                          lisp-edit-form and lisp-patch-form cannot edit files ~
-                          this large, and fs-write-file will not overwrite it ~
-                          either. Split the file or edit it outside cl-mcp."
-                         (native-path-namestring abs) (length text)))
-                ;; The snapshot decodes an invalid byte to #\? (its :TEXT is
-                ;; what would be written back), so a file that is not valid
-                ;; UTF-8 must be refused outright: the unguarded path's
-                ;; FS-READ-FILE signals a decoding error on it, and a guarded
-                ;; call must not quietly rewrite bytes it could not read.
-                ;; This is a plain refusal, not a guard conflict -- nothing
-                ;; about GUARD is wrong -- and it comes before the parse and
-                ;; before CHECK-EDIT-GUARD.
-                (when (snapshot-decode-lossy-p snap)
-                  (error "~A is not valid UTF-8: reading it replaced at least one byte ~
-                          with #\\?, and writing the file back would destroy that byte. ~
-                          lisp-edit-form and lisp-patch-form cannot edit this file; ~
-                          fix its encoding first."
-                         (native-path-namestring abs)))
-                (setf snapshot snap
-                      original text)
-                ;; Guard checks 1-4 (design doc section 4.2) need only the
-                ;; guard, the path and this snapshot, so they run here rather
-                ;; than only after the lookup: a file that changed since the
-                ;; guard observed it must be reported as a conflict even when
-                ;; the parse or the form lookup below fails first -- that
-                ;; change is precisely what the guard exists to catch.
-                (multiple-value-bind (ok-p conflict)
-                    (%check-edit-guard-pre-parse guard (native-path-namestring abs) snapshot)
-                  (unless ok-p
-                    (error 'edit-guard-conflict-error :conflict conflict)))))
-            (multiple-value-bind (text truncated file-length) (fs-read-file abs)
-              (when truncated
-                (error "~A exceeds the read limit (~@[~D bytes, ~]only ~D characters read); ~
-                        lisp-edit-form and lisp-patch-form cannot edit files this large, ~
-                        and fs-write-file will not overwrite it either (a truncated read ~
-                        cannot prove the file is broken). Split the file or edit it ~
-                        outside cl-mcp."
-                       (native-path-namestring abs) file-length (length text)))
-              (setf original text)))
-        (multiple-value-bind (nodes target matched-type inactive-p)
-            (locate-form-in-text abs original form-type form-name readtable)
-          ;; The reading of FORM-TYPE that matched, which callers compare
-          ;; with "defmethod" and the like.
-          (setf form-type-str matched-type)
+  "Return the FORM-LOCATION for FILE-PATH and its project-relative write path.
+A GUARD may be an edit_guard object or the token printed by clos-describe.
+Check the file's digest before trying to parse or locate the form so a stale
+guard reports a conflict even if the form has become unreadable or disappeared.
+Check the span and optional form digest against the same bytes once matched."
+  ;; Reject invalid string designators before resolving the path.
+  (string form-type)
+  (let ((guard (normalize-edit-guard guard)))
+    (multiple-value-bind (abs rel) (%normalize-paths file-path)
+      (multiple-value-bind (original snapshot)
+          (if guard
+              (%read-guarded-edit-source abs guard)
+              (multiple-value-bind (text truncated file-length) (fs-read-file abs)
+                (when truncated
+                  (error "~A exceeds the read limit (~@[~D bytes, ~]only ~D characters read); ~
+                          lisp-edit-form and lisp-patch-form cannot edit files this large, ~
+                          and fs-write-file will not overwrite it either (a truncated read ~
+                          cannot prove the file is broken). Split the file or edit it ~
+                          outside cl-mcp."
+                         (native-path-namestring abs) file-length (length text)))
+                text))
+        (let ((location (locate-form-in-text abs original form-type form-name readtable)))
           (when guard
             (multiple-value-bind (ok-p conflict)
-                (check-edit-guard guard (native-path-namestring abs) snapshot target)
+                (check-edit-guard guard (native-path-namestring abs) snapshot
+                                  (form-location-node location))
               (unless ok-p
                 (error 'edit-guard-conflict-error :conflict conflict))))
-          (let ((target-snippet (subseq original
-                                        (cst-node-start target)
-                                        (cst-node-end target))))
-            (values abs rel original nodes target target-snippet form-type-str
-                    (extract-in-package-name-from-text original)
-                    inactive-p)))))))
+          (values location rel))))))
 
 (defun %file-unparseable-by-edit-tools-p (pn &optional text)
   "Return T when the file at PN is broken in a way no readtable can fix:
