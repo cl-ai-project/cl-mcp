@@ -2741,18 +2741,19 @@ handling and return the file's text afterwards."
     (with-temp-file "tests/tmp/edit-form-replace-noop.lisp"
         (format nil "(defun target () :same)~%")
       (lambda (path)
-        (let ((before (fs-read-file path)))
-          (multiple-value-bind (updated pw changed-p)
-              (lisp-edit-form :file-path path
-                              :form-type "defun"
-                              :form-name "target"
-                              :operation "replace"
-                              :content "(defun target () :same)")
-            (declare (ignore pw))
-            (ok (stringp updated))
-            (ok (null changed-p) "changed-p should be nil for no-op replace")
-            (ok (string= before (fs-read-file path))
-                "file should not have been rewritten")))))))
+        (let* ((before (fs-read-file path))
+               (content "(defun target () :same)")
+               (returned-values
+                 (multiple-value-list
+                  (lisp-edit-form :file-path path
+                                  :form-type "defun"
+                                  :form-name "target"
+                                  :operation "replace"
+                                  :content content))))
+          (ok (equal returned-values
+                     (list before nil nil nil content nil nil nil nil nil 1 nil))
+              "a no-op returns all twelve values with changed-p nil")
+          (ok (string= before (fs-read-file path))))))))
 
 ;;; ============================================================
 ;;; Schema and handler tests
@@ -3260,6 +3261,9 @@ handling and return the file's text afterwards."
               "delete preview_form is a marker, not the file")
           (ok (string= "(defun added () :added)" (gethash "preview_form" inserted))
               "insert_after preview_form is the inserted form only")
+          (ok (equal "(defun target () :new)" (gethash "validated_content" replaced)))
+          (ok (equal "(defun added () :added)" (gethash "validated_content" inserted)))
+          (ok (not (nth-value 1 (gethash "validated_content" deleted))))
           (ok (search "(defun keep" (gethash "preview" replaced))
               "preview still holds the whole updated file (replace)")
           (ok (search "(defun keep" (gethash "preview" deleted))

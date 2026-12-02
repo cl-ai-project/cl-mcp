@@ -1413,18 +1413,18 @@ accepted, and put back in front of it.
 A replace by the form already there changes nothing, normalized spacing
 included.
 
-For non-delete operations without DRY-RUN, returns eleven values -- a delete
-the first three and the eleventh -- : the updated
-file text, the parinfer warning or NIL, whether the file changed, the repair
-line diff or NIL, the validated content that was spliced in, a bracket
-warning (a ] or } found where ) was expected, in content that still reads)
-or NIL, the forms the repair moved out of the form the content's own
-parens put them in (REPARENTED-FORMS) or NIL, the number of forms an
-insert put in when it was more than one, or NIL, the feature expressions
-a replace kept, or NIL, whether normalizing moved the blank lines around a
-replaced form, and the line the matched form starts on. A dry run carries the reparented forms as
-\"repair_reparented\", that number as \"forms\", the expressions as
-\"kept_feature_expression\" and the last as \"blank_lines_normalized\"."
+Without DRY-RUN, return twelve values. The updated file text comes first,
+followed by the parinfer warning, whether the file changed, the repair line
+diff, the validated content, the bracket warning, any forms moved by
+parinfer, the form count for an insert of more than one form, the feature
+expressions a replace kept, whether normalization moved surrounding blank
+lines, the matched form's starting line, and the feature expressions of an
+inactive target. On deletion, only the updated text, change flag, line, and
+inactive feature expressions can be non-NIL.
+
+A dry run reports moved forms as \"repair_reparented\", a multi-form insert's
+count as \"forms\", kept expressions as \"kept_feature_expression\", and blank
+line changes as \"blank_lines_normalized\"."
   (unless
       (and (stringp file-path) (stringp form-type) (stringp form-name)
            (stringp operation))
@@ -1469,37 +1469,56 @@ replaced form, and the line the matched form starts on. A dry run carries the re
                (active-readtable
                  (or (%resolve-named-readtable content-readtable) *standard-readtable*))
                (end (%trailing-line-comment-end original (cst-node-end target) active-readtable)))
-        (if (eq op-key :delete)
-            ;; Delete path: no content validation needed
-            (let* ((updated
-                    (%apply-operation original target end op-key nil
-                                      normalize-blank-lines active-readtable
-                                      (%comment-floor nodes target)))
-                   (would-change (not (string= original updated))))
-              (log-event :debug "lisp.edit.form" "path" (namestring abs)
-                         "operation" op-normalized "form_type" form-type
-                         "form_name" form-name "normalize_blank_lines"
-                         normalize-blank-lines "bytes" (length updated) "dry_run"
-                         dry-run "would_change" would-change)
-              (cond
-               (dry-run
-                (let ((result (make-hash-table :test #'equal)))
-                  (setf (gethash "would_change" result) would-change
-                        (gethash "original" result) target-snippet
-                        (gethash "preview" result) updated
-                        (gethash "preview_form" result)
-                        (%preview-form-text op-key nil)
-                        (gethash "file_path" result) (namestring abs)
-                        (gethash "operation" result) op-normalized
-                        (gethash "line" result) (cst-node-start-line target))
-                  (when inactive-feature
-                    (setf (gethash "inactive_form" result) inactive-feature))
-                  result))
-               (would-change (fs-write-file rel updated)
-                (values updated nil t nil nil nil nil nil nil nil
-                        (cst-node-start-line target) inactive-feature))
-               (t (values updated nil nil nil nil nil nil nil nil nil
-                          (cst-node-start-line target) inactive-feature))))
+          (flet ((finish-edit (updated &key spliced (validated-content nil validated-content-p)
+                                        parinfer-warning repair-fixes bracket-warning reparented
+                                        several-forms kept-feature blank-lines-normalized)
+                   (let ((would-change (not (string= original updated)))
+                         (path (namestring abs))
+                         (line (cst-node-start-line target)))
+                     (log-event :debug "lisp.edit.form" "path" path
+                                "operation" op-normalized "form_type" form-type
+                                "form_name" form-name "normalize_blank_lines"
+                                normalize-blank-lines "bytes" (length updated) "dry_run"
+                                dry-run "would_change" would-change)
+                     (if dry-run
+                         (let ((preview
+                                 (make-ht "would_change" would-change
+                                          "original" target-snippet
+                                          "preview" updated
+                                          "preview_form" (%preview-form-text op-key spliced))))
+                           ;; Repair line numbers refer to the untrimmed content.
+                           (when validated-content-p
+                             (setf (gethash "validated_content" preview) validated-content))
+                           (setf (gethash "file_path" preview) path
+                                 (gethash "operation" preview) op-normalized
+                                 (gethash "line" preview) line)
+                           (when parinfer-warning
+                             (setf (gethash "parinfer_warning" preview) parinfer-warning
+                                   (gethash "repair_fixes" preview) repair-fixes
+                                   (gethash "repair_reparented" preview) reparented))
+                           (when bracket-warning
+                             (setf (gethash "bracket_warning" preview) bracket-warning))
+                           (when several-forms
+                             (setf (gethash "forms" preview) several-forms))
+                           (when kept-feature
+                             (setf (gethash "kept_feature_expression" preview) kept-feature))
+                           (when blank-lines-normalized
+                             (setf (gethash "blank_lines_normalized" preview) t))
+                           (when inactive-feature
+                             (setf (gethash "inactive_form" preview) inactive-feature))
+                           preview)
+                         (progn
+                           (when would-change
+                             (fs-write-file rel updated))
+                           (values updated parinfer-warning would-change repair-fixes
+                                   validated-content bracket-warning reparented several-forms
+                                   kept-feature (and would-change blank-lines-normalized)
+                                   line inactive-feature))))))
+            (when (eq op-key :delete)
+              (return-from lisp-edit-form
+                (finish-edit (%apply-operation original target end op-key nil
+                                               normalize-blank-lines active-readtable
+                                               (%comment-floor nodes target)))))
             ;; Non-delete path: validate and repair content
             ;; Content is validated under the readtable in effect at the target:
             ;; the caller's argument, or an (in-readtable ...) earlier in the
@@ -1597,53 +1616,17 @@ replaced form, and the line the matched form starts on. A dry run carries the re
                               (not (string= updated
                                             (%apply-operation-preserve-spacing
                                              original target end :replace spliced
-                                             active-readtable 0 replacement-line-comment-p)))))
-                       (would-change (not (string= original updated))))
-                  (log-event :debug "lisp.edit.form" "path" (namestring abs)
-                             "operation" op-normalized "form_type" form-type
-                             "form_name" form-name "normalize_blank_lines"
-                             normalize-blank-lines "bytes" (length updated) "dry_run"
-                             dry-run "would_change" would-change)
-                  (cond
-                   (dry-run
-                    (let ((result (make-hash-table :test #'equal)))
-                      (setf (gethash "would_change" result) would-change
-                            (gethash "original" result) target-snippet
-                            (gethash "preview" result) updated
-                            (gethash "preview_form" result)
-                            (%preview-form-text op-key spliced)
-                            ;; The untrimmed content the repair line numbers
-                            ;; refer to, for the relocation note in the summary.
-                            (gethash "validated_content" result) validated-content
-                            (gethash "file_path" result) (namestring abs)
-                            (gethash "operation" result) op-normalized
-                            ;; Where the matched form starts: with two forms of
-                            ;; one name it is what tells them apart.
-                            (gethash "line" result) (cst-node-start-line target))
-                      (when parinfer-warning
-                        (setf (gethash "parinfer_warning" result) parinfer-warning
-                              (gethash "repair_fixes" result) repair-fixes
-                              (gethash "repair_reparented" result) reparented))
-                      (when bracket-warning
-                        (setf (gethash "bracket_warning" result) bracket-warning))
-                      (when several-forms
-                        (setf (gethash "forms" result) several-forms))
-                      (when kept-feature
-                        (setf (gethash "kept_feature_expression" result) kept-feature))
-                      (when blank-lines-normalized
-                        (setf (gethash "blank_lines_normalized" result) t))
-                      (when inactive-feature
-                        (setf (gethash "inactive_form" result) inactive-feature))
-                      result))
-                   (would-change (fs-write-file rel updated)
-                    (values updated parinfer-warning t repair-fixes validated-content
-                            bracket-warning reparented several-forms kept-feature
-                            blank-lines-normalized (cst-node-start-line target)
-                            inactive-feature))
-                   (t (values updated parinfer-warning nil repair-fixes
-                              validated-content bracket-warning reparented
-                              several-forms kept-feature nil
-                              (cst-node-start-line target) inactive-feature))))))))))))
+                                             active-readtable 0 replacement-line-comment-p))))))
+                  (finish-edit updated
+                               :spliced spliced
+                               :validated-content validated-content
+                               :parinfer-warning parinfer-warning
+                               :repair-fixes repair-fixes
+                               :bracket-warning bracket-warning
+                               :reparented reparented
+                               :several-forms several-forms
+                               :kept-feature kept-feature
+                               :blank-lines-normalized blank-lines-normalized))))))))))
 
 (defun %resolve-guard-argument (args guard guard-token)
   "Return the guard LISP-EDIT-FORM should run with, or NIL for an unguarded
