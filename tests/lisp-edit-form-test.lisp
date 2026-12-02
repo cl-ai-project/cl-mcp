@@ -36,6 +36,9 @@
                 #:*fs-read-max-bytes*
                 #:fs-read-file
                 #:fs-write-file)
+  (:import-from #:cl-mcp/src/log
+                #:*log-level*
+                #:*log-stream*)
   (:import-from #:cl-mcp/src/tools/helpers
                 #:make-ht)
   (:import-from #:cl-mcp/src/utils/paths
@@ -2743,16 +2746,24 @@ handling and return the file's text afterwards."
       (lambda (path)
         (let* ((before (fs-read-file path))
                (content "(defun target () :same)")
+               (log-stream (make-string-output-stream))
                (returned-values
-                 (multiple-value-list
-                  (lisp-edit-form :file-path path
-                                  :form-type "defun"
-                                  :form-name "target"
-                                  :operation "replace"
-                                  :content content))))
+                 (let ((*log-level* :debug)
+                       (*log-stream* log-stream))
+                   (multiple-value-list
+                    (lisp-edit-form :file-path path
+                                    :form-type "defun"
+                                    :form-name "target"
+                                    :operation "replace"
+                                    :content content))))
+               (log (get-output-stream-string log-stream)))
           (ok (equal returned-values
                      (list before nil nil nil content nil nil nil nil nil 1 nil))
               "a no-op returns all twelve values with changed-p nil")
+          (ok (search "\"event\":\"lisp.edit.form\"" log)
+              "the edit event was captured")
+          (ok (not (search "\"event\":\"fs.write.open\"" log))
+              "a no-op does not invoke the file write")
           (ok (string= before (fs-read-file path))))))))
 
 ;;; ============================================================
