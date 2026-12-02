@@ -132,7 +132,9 @@ With the worker pool disabled (`MCP_NO_WORKER_POOL=1` or `:worker-pool nil`),
 cl-mcp ignores `agent_id` and logs a warning once per server process. Calls
 run in the shared Lisp image. The parent and subagents on one MCP session
 share its project root, so `fs-set-project-root` changes that session's root.
-In this mode, `repl-close` succeeds as a no-op.
+In this mode, `tools/list` omits `repl-close`, `pool-kill-worker`, and
+`pool-status`. Direct calls with those names still receive the inline-mode
+responses. A direct `repl-close` call succeeds as a no-op.
 
 Dedicated REPLs close automatically when their MCP session ends. The pool
 monitor reclaims a dedicated worker after `CL_MCP_DEDICATED_REPL_IDLE_SECONDS`
