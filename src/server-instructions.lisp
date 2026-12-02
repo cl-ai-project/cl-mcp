@@ -15,6 +15,7 @@
   (:import-from #:cl-mcp/src/tools/registry
                 #:enabled-tool-group-instructions)
   (:import-from #:cl-mcp/src/project-root #:project-root-guidance)
+  (:import-from #:cl-mcp/src/proxy #:*use-worker-pool*)
   (:export #:+instructions-budget+
            #:+base-instructions+
            #:server-instructions))
@@ -38,28 +39,33 @@ it; run-tests reloads its test system itself.
 
 Loop: explore (clgrep-search; lisp-read-file collapsed, then name_pattern) -> try
 (repl-eval with package) -> persist (lisp-edit-form) -> verify (load-system, run-tests).
-Run tests and evaluate code with run-tests and repl-eval, not ros or sbcl from a shell.
-
-With the worker pool (default), repl-eval, load-system, run-tests, code-*,
-clos-describe, lisp-macroexpand and inspect-object run in this session's own worker
-image. If the worker is lost, reload systems and discard its object ids.
-With the pool on, agent_id selects a subagent's REPL.
-Use repl-close only for permanent retirement. Let idle timeout handle resumable agents."
+Run tests and evaluate code with run-tests and repl-eval, not ros or sbcl from a shell."
   "Format control for the base instructions. Its argument describes the project root.
 The three numbered
 rules come first because a client may read only the opening.")
 
-(defun server-instructions ()
-  "Return the instructions for initialize: the base text, then the text of each
-enabled tool group, separated by a blank line.
+(defparameter +pooled-repl-instructions+
+  "With the worker pool (default), repl-eval, load-system, run-tests, code-*,
+clos-describe, lisp-macroexpand and inspect-object run in this session's own worker
+image. If the worker is lost, reload systems and discard its object ids.
+With the pool on, agent_id selects a subagent's REPL.
+Use repl-close only for permanent retirement. Let idle timeout handle resumable agents."
+  "REPL guidance for server instances that start the worker pool.")
 
-Computed per call from *ENABLED-TOOL-GROUPS*, the same setting tools/list
-reads, so the two cannot describe different tool sets."
-  (let* ((groups (enabled-tool-group-instructions))
-         (text (format nil "~A~{~%~%~A~}" (format nil +base-instructions+ (project-root-guidance))
-                       groups)))
-    (if (<= (length text) +instructions-budget+)
-        text
-        (format nil "~A~{~%~%~A~}"
-                (format nil +base-instructions+ "See fs-get-project-info for the current root.")
-                groups))))
+(defparameter +inline-repl-instructions+
+  "repl-eval, load-system, run-tests, code-*, clos-describe, lisp-macroexpand
+and inspect-object run in the shared Lisp image."
+  "REPL guidance for server instances that execute tools inline.")
+
+(defun server-instructions ()
+  "Return initialize guidance for the project root, REPL mode, and enabled groups.
+The mode and groups follow the same settings as tools/list."
+  (let ((repl-text (if *use-worker-pool* +pooled-repl-instructions+ +inline-repl-instructions+))
+        (groups (enabled-tool-group-instructions)))
+    (flet ((render (root)
+             (format nil "~A~%~%~A~{~%~%~A~}"
+                     (format nil +base-instructions+ root) repl-text groups)))
+      (let ((text (render (project-root-guidance))))
+        (if (<= (length text) +instructions-budget+)
+            text
+            (render "See fs-get-project-info for the current root."))))))

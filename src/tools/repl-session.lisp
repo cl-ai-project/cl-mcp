@@ -142,9 +142,13 @@
            (%finish-repl-request state repl)))))))
 
 (defun repl-tool-descriptor (descriptor)
-  "Add the agent_id selector in pooled mode, required only for repl-close."
+  "Return the advertised DESCRIPTOR, or NIL for a pool-only tool in inline mode.
+Pooled mode adds the agent_id selector and requires it for repl-close."
   (if (not *use-worker-pool*)
-      descriptor
+      (unless (member (gethash "name" descriptor)
+                      '("pool-kill-worker" "pool-status" "repl-close")
+                      :test #'equal)
+        descriptor)
       (let* ((close-p (equal "repl-close" (gethash "name" descriptor)))
              (copy (copy-hash-table descriptor))
              (schema (copy-hash-table (gethash "inputSchema" descriptor)))

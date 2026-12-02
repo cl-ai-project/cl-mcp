@@ -7,8 +7,7 @@
   (:import-from #:cl-mcp/src/tools/registry
                 #:*enabled-tool-groups*
                 #:register-tool-group-instructions
-                #:enabled-tool-group-instructions
-                #:get-all-tool-descriptors)
+                #:enabled-tool-group-instructions)
   (:import-from #:cl-mcp/src/server-instructions
                 #:+instructions-budget+
                 #:+base-instructions+
@@ -48,13 +47,15 @@
 (deftest group-instructions-follow-registration-order
   ;; F1: multiple groups compose in registration order, not enablement order,
   ;; and re-registering a group replaces its text where it already stands.
-  (let ((cl-mcp/src/tools/registry::*tool-group-instructions* '()))
-    (register-tool-group-instructions :group-a "A1")
-    (register-tool-group-instructions :group-b "B")
-    (register-tool-group-instructions :group-a "A2")
-    (let ((*enabled-tool-groups* (list "GROUP-B" "GROUP-A")))
-      (ok (equal (format nil "~A~%~%~A~%~%~A" (%base-text) "A2" "B")
-                 (server-instructions))))))
+  (let ((cl-mcp/src/tools/registry::*tool-group-instructions* '())
+        (*enabled-tool-groups* '()))
+    (let ((base (server-instructions)))
+      (register-tool-group-instructions :group-a "A1")
+      (register-tool-group-instructions :group-b "B")
+      (register-tool-group-instructions :group-a "A2")
+      (let ((*enabled-tool-groups* (list "GROUP-B" "GROUP-A")))
+        (ok (equal (format nil "~A~%~%~A~%~%~A" base "A2" "B")
+                   (server-instructions)))))))
 
 (deftest register-tool-group-instructions-refuses-empty-names
   ;; F2: NIL and "" both normalize to "no group", which TOOL-GROUP-ENABLED-P
@@ -74,11 +75,14 @@
                  text))
 
 (defun %listed-tool-names ()
-  (map 'list (lambda (d) (gethash "name" d)) (get-all-tool-descriptors)))
+  (let* ((response (parse (process-json-line
+                           "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}")))
+         (tools (gethash "tools" (gethash "result" response))))
+    (map 'list (lambda (tool) (gethash "name" tool)) tools)))
 
 (deftest base-instructions-only-without-groups
   (let ((*enabled-tool-groups* '()))
-    (ok (string= (%base-text) (server-instructions)))
+    (ok (eql 0 (search (%base-text) (server-instructions))))
     (ok (not (search "spec-check" (server-instructions))))))
 
 (deftest cl-spec-instructions-follow-the-group
@@ -142,12 +146,14 @@
                   groups (length (server-instructions)))))))
 
 (deftest long-project-root-fits-instructions
-  (let ((cl-mcp/src/project-root:*project-root*
-          (uiop:ensure-directory-pathname
-           (concatenate 'string "/project/" (make-string 200 :initial-element #\a))))
-        (*enabled-tool-groups* '("CL-SPEC")))
-    (ok (<= (length (server-instructions)) +instructions-budget+))
-    (ok (search "fs-get-project-info" (server-instructions)))))
+  (let* ((component (make-string 150 :initial-element #\a))
+         (cl-mcp/src/project-root:*project-root*
+           (pathname (format nil "/project/~A/~A/~A/" component component component)))
+         (*enabled-tool-groups* '("CL-SPEC")))
+    (dolist (*use-worker-pool* '(nil t))
+      (let ((text (server-instructions)))
+        (ok (<= (length text) +instructions-budget+))
+        (ok (search "fs-get-project-info" text))))))
 
 (deftest core-rules-lead-the-base-text
   ;; ChatGPT asks for the essentials in the first 512 characters; Claude Code
@@ -158,19 +164,15 @@
           (format nil "~A must appear within the first 512 characters" tool)))))
 
 (deftest instructions-name-only-listed-tools
-  ;; The point of deriving both from *ENABLED-TOOL-GROUPS*: guidance never
-  ;; recommends a tool the client cannot see.
-  (let ((registered (loop for name being the hash-keys
-                            of cl-mcp/src/tools/registry::*tool-registry*
-                          collect name)))
-    (dolist (groups *group-settings*)
-      (let* ((*enabled-tool-groups* groups) ; mallet:suppress needless-let*
-             (text (server-instructions))
-             (listed (%listed-tool-names)))
-        (dolist (name registered)
-          (when (%mentions-tool-p text name)
-            (ok (member name listed :test #'string=)
-                (format nil "~S names ~A, which tools/list hides" groups name))))))))
+  (dolist (*use-worker-pool* '(nil t))
+    (dolist (*enabled-tool-groups* *group-settings*)
+      (let ((text (server-instructions))
+            (listed (%listed-tool-names)))
+        (loop for name being the hash-keys of cl-mcp/src/tools/registry::*tool-registry*
+              when (%mentions-tool-p text name)
+                do (ok (member name listed :test #'string=)
+                       (format nil "Pool ~S with groups ~S must list ~A"
+                               *use-worker-pool* *enabled-tool-groups* name)))))))
 
 (deftest instructions-name-real-tools
   ;; Guards the text against a misspelt or renamed tool.
@@ -187,12 +189,11 @@
             (format nil "the instructions name ~A" name))))))
 
 (defun %initialize-result (version)
-  (let ((*use-worker-pool* nil))
-    (gethash "result"
-             (parse (process-json-line
-                     (format nil "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",~
-                                  \"params\":{\"protocolVersion\":\"~A\"}}"
-                             version))))))
+  (gethash "result"
+           (parse (process-json-line
+                   (format nil "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",~
+                                \"params\":{\"protocolVersion\":\"~A\"}}"
+                           version)))))
 
 (deftest initialize-returns-the-instructions
   (dolist (groups *group-settings*)
@@ -224,9 +225,18 @@
         (check "No project root")))))
 
 (deftest initialize-explains-when-to-close-a-subagent-repl
-  (let* ((result (%initialize-result (first +supported-protocol-versions+)))
+  (let* ((*use-worker-pool* t)
+         (result (%initialize-result (first +supported-protocol-versions+)))
          (instructions (gethash "instructions" result)))
     (ok (search "Use repl-close only for permanent retirement." instructions)
         "Explicit close requires permanent retirement")
     (ok (search "Let idle timeout handle resumable agents." instructions)
         "Agents that can resume rely on the idle timeout")))
+
+(deftest inline-initialize-describes-the-shared-image
+  (let* ((*use-worker-pool* nil)
+         (result (%initialize-result (first +supported-protocol-versions+)))
+         (instructions (gethash "instructions" result)))
+    (ok (search "shared Lisp image" instructions))
+    (dolist (name '("repl-close" "pool-kill-worker" "pool-status"))
+      (ok (not (%mentions-tool-p instructions name)) name))))

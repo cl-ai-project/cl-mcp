@@ -7,12 +7,13 @@
 
 (in-package #:cl-mcp/tests/startup-profile-test)
 
-(defparameter *core-tools*
+(defparameter *inline-core-tools*
   '("clgrep-search" "clos-describe" "code-describe" "code-find" "code-find-references"
     "fs-get-project-info" "fs-list-directory" "fs-read-file" "fs-set-project-root"
     "fs-write-file" "inspect-object" "lisp-check-parens" "lisp-edit-form"
     "lisp-macroexpand" "lisp-patch-form" "lisp-read-file" "load-system"
-    "pool-kill-worker" "pool-status" "repl-close" "repl-eval" "run-tests"))
+    "repl-eval" "run-tests")
+  "Core tools advertised by these inline startup profiles.")
 
 (defparameter *spec-tools*
   '("spec-list" "spec-symbol" "spec-describe" "spec-check" "spec-check-input"
@@ -71,7 +72,7 @@
           (profile-replies system environment :clear-selection clear)
         (let ((actual (map 'list (lambda (tool) (json-at tool "name"))
                            (json-at list-reply "result" "tools")))
-              (expected (append *core-tools*
+              (expected (append *inline-core-tools*
                                 (when (member :scaffold groups) '("project-scaffold"))
                                 (when (member :clhs groups) '("clhs-lookup"))
                                 (when (member :cl-spec groups) *spec-tools*)))

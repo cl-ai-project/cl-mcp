@@ -344,9 +344,9 @@ Dispatches notifications/initialized and notifications/cancelled."
     (t nil)))
 
 (defun handle-tools-list (id)
-  "Return the list of available tools from the registry."
-  (result id (make-ht "tools" (map 'vector #'repl-tool-descriptor
-                                  (get-all-tool-descriptors)))))
+  "Return the tools advertised by the active server configuration."
+  (let ((descriptors (map 'vector #'repl-tool-descriptor (get-all-tool-descriptors))))
+    (result id (make-ht "tools" (remove nil descriptors)))))
 
 (defun handle-tools-call (state id params)
   "Dispatch a tool call to the appropriate handler from the registry."
