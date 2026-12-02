@@ -1733,9 +1733,17 @@ order visible at the call site that decides whether the edit proceeds."
 
 (defstruct (form-location (:constructor %make-form-location) (:copier nil))
   "A form matched in a particular source text.
-NODES holds the top-level CST nodes, with NODE in place of a skipped node when
-INACTIVE-P is true. TYPE is the lower-cased head name that matched. PACKAGE-NAME
-is the file's first IN-PACKAGE name, used as a fallback reader context."
+
+Slots:
+  PATH -- absolute pathname of the source file.
+  TEXT -- complete source text used for the lookup, including in-memory edits.
+  NODES -- top-level CST nodes, with NODE in place of the skipped node when
+           INACTIVE-P is true.
+  NODE -- CST node of the matched form, possibly inside a top-level wrapper.
+  TYPE -- lower-cased head name that matched the requested form type.
+  PACKAGE-NAME -- name from the file's first IN-PACKAGE, or NIL.
+  INACTIVE-P -- true when the reader skipped the matched form because its
+                feature expression is false in this image."
   (path nil :read-only t)
   (text nil :read-only t)
   (nodes nil :read-only t)
