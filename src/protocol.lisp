@@ -266,17 +266,10 @@ surrogate raw, and 0.7.x a control character too, and neither can be sent."
            (root (or root-path (%initialize-uri-path root-uri))))
       (when (and root (stringp root) (plusp (length root)))
         (handler-case
-            ;; PARSE-UNIX-NAMESTRING: ENSURE-DIRECTORY-PATHNAME hands a string
-            ;; to the CL pathname reader, which reads [ and ] as wildcard
-            ;; syntax and then signals on the wild result.  The HANDLER-CASE
-            ;; below would swallow that into one log line and let initialize
-            ;; succeed, so a client rooted at project[old]/ would silently
-            ;; keep cl-mcp's own default root.
+            ;; Parse the client path as a POSIX path so [ and ] stay literal.
             (let ((root-dir (uiop:parse-unix-namestring root :ensure-directory t)))
               (when (uiop/filesystem:directory-exists-p root-dir)
-                ;; Resolved, as fs-set-project-root resolves its path: kept as
-                ;; spelled, a link such as /proc/self/cwd was re-resolved by
-                ;; every later guard and followed whatever it came to name.
+                ;; Resolve symlinks once so later guards use a stable root.
                 (setf root-dir (uiop:ensure-directory-pathname (truename root-dir)))
                 (let ((broad-p (broad-root-p root-dir)))
                   (cond
@@ -287,8 +280,7 @@ surrogate raw, and 0.7.x a control character too, and neither can be sent."
                                 "path" (native-path-namestring root-dir)
                                 "reason" "too broad"))
                     (t
-                     ;; This session's root only: a client connecting must
-                     ;; not re-point the sessions already connected (#129).
+                     ;; Set the root of the initializing session.
                      (set-project-root root-dir)
                      ;; Propagate root to this session's worker only
                      (ignore-errors
@@ -388,9 +380,7 @@ MCP_ENABLE_TOOL_GROUPS=~A in the server's environment, or by passing ~
         (t (rpc-error id -32602 (format nil "Tool ~A not found" name)))))))
 
 (defun handle-request (state id method params)
-  ;; Every request runs under its own session's project root, so the parent's
-  ;; file, edit and search tools resolve paths where that session set its root
-  ;; rather than wherever another session last moved it (#129).
+  ;; Bind the session's project root for parent-side file, edit and search tools.
   (with-session-project-root ()
     (cond
       ((string= method "initialize") (handle-initialize state id params))
@@ -409,8 +399,7 @@ MCP_ENABLE_TOOL_GROUPS=~A in the server's environment, or by passing ~
          (params (gethash "params" message :absent))
          (result (gethash "result" message :absent))
          (error (gethash "error" message :absent))
-         ;; Logged as null when absent: yason cannot encode :ABSENT, and
-         ;; LOG-EVENT drops a line it cannot encode (issue #393).
+         ;; Log absent fields as null so Yason can encode the log line.
          (logged-id (unless (eq id :absent) id))
          (logged-method (unless (eq method :absent) method)))
     (log-event :debug "rpc.dispatch" "id" logged-id "method" logged-method)

@@ -817,9 +817,8 @@ Returns JSON-ready hash-tables, one per top-level form, in first-seen order."
                (gone (and stale (gethash truename fresh-files)))
                (form (cond
                        (gone nil)
-                       ;; A caller with a name is met by it; a lambda, a (setf f)
-                       ;; or a macro function has none, and is met by index and
-                       ;; span as before, which an edit above it can mislead.
+                       ;; Use the caller's name when available. Otherwise, locate it by
+                       ;; index and span, which an edit above the caller can invalidate.
                        ((and stale (getf entry :caller-symbol))
                         (setf (gethash truename stale-files) t)
                         (%stale-entry-form entry (gethash truename forms-by-truename)))

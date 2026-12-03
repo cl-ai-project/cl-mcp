@@ -1,8 +1,7 @@
 ;;;; specs/reset-events.lisp
 ;;;;
-;;;; Properties of state-loss events (Phase 4C): each worker a session loses
-;;;; is told to that session exactly once, with why it ended; nothing else is
-;;;; told; and an object id never outlives the image that issued it.
+;;;; A session receives exactly one reset notice for each worker it loses,
+;;;; with the cause of the loss. Object IDs are scoped to their issuing image.
 ;;;;
 ;;;; The reset property runs the real pool with fake workers and the real
 ;;;; proxy with a fake socket over generated sequences of pool operations and
@@ -14,11 +13,11 @@
 ;;;; sessions -- acquisitions, releases, pool-kill-worker, process deaths, RPC
 ;;;; timeouts, requests that answer and requests whose worker dies under them,
 ;;;; health checks, recovery, spawn failures, shutdowns and restarts -- at
-;;;; two pool sizings.  Not covered: operations that overlap in time (4D),
-;;;; cancellations (the request-lifecycle property checks that a cancelled
-;;;; worker is told once), retirements and real processes (fixed cases in
-;;;; tests/worker-leaked-thread-test.lisp and tests/pool-test.lisp), and the
-;;;; runtime-init owner.
+;;;; two pool sizings. specs/concurrency.lisp covers overlapping operations.
+;;;; The generated sequences exclude cancellations, retirements, real
+;;;; processes and the runtime-init owner. specs/request-lifecycle.lisp
+;;;; checks cancellation behavior. The tests in worker-leaked-thread-test.lisp
+;;;; and pool-test.lisp cover retirements and real processes.
 
 (defpackage #:cl-mcp/specs/reset-events
   (:use #:cl)

@@ -68,9 +68,7 @@
 
 (deftest code-describe-symbol-handles-classes
   (testing "code-describe-symbol handles CLOS classes"
-    ;; STANDARD-OBJECT is a well-known CL class that exists in any
-    ;; SBCL image. Before the fix, describe would error with
-    ;; "not bound as a function or variable".
+    ;; STANDARD-OBJECT is available in every SBCL image.
     (multiple-value-bind (name type arglist doc path line)
         (code-describe-symbol "common-lisp:standard-object")
       (declare (ignore doc path line))
@@ -120,9 +118,6 @@
             "the report keeps its text, which spec-symbol quotes as its runtime reason")))))
 
 (deftest code-describe-tool-answers-a-symbol-without-binding-as-not-found
-  ;; It used to signal through to the transport, which a client sees as
-  ;; "Worker error: JSON-RPC error -32603: Internal error: ..." -- an internal
-  ;; fault, for what code-find answers as an ordinary "not found".
   (dolist (pooled '(nil t))
     (testing (format nil "~:[inline~;through a worker~]" pooled)
       (let* ((response (%call-code-tool
@@ -255,9 +250,8 @@
 
 (deftest code-find-definition-logical-pathname
   (testing "code-find-definition handles CL standard symbols with logical pathnames"
-    ;; CL standard symbols like CL:CAR have source locations with logical pathnames
-    ;; (e.g., SYS:SRC;CODE;LIST.LISP). Before the fix, this would crash with
-    ;; "logical namestring is not valid as a native namestring".
+    ;; SBCL can report CL:CAR's location with a logical pathname such as
+    ;; SYS:SRC;CODE;LIST.LISP.
     (multiple-value-bind (path line)
         (code-find-definition "cl:car")
       ;; path may be nil if SBCL source is not installed, but it should NOT crash
@@ -562,8 +556,7 @@
       ;; Regular symbol caller
       (ok (string= "my-func" (funcall fmt 'my-func))
           "symbol should print downcased")
-      ;; Fast method caller — the SBCL-internal shape user
-      ;; previously saw leaked through as "(fast-method NAME ...)"
+      ;; SBCL's internal representation of a fast method caller.
       (ok (search "defmethod"
                   (funcall fmt
                            (cons (intern "FAST-METHOD" "SB-PCL")
@@ -1424,8 +1417,6 @@ tests run from there."
         (ignore-errors (delete-file file))))))
 
 (deftest code-find-definition-says-when-its-line-predates-the-file
-  ;; After an edit that is not reloaded, the line comes from positions the
-  ;; image recorded for the old text: code-find reported it as if exact.
   (let ((file (asdf/system:system-relative-pathname
                :cl-mcp "tests/tmp/code-find-stale-fixture.lisp")))
     (ensure-directories-exist file)

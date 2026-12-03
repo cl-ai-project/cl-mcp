@@ -5,11 +5,8 @@
 ;;;; bytes on the socket with false, true, null, [] and a missing key kept
 ;;;; apart.
 ;;;;
-;;;; tests/spec-worker-test.lisp calls the proxy directly and reads the
-;;;; hash-table it returns, so it cannot see what the parent does to a result
-;;;; on its way out -- which is where a worker's false used to become the null
-;;;; an inline call never sends.  These tests go through the public tools
-;;;; only: load-system, spec-list, spec-symbol, spec-describe, spec-check,
+;;;; These cases exercise the parent's JSON encoding of worker results through
+;;;; load-system, spec-list, spec-symbol, spec-describe, spec-check,
 ;;;; inspect-object and pool-status, called over the wire in one session.
 ;;;;
 ;;;; Needs a real cl-spec and a spawnable worker, and runs in a process of its

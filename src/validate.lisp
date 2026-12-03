@@ -357,13 +357,9 @@ it is flagged in \"diagnosis_text\" as a likely artifact of the window."
               (gethash "found" h) nil)
         (return-from lisp-check-parens h)))
     (let* ((diagnosis (let ((d (diagnose-delimiters text :base-offset base-off)))
-                        ;; The reparent note reads the text's parens with
-                        ;; standard syntax; under an in-readtable a reader
-                        ;; macro may consume them as data (issue #183).
-                        ;; %PARENS-READING-WITHHELD-P decides it on what the
-                        ;; reader reaches and on lisp-edit-form's readtable
-                        ;; policy, not on %CUSTOM-READTABLE-P's plain search
-                        ;; (PR #184 review).
+                        ;; Suppress the standard-syntax reparenting diagnostic
+                        ;; when the reader reaches a custom readtable, where a
+                        ;; reader macro may consume parentheses as data.
                         (if (and (getf d :reparented) (%parens-reading-withheld-p text))
                             (list* :reparented nil d)
                             d)))
@@ -419,9 +415,8 @@ it is flagged in \"diagnosis_text\" as a likely artifact of the window."
                  ;; path is given relative to the root because that is the
                  ;; only form fs-write-file accepts, and a file whose forms
                  ;; before the breakage were parsed is not called unlocatable.
-                 ;; A delimiter-broken file outside the project root: neither
-                 ;; the structural tools nor fs-write-file can help, and the
-                 ;; old "Use lisp-edit-form" sentence would only loop.
+                 ;; A file outside the project root with no locatable forms
+                 ;; requires a repair outside cl-mcp.
                  (when (and overwritable (not overwrite-hint))
                    (setf (gethash "guidance_text" h)
                          (format nil ". The file does not parse, and it is outside the ~

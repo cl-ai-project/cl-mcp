@@ -122,7 +122,6 @@ scratch directories %SCRATCH-DIR made."
       (let ((a (%scratch-dir "write-a"))
             (b (%scratch-dir "write-b")))
         (%tool "tA" "fs-set-project-root" "path" (%native a))
-        ;; B sets its root after A, which used to re-point A as well.
         (%tool "tB" "fs-set-project-root" "path" (%native b))
         (%tool "tA" "fs-write-file" "path" "note.txt" "content" "from A")
         (ok (probe-file (merge-pathnames "note.txt" a))

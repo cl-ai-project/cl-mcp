@@ -903,11 +903,8 @@ in its place, or once the worker is ended."
       (let ((new-worker nil))
         (unwind-protect
             (progn
-              ;; Under the session's own root: the worker takes its root from
-              ;; the environment it is spawned with, and a recovery spawns on
-              ;; a pool thread, outside the request that bound the session's
-              ;; root -- the replacement would start under the server default
-              ;; while the parent kept editing under the session's (#129).
+              ;; Recovery can spawn from a pool thread. Bind the session's
+              ;; root so the replacement inherits it through the environment.
               (setf new-worker
                     (with-session-project-root (:session-id session-id)
                       (%spawn-worker)))
@@ -1744,12 +1741,8 @@ cannot be created."
          ;; Skip push if %handle-worker-crash already pushed for this
          ;; worker (prevents double-counting in the race window where
          ;; the health monitor detects the crash first).
-         ;; A deliberate retirement is excluded: a user calling something
-         ;; uninterruptible three times in five minutes would otherwise trip
-         ;; the breaker and halt the session, where before this branch they
-         ;; got three timeouts and kept working.  The worker is replaced each
-         ;; time and the replacement starts clean, so it is not evidence of an
-         ;; unstable pool.
+         ;; A deliberate retirement leaves a clean replacement runtime, so
+         ;; the retirement does not count against the breaker.
          (when (and (eq :crashed (worker-state entry))
                     (not (worker-crash-history-pushed-p entry))
                     (%breaker-countable-crash-p entry))
@@ -1817,11 +1810,8 @@ cannot be created."
                     (setf assigned-from-standby w)
                     (return))
                    (t
-                    ;; Dead or unusable standby -- remove from tracking and
-                    ;; end it below, outside the lock.  Dropped from the lists
-                    ;; without being killed, its connection, its stderr thread
-                    ;; and, for a crashed one, its still-running process were
-                    ;; left to nobody.
+                    ;; Remove the unusable standby from tracking. End it outside
+                    ;; the lock to release its connection, stderr thread and process.
                     (setf *all-workers* (remove w *all-workers*))
                     (push (%begin-ending w) standbys-to-kill)
                     (log-event :warn "pool.standby.dead-on-assign"

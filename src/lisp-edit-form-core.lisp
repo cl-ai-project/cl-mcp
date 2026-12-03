@@ -238,8 +238,7 @@ turn (SETF |foo:bar|) into (setf bar), another function's name."
        (if (ignore-errors (list-length form))
            (%defmethod-candidates form)
            (list (%normalize-string name))))
-      ;; An empty list prints as NIL; the () written in the source is
-      ;; accepted too (issue #322).
+      ;; Accept both spellings of the empty list as a name.
       ((null name)
        (list "()" (%normalize-string name)))
       ((symbolp name)
@@ -261,8 +260,8 @@ turn (SETF |foo:bar|) into (setf bar), another function's name."
               ;; code-shaped name over lines; the listed name must be one
               ;; line to round-trip.
               (append
-               ;; An FFI definer's ("c_name" lisp-name): its Lisp name, as
-               ;; code-find knows it (issue #322).
+               ;; Match FFI definitions such as ("c_name" lisp-name) by their
+               ;; Lisp name, as code-find does.
                (let ((symbol (and (consp (cdr name)) (null (cddr name))
                                   (some #'stringp name)
                                   (%ffi-definer-head-p (car form))
@@ -953,9 +952,7 @@ nested node, which is not one of NODES."
                      (skipped-node
                       (values skipped-node skipped-type (car (rassoc skipped-node inactive))))
                      (t
-                      ;; Last, the definitions directly inside a wrapper
-                      ;; (eval-when, progn, with-upgradability ...), which the
-                      ;; collapsed view lists under it (issue #322).
+                      ;; Finally, look inside the wrappers shown in the collapsed view.
                       (multiple-value-bind (nested nested-type)
                           (locate (wrapped-definition-nodes nodes))
                         (if nested
@@ -1137,8 +1134,7 @@ because %FILE-UNPARSEABLE-BY-EDIT-TOOLS-P opens it for exactly that case."
                    (format-delimiter-diagnosis diagnosis :target path))))
     (cond
       ((file-unparseable-read-only-p condition)
-       ;; Reading a file is no reason to rewrite it (issue #324): what stopped
-       ;; the parse, and the raw view that always works.
+       ;; For a read-only request, report the parse error and offer the raw view.
        (let ((why (cond
                     ((and readtable (file-unparseable-unavailable-readtable condition))
                      (format nil "Retry without the readtable argument: if the file needs ~
@@ -1196,13 +1192,9 @@ because %FILE-UNPARSEABLE-BY-EDIT-TOOLS-P opens it for exactly that case."
                           cannot locate any form in it; fix it outside cl-mcp."
                      head))))
       ((and readtable (file-unparseable-unavailable-readtable condition))
-       ;; The readtable the CALLER named is missing.  No overwrite path is
-       ;; promised here: fs-write-file re-reads the file without a readtable
-       ;; argument, so whether its guard is open depends on the file, not on
-       ;; this call -- and a file that parses perfectly well without one would
-       ;; be refused, which is the loop this change exists to end.  Dropping
-       ;; the argument is the step that settles it: the file then either parses
-       ;; or reports its own declaration, and that branch does name the escape.
+       ;; Retry without the caller's missing readtable to see whether the file
+       ;; needs one. fs-write-file also reads without the caller's readtable,
+       ;; so this error alone says nothing about overwrite eligibility.
        (format nil "~A~%No tool registers a readtable in this process. Retry ~
                     without the readtable argument: if the file does not ~
                     actually need one it will simply parse, and if it declares ~

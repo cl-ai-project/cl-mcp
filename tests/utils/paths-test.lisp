@@ -163,15 +163,9 @@
 
 (deftest normalize-path-for-display-untranslatable-logical-pathname
   (testing "a logical pathname with no matching translation rule returns NIL, not an error"
-    ;; Regression test: NORMALIZE-PATH-FOR-DISPLAY used to call
-    ;; TRANSLATE-LOGICAL-PATHNAME unprotected.  Some environments' SBCL xref
-    ;; data references logical pathnames (e.g. SYS:OBJ;...) with no
-    ;; translation rule at all, which signals FILE-ERROR instead of
-    ;; returning gracefully and aborted the whole caller.  This reproduces
-    ;; that shape without depending on this machine's own SYS: translations,
-    ;; via a private logical host whose only rule does not cover the
-    ;; directory used below.  The translations must be defined before the
-    ;; pathname is built, or MAKE-PATHNAME itself signals for an unknown host.
+    ;; SBCL cross-references can contain logical paths without a matching
+    ;; translation. Use a private host with one rule for a different directory.
+    ;; Defining the host first lets MAKE-PATHNAME construct the test path.
     (setf (logical-pathname-translations "CLMCPPATHTEST")
           '(("SRC;**;*.*.*" "/tmp/")))
     (let* ((pn (make-pathname :host "CLMCPPATHTEST" :directory '(:absolute "OBJ")
@@ -205,11 +199,8 @@
 
 (deftest normalize-path-for-display-returns-a-path-that-can-be-read-back
   (testing "the displayed path is one the read policy accepts"
-    ;; A path cl-mcp prints is a path a caller hands back, so the two have to
-    ;; agree; under the old NAMESTRING they did not for a bracketed directory.
-    ;; Bound explicitly: this asks whether the read policy accepts the path,
-    ;; so the root it is judged against must be this suite's, not whatever a
-    ;; previously-run suite happened to leave behind.
+    ;; Bind the project root explicitly so the read policy checks the
+    ;; displayed path against this suite's project.
     (let* ((*project-root* (asdf:system-source-directory :cl-mcp))
            ;; Built natively on purpose: MERGE-PATHNAMES on a string with
            ;; brackets parses them as wild, the same confusion under test.
@@ -259,10 +250,8 @@
 
 (deftest root-not-set-advice-survives-the-client-cut
   (testing "the reconnect advice is not lost to the 500-character cut"
-    ;; Found dogfooding v3.0.1: the message reaches the client through a
-    ;; tool's "Internal error during <tool>: " prefix and SANITIZE-ERROR-MESSAGE,
-    ;; which cuts at 500 characters -- and cut the old message mid-word, just
-    ;; before the advice that a reconnect needs the root again.
+    ;; The tool adds a prefix before SANITIZE-ERROR-MESSAGE applies the
+    ;; 500-character limit. The reconnect advice needs to fit inside it.
     (let* ((*project-root* nil)
            (message (handler-case (progn (cl-mcp/src/utils/paths:ensure-project-root) nil)
                       (error (e) (princ-to-string e))))

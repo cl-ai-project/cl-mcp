@@ -99,8 +99,6 @@
 
 (deftest indent-mode-same-indent-preservation
   (testing "preserves forms with same-level continuation (idempotency critical)"
-    ;; This test verifies the fix for >= -> > in dedent logic
-    ;; Without the fix, (foo\n bar\n baz) would be corrupted to (foo)\n bar\n baz
     (let* ((input (format nil "(foo~% bar~% baz)"))
            (output1 (apply-indent-mode input))
            (output2 (apply-indent-mode output1))
@@ -116,7 +114,6 @@
       (ok (string= input output1) "Preserves 1-space alignment")
       (ok (string= output1 output2) "Idempotent with 1-space alignment")))
   (testing "still closes on actual dedent"
-    ;; Verify we didn't break normal dedent behavior
     (let* ((input (format nil "(outer~%  (inner~%    content~%  more)"))
            (output (apply-indent-mode input)))
       (ok (search "(inner" output))

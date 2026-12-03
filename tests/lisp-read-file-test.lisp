@@ -40,7 +40,6 @@
            (meta (gethash "meta" result)))
       (ok (string= (gethash "mode" result) "lisp-collapsed"))
       (ok (stringp content))
-      ;; Collapsed forms now include line numbers: "  N: (defun version () ..."
       (ok (cl-ppcre:scan "\\d+: \\(defun version \\(\\)" content))
       (ok (hash-table-p meta))
       (ok (>= (gethash "total_forms" meta) 3))
@@ -366,9 +365,6 @@ tests/tmp/NAME.lisp."
   (or (first (%collapsed-lines (format nil "tests/tmp/~A.lisp" name) source)) ""))
 
 (deftest lisp-read-file-collapsed-docstring-is-taken-by-position
-  ;; The docstring after ;; used to be the first string anywhere after the
-  ;; definition's name: a variable's string value, or a defstruct's docstring
-  ;; that the signature had already printed in its argument position.
   (testing "a variable whose value is a string shows its docstring, not its value"
     (let ((line (%collapsed-line "sig-doc-value"
                                  (format nil "~A~%~A~%"
@@ -583,7 +579,6 @@ shapes issue #322 found invisible to name-based reading.")
     (ok (search "(define-thing (thing :k0 :k1" line) "it still starts with the name")))
 
 (deftest lisp-read-file-name-pattern-finds-what-the-collapsed-view-names
-  ;; The collapsed view now shows the name name_pattern matches.
   (with-temp-lisp-file "tests/tmp/sig-named-expand.lisp"
       (format nil "(deftest alpha-test (ok 1))~%~%(deftest beta-test (ok 2))~%")
     (lambda (path)
@@ -592,10 +587,8 @@ shapes issue #322 found invisible to name-based reading.")
         (ok (search "(ok 2)" content) "the matched test is expanded")))))
 
 (deftest lisp-read-file-name-pattern-matches-a-list-name-as-shown
-  ;; In a file whose package exists only while the file is read, the reader's
-  ;; temporary package leaves NAME's symbols homeless.  name_pattern was
-  ;; matched against PRIN1-TO-STRING, which printed (#:show ...) while the
-  ;; collapsed view showed (show ...), so the name as shown matched nothing.
+  ;; The temporary package leaves the name's symbols uninterned after reading.
+  ;; Match the displayed name (show ...) even when the printer adds #:.
   (with-temp-lisp-file "tests/tmp/sig-list-name.lisp"
       (format nil "~{~A~%~}"
               '("(defpackage #:sig-list-name-absent-pkg (:use #:cl))"
@@ -614,8 +607,6 @@ shapes issue #322 found invisible to name-based reading.")
             "and the other form stays collapsed")))))
 
 (deftest lisp-read-file-collapsed-view-keeps-a-name-on-one-line
-  ;; A newline inside a name used to reach the collapsed line, which then
-  ;; spilled onto a second, unnumbered line.
   (let ((lines (%collapsed-lines "tests/tmp/sig-newline-name.lisp"
                                  (format nil "(defsystem \"line1~%line2\" :depends-on ())~%~%~
                                               (defun after () 1)~%"))))
@@ -624,9 +615,8 @@ shapes issue #322 found invisible to name-based reading.")
         "the newline is shown as a space")))
 
 (deftest lisp-read-file-collapsed-view-cuts-a-name-between-tokens
-  ;; Cut at a fixed width, :k16 came out as :k1, which reads as a different
-  ;; token, so a token-shaped last word proves nothing: the shown part must be
-  ;; a prefix of the name that ends where the name has a space.
+  ;; A cut through :k16 could look like a complete :k1. Check the cut against
+  ;; the full name to confirm it ends at a token boundary.
   (let* ((full (format nil "(thing ~{~A~^ ~})"
                        (loop for i below 100 collect (format nil ":k~D" i))))
          (line (%collapsed-line "sig-cut-name" (format nil "(define-thing ~A body)~%" full)))
@@ -1269,12 +1259,8 @@ not reader output: no backquote encloses it, so it must print as a list.")
               saved-signature)))))
 
 (deftest lisp-read-file-expanded-form-echoes-the-file
-  ;; Expanded forms used to be re-printed from the CST rather than echoed, and
-  ;; two things broke because of it.  lisp-patch-form matches old_text as raw,
-  ;; whitespace-sensitive text, so an agent copying an expanded line straight
-  ;; out of this tool got "not found" whenever the printer had reflowed it.
-  ;; And each printed line still carried a number that read as a file line, so
-  ;; a form the printer reflowed shifted every number after it -- silently.
+  ;; Preserve the original whitespace so a caller can use expanded source as
+  ;; lisp-patch-form old_text and rely on the corresponding line numbers.
   (with-temp-lisp-file
    "tests/tmp/raw-echo-demo.lisp"
    (format nil "~{~A~%~}"
@@ -1304,9 +1290,6 @@ not reader output: no backquote encloses it, so it must print as a list.")
          (ok (search "9:       nil)))" content)))))))
 
 (deftest lisp-read-file-expanded-form-keeps-numbers-aligned-with-the-file
-  ;; The regression that motivated the previous test: a defgeneric the printer
-  ;; splits across three lines where the file uses two.  Every number after the
-  ;; split pointed one line too far -- here at a line the file leaves blank.
   (with-temp-lisp-file
    "tests/tmp/raw-echo-defgeneric.lisp"
    (format nil "~{~A~%~}"
@@ -1325,12 +1308,8 @@ not reader output: no backquote encloses it, so it must print as a list.")
          (ok (null (search "3:   (:documentation" content))))))))
 
 (deftest lisp-read-file-content-pattern-sees-backquote-reader-syntax
-  ;; Now that expanded forms are echoed rather than printed, the display no
-  ;; longer exercises the source printer -- the three tests above pass by
-  ;; construction. content_pattern still matches against the *printed* form,
-  ;; so that a pattern describes structure rather than the file's whitespace,
-  ;; and that is the path a quasiquote-printing regression would break: the
-  ;; body would render as eclector.reader internals and stop matching.
+  ;; content_pattern matches the printed form. Its printer must express
+  ;; quasiquotation in reader syntax so patterns like ",@forms" can match.
   (with-temp-lisp-file
    "tests/tmp/backquote-content-match.lisp"
    (format nil "~{~A~%~}"

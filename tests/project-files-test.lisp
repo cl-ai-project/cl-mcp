@@ -129,9 +129,8 @@ project's comes first."
        (ignore-errors (delete-package "CLMCP-PF-FIXTURE"))))))
 
 (deftest code-find-references-project-only-leaves-out-vendored-dependencies
-  ;; The xref half of code-find-references, which project_only filters; the
-  ;; source scan honours .gitignore, so the two now agree on what is the
-  ;; project's.
+  ;; project_only filters SBCL's cross-references to match the source scan's
+  ;; .gitignore boundary.
   (%call-with-vendored-callers
    (lambda (root)
      (let* ((*project-root* root)

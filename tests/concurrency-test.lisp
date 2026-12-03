@@ -1,10 +1,9 @@
 ;;;; tests/concurrency-test.lisp
 ;;;;
-;;;; Fixed cases for the pool under operations that overlap in time, and for
-;;;; waiting on a worker (Phase 4D): each shutdown ordering on its own, the
-;;;; checks of specs/concurrency-fixtures.lisp against deliberately wrong
-;;;; implementations, and one ordering per defect 4D fixed, held in place with
-;;;; semaphores.  The generated properties are specs/concurrency.lisp.
+;;;; Cases for overlapping pool operations, shutdown, and waiting on a worker.
+;;;; Semaphores hold specific operation orderings. The suite also checks that
+;;;; specs/concurrency-fixtures.lisp catches deliberately wrong implementations.
+;;;; The generated properties are in specs/concurrency.lisp.
 
 (defpackage #:cl-mcp/tests/concurrency-test
   (:use #:cl)
@@ -176,13 +175,10 @@
                                      (run-concurrent-plan plan)))))))))
 
 ;;; ------------------------------------------------------------------------
-;;; One ordering per defect
+;;; Controlled operation orderings
 
 (deftest a-crash-is-counted-once-against-the-breaker
-  ;; The recovery used to publish the worker :CRASHED in one critical section
-  ;; and count the crash in a later one; an acquire in between counted it
-  ;; too.  Held here with the recovery's replacement spawn gated, so the
-  ;; acquire arrives while the recovery is under way.
+  ;; Gate the recovery's replacement spawn so the acquire arrives during recovery.
   (with-concurrent-pool (ledger :warmup 0 :max-size 4)
     (let ((worker (get-or-assign-worker "s0"))
           (base (%spawns-begun ledger))
@@ -295,9 +291,7 @@
             "and the new pool never took it")))))
 
 (deftest a-shutdown-waits-for-a-recovery-no-longer-than-its-deadline
-  ;; Found in review: the recovery threads were joined after the deadline,
-  ;; without one, so a recovery stuck in its spawn held the shutdown for as
-  ;; long as the spawn took -- forever, for one that never returned.
+  ;; Hold the recovery's spawn past the shutdown deadline.
   (with-concurrent-pool (ledger :warmup 0 :max-size 4)
     (let ((worker (get-or-assign-worker "s0"))
           (base (%spawns-begun ledger))
@@ -321,14 +315,9 @@
           "and the late replacement is ended by the recovery itself"))))
 
 (deftest a-shutdown-waits-for-an-ending-its-snapshot-missed
-  ;; Found by POOL-HOLDS-WHILE-OPERATIONS-OVERLAP failing now and then in CI
-  ;; (:ENDED-AFTER-SHUTDOWN).  RELEASE-SESSION does not look at *POOL-RUNNING*:
-  ;; one that took its worker out after the shutdown's wait for work in flight
-  ;; and before its snapshot was ending that worker outside the lock, the
-  ;; snapshot did not list it, and the shutdown returned before it was ended.
-  ;; The order is held in place: a stand-in recovery thread keeps the shutdown
-  ;; between its wait and its snapshot while the release begins, and the
-  ;; release's ending is gated until the shutdown could have returned.
+  ;; A stand-in recovery thread holds shutdown before its worker snapshot while
+  ;; RELEASE-SESSION takes its worker out. Gate that worker's exit to check that
+  ;; shutdown also waits for workers missing from its snapshot.
   (with-concurrent-pool (ledger :warmup 0 :max-size 4)
     (let* ((worker (get-or-assign-worker "s0"))
            (window (sb-thread:make-semaphore))
@@ -382,14 +371,8 @@
                 (remove recovery cl-mcp/src/pool::*recovery-threads*)))))))
 
 (deftest a-root-sync-crash-leaves-a-worker-taken-elsewhere-alone
-  ;; Found in review of the fix above: when the project-root sync of a worker
-  ;; just lent marks it crashed, GET-OR-ASSIGN-WORKER ended it -- even when
-  ;; something else had taken it out of the pool meanwhile and was ending it
-  ;; (crash handling, or a shutdown's snapshot).  The second ending ran after
-  ;; the first was accounted for, so after a shutdown had returned.  Here the
-  ;; sync itself stands in for that: it marks the worker crashed and takes it
-  ;; out to be ended, as the pool's other paths do, and that ending completes
-  ;; only after the acquire -- which must not end the worker a second time.
+  ;; The root sync stands in for concurrent crash handling. It marks the
+  ;; worker crashed and takes ownership of ending it before the acquire returns.
   (with-fake-pool (ledger :warmup 0)
     (let ((cl-mcp/src/project-root:*project-root* #p"/tmp/")
           (taken nil))
@@ -417,11 +400,8 @@
                   (gethash taken (cl-mcp/specs/pool-fixtures:ledger-kill-count ledger) 0))))))
 
 (deftest a-replenishment-decided-before-a-shutdown-is-waited-for
-  ;; Found in review: the replenishment was decided under the lock and its
-  ;; thread started and published after it, so a shutdown in between saw
-  ;; neither a spawn nor a handle, returned, and the thread started after.
-  ;; Now the start and the handle are in the deciding critical section:
-  ;; here the start is held there, so the shutdown can only follow it.
+  ;; Hold the replenishment thread at startup, inside the pool lock, to verify
+  ;; that shutdown waits for a replenishment already scheduled.
   (with-concurrent-pool (ledger :warmup 0 :max-size 4)
     (let ((starting (sb-thread:make-semaphore))
           (go (sb-thread:make-semaphore))
@@ -455,11 +435,8 @@
               "and once it returns, the replenishment has come and gone"))))))
 
 (deftest a-pool-left-owing-work-does-not-weigh-on-the-next
-  ;; Found in review: the spawn count was one global, so a spawn an old pool's
-  ;; shutdown gave up on counted against the next pool's cap -- with a cap of
-  ;; one, the new pool refused every session until the spawn returned.  So
-  ;; did the old replenishment's flag, which kept the new pool from
-  ;; replenishing.
+  ;; A pending spawn or replenishment from a shut-down pool cannot consume the
+  ;; next pool's capacity. With a cap of one, a leaked count fills the new pool.
   (with-concurrent-pool (ledger :warmup 0 :max-size 1)
     (let ((gate (%gate-spawns ledger))
           (base (%spawns-begun ledger)))
@@ -511,11 +488,8 @@
                                                 :warmup 0)))))))))
 
 (deftest an-initialize-waits-for-the-shutdown-it-follows
-  ;; Found in review: SHUTDOWN-POOL did not hold the lifecycle lock that
-  ;; INITIALIZE-POOL does, so an initialize could start a pool in the middle
-  ;; of a shutdown -- which then joined the new pool's health thread, never
-  ;; to return, or snapshotted and cleared its lists.  The shutdown is held
-  ;; here, waiting for a spawn in flight, while the initialize is called.
+  ;; Hold shutdown on an in-flight spawn while initialization tries to
+  ;; acquire the lifecycle lock.
   (with-concurrent-pool (ledger :warmup 0 :max-size 4)
     (let ((base (%spawns-begun ledger))
           (gate (%gate-spawns ledger))
@@ -561,8 +535,6 @@
                   :name (format nil "wait-request-~A" id)))
 
 (deftest a-cancelled-request-stops-waiting-at-once
-  ;; A request queued behind another of its session's used to wait for the
-  ;; stream however long the other ran, cancelled or not.
   (with-fake-worker (server worker)
     (hold server "worker/r")
     (let ((r (start-request "owner" 7 "worker/r")))
@@ -585,8 +557,6 @@
             "the request it waited behind still gets its answer")))))
 
 (deftest a-request-waits-no-longer-than-its-deadline
-  ;; The deadline used to cover only reading the answer; waiting behind
-  ;; another request had none.
   (let ((saved cl-mcp/src/proxy::*proxy-rpc-buffer*))
     (setf cl-mcp/src/proxy::*proxy-rpc-buffer* 0)
     (unwind-protect

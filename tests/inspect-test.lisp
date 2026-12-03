@@ -49,9 +49,7 @@
 
 (deftest format-inspect-elements-expands-an-already-expanded-child
   (testing "raising max-depth shows more text, not only more JSON"
-    ;; %VALUE-REPR builds the nested node -- a hash-table inside a hash-table
-    ;; comes back carrying its own "entries" -- and the formatter used to print
-    ;; only its summary, so asking for more depth changed nothing a reader saw.
+    ;; The nested hash table carries its own "entries" for the formatter to show.
     (with-fresh-registry
      (lambda ()
        (let ((outer (make-hash-table :test #'equal))
@@ -138,12 +136,8 @@
 
 (deftest inspect-keeps-object-ids-when-max-depth-expands
   (testing "raising max-depth does not cost you the ids you drill with"
-    ;; At depth 1 a nested value came back as an object-ref, which carries
-    ;; "id".  At depth 2 the same value was expanded in place, and the
-    ;; expanded hash-table had no "id" at all -- so asking for the deeper
-    ;; view removed the very handles it was asked for, and the rendered text
-    ;; lost its [object-id: N] markers.  Every inspectable value carries its
-    ;; id now, expanded or not.
+    ;; At depth 1 the nested value is an object reference. Deeper previews
+    ;; expand it in place and must also carry its object id.
     (with-fresh-registry
      (lambda ()
        (let* ((inner (list :inner 1 2))

@@ -26,7 +26,7 @@
 ;;;; and four documentation strings (ASCII, Japanese, quotes and a backslash,
 ;;;; empty); the sixteen spec-check answers.  Not covered: the tool entry
 ;;;; points, the worker's own JSON round trip, JSON-RPC and the transports
-;;;; (all of them 3E-2), and cl-spec itself.
+;;;; (tests/spec-wire-test.lisp), and cl-spec itself.
 
 (defpackage #:cl-mcp/specs/spec-responses
   (:use #:cl)

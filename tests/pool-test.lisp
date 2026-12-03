@@ -351,9 +351,7 @@ in the cleanup form regardless of success or failure."
 
 (deftest e2e-shutdown-does-not-wait-behind-a-running-request
   (testing "a shutdown ends a worker in the middle of a long request, promptly"
-    ;; SHUTDOWN-POOL used to end each worker without the signal that breaks
-    ;; an RPC in progress, and ending one takes the stream that RPC holds:
-    ;; the shutdown waited for the request, as long as it ran.
+    ;; The running RPC holds the worker's stream until shutdown interrupts it.
     (unless (spawn-available-p)
       (skip "ros not available"))
     (let ((*use-worker-pool* t)
@@ -1159,7 +1157,7 @@ in the cleanup form regardless of success or failure."
                   (bordeaux-threads:join-thread th))))))))))
 
 ;;; ---------------------------------------------------------------------------
-;;; Regression tests — P1: proxy error discrimination, P2: crashed worker kill
+;;; Proxy error reporting and crashed worker cleanup
 ;;; ---------------------------------------------------------------------------
 
 (deftest e2e-proxy-propagates-worker-errors-not-crash-notification
@@ -1178,8 +1176,6 @@ in the cleanup form regardless of success or failure."
               "valid eval is not an error"))
         ;; Step 2: Send an invalid request (missing required "code" param)
         ;; that triggers a JSON-RPC error from the worker handler.
-        ;; Before the fix, this would either crash-notify or triple-wrap
-        ;; the error.  Now proxy returns a tool-error hash-table directly.
         (let ((bad-params (make-hash-table :test 'equal)))
           ;; Intentionally omit "code" key — worker/eval requires it
           (setf (gethash "package" bad-params) "CL-USER")
@@ -1265,14 +1261,8 @@ in the cleanup form regardless of success or failure."
                  (lambda ()
                    (cl-mcp/src/pool::%handle-worker-crash worker))
                  :name "crash-recovery-thread")))
-          ;; Step 3: Wait briefly for the first lock section to complete
-          ;; (sets state to :crashed, then kill-worker sets :dead),
-          ;; then release the session.
-          ;; The spawn-worker call takes seconds, so we have a wide window.
-          ;; Waiting for :DEAD -- not merely "no longer :BOUND" -- keeps the
-          ;; release where the fixed sleep put it: after kill-worker, while the
-          ;; replacement is still spawning, rather than between :CRASHED and
-          ;; the kill, which is a different interleaving.
+          ;; Release the session after the crashed worker reaches :DEAD,
+          ;; while recovery is spawning the replacement.
           (wait-until (lambda () (eq :dead (worker-state worker)))
                       :timeout 10)
           (ok (not (eq :bound (worker-state worker)))
@@ -1280,10 +1270,7 @@ in the cleanup form regardless of success or failure."
           (release-session "resurrection-test")
           ;; Step 4: Wait for recovery thread to finish
           (bordeaux-threads:join-thread recovery-thread)
-          ;; Step 5: Verify the session was NOT resurrected.
-          ;; With the fix, %handle-worker-crash detects the session was
-          ;; released (affinity-map entry is gone) and kills the
-          ;; replacement worker instead of binding it.
+          ;; Recovery sees that the session has no affinity entry and ends the replacement.
           (let ((entry (bordeaux-threads:with-lock-held
                            (cl-mcp/src/pool::*pool-lock*)
                          (gethash "resurrection-test"
@@ -1550,7 +1537,7 @@ in the cleanup form regardless of success or failure."
               "truncated session ends with ..."))))))
 
 ;;; ---------------------------------------------------------------------------
-;;; Regression: crash-history double-counting (Bug #2)
+;;; Crash history counts each failure once
 ;;; ---------------------------------------------------------------------------
 
 (deftest crash-history-no-double-counting
@@ -1582,7 +1569,7 @@ both detect the same crash"
                       (length history))))))))
 
 ;;; ---------------------------------------------------------------------------
-;;; Regression: dead standby liveness check (Bug #3)
+;;; Dead standby liveness check
 ;;; ---------------------------------------------------------------------------
 
 (deftest dead-standby-skipped-on-assign
@@ -1620,7 +1607,7 @@ both detect the same crash"
                   "ping response has pong"))))))))
 
 ;;; ---------------------------------------------------------------------------
-;;; Regression: send-root corruption recovery (Bug #1)
+;;; Recovery after a failed project-root sync
 ;;; ---------------------------------------------------------------------------
 
 (deftest send-root-corruption-does-not-return-broken-worker

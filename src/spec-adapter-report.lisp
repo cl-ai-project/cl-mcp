@@ -325,8 +325,6 @@ wrote.  BODY-OMITTED says so rather than leaving a reader to infer it."
                               (when table (printed-for-display table)))
               :shrink-enabled (getf (getf data :metadata) :shrink)
               :source-location (getf data :source-location)
-              ;; The digest is derived from the data already in hand.  Left
-              ;; to fetch its own, a listing of N properties made 2N calls.
               :definition-digest (definition-digest api name registry
                                                     :property data)
               :body-forms (length (getf data :body))
@@ -366,10 +364,8 @@ that is a signature and a source location belongs to cl-mcp)."
                         nil))
             (error (condition) (values nil nil condition)))
         (when failure
-          ;; The module answers with a status rather than signalling, and
-          ;; this call was the one place that did not.  RESOLVE-CL-SPEC-API
-          ;; only checks FBOUNDP, so a cl-spec whose signatures drifted
-          ;; resolves to :OK and then signals a PROGRAM-ERROR out of the tool.
+          ;; A backend function can exist yet signal when called, for example
+          ;; when its signature has changed.
           (return-from symbol-report
             (list :status :internal-error
                   :symbol (symbol-data symbol)
@@ -421,13 +417,8 @@ been written, the contract IS registered, and reporting :INTERNAL-ERROR --
 documented as \"this adapter failed\" -- had the describe path and the run path
 disagreeing about one fact."
   (cond ((%unknown-registration-p api condition) :not-registered)
-        ;; Contracts only.  cl-spec raises CL:UNDEFINED-FUNCTION on purpose
-        ;; for a contract whose target has not been written; the same
-        ;; condition out of PROPERTY-DATA or SPEC-DATA is a revision that
-        ;; calls something this image lacks, and answering
-        ;; "the function it contracts is not defined" makes a claim about the
-        ;; caller's code out of an adapter fault -- which is the misdiagnosis
-        ;; this clause was added to stop, in the other direction.
+        ;; cl-spec uses UNDEFINED-FUNCTION for an unwritten contract target.
+        ;; The same condition from a property or spec reader is an adapter error.
         ((and contract-p (typep condition 'undefined-function))
          :undefined-function)
         (t :internal-error)))
@@ -529,10 +520,7 @@ return\" at all.  The specs themselves stay in spec-describe: a listing is for
 finding a name, not for reading a contract."
   (handler-case
       (let ((data (funcall (api-fn api :function-spec-data) name :registry registry)))
-        ;; NIL is not a contract with no parameters and no :returns.  The
-        ;; describe and run paths both refuse to read it as one; only the
-        ;; signalling case was marked here, so a reader that answered nothing
-        ;; came out as a positive claim about the contract's shape.
+        ;; A NIL projection supplies no information about the contract's shape.
         (unless data (error 'unreadable-projection))
         (list :name (symbol-data name)
               :parameters (mapcar (lambda (argument)
@@ -615,16 +603,8 @@ result, for the same reason."
       (when message
         (return-from list-report
           (list :status :invalid-arguments :message message :environment environment))))
-    ;; Gated on what THIS kind needs.  The blanket check predates
-    ;; kind="function-specs", which reads neither of these two, and refused a
-    ;; listing it could have produced -- while reporting
-    ;; function_specs_listable true three keys later.
-    ;; Refused only when NOTHING the kind asks for can be listed.  "both" is
-    ;; the default kind, and failing it outright on a revision that can still
-    ;; enumerate contracts reproduced the "nothing can be enumerated" answer
-    ;; this gate was narrowed to stop giving.  A half it cannot list is
-    ;; reported as its own null count, the way FUNCTION-SPECS-LISTABLE already
-    ;; reports the third half.
+    ;; Refuse the listing only when the backend cannot enumerate any requested
+    ;; kind. Use a null count for each requested kind it cannot enumerate.
     (let* ((available (remove-if-not
                        (lambda (row)
                          (every (lambda (key) (api-has-p api key))
@@ -636,13 +616,7 @@ result, for the same reason."
       (unless reachable
         (return-from list-report
           (list :status :unsupported
-                ;; Built here rather than above: it is used only on this
-                ;; branch, and formatting a message for every successful
-                ;; listing is work inside the caller's introspection deadline.
-                ;; Only the handles that are absent.  Naming every handle
-                ;; the kind reads told a caller their cl-spec does not export
-                ;; a function it does export -- the statement
-                ;; %CONTRACT-UNSUPPORTED-MESSAGE was rewritten to stop making.
+                ;; Report only missing handles for the requested kinds.
                 :message (%listing-unsupported-message
                           (mapcan
                            (lambda (row)
@@ -694,12 +668,8 @@ result, for the same reason."
                    (remove-if-not
                     (lambda (name) (%in-package-p name package-object package-mode))
                     (funcall (api-fn api :list-specs) registry))))
-               ;; A tag needs a reader of its own, and a revision without one
-               ;; cannot answer the question at all.  Falling through to an
-               ;; empty list published "no property carries this tag" on the
-               ;; evidence of a missing function -- the conflation the three
-               ;; listable flags exist to prevent, for the one filter that had
-               ;; no flag.
+               ;; A backend without the tag reader cannot answer which
+               ;; properties carry the tag.
                (tag-filterable (or (null tag)
                                    (api-has-p api :properties-with-tag)))
                (property-names
@@ -756,12 +726,7 @@ result, for the same reason."
                                :tag-resolved (cond ((null tag) :not-requested)
                                                    (tag-keyword t)
                                                    (t nil))
-                               ;; Whether the tag narrowed anything at all.  The
-                               ;; text said so and the payload did not, so a
-                               ;; JSON consumer reading filters.tag beside
-                               ;; tag_filterable concluded the listing had been
-                               ;; filtered -- the reading SELECTION.CONTRACT_
-                               ;; NOT_RUN was made data to avoid.
+                               ;; Whether the tag filter actually ran.
                                :tag-applied (and tag
                                                  want-properties
                                                  properties-listable
@@ -1154,10 +1119,6 @@ with no arguments and no :returns." reason)))))
               :source-form-complete source-complete
               :source-form-omitted-chars source-omitted
               :source-location (getf data :source-location)
-              ;; The plist this function already read.  Without it the digest
-              ;; reads PROPERTY-DATA a second time and re-normalizes every
-              ;; argument spec -- the 2N that :PROPERTY exists to avoid, in
-              ;; the one describe path that was not passing it.
               :definition-digest (definition-digest api name registry
                                                     :property data))))))
 
@@ -1388,12 +1349,8 @@ and FUNCTION-SPEC-DATA normalizes every argument spec and the return spec on
 each call.  Same reason DEFINITION-DIGEST takes a :PROPERTY."
   (handler-case
       (values t nil (funcall (api-fn api data-key) name :registry registry))
-    ;; CL:UNDEFINED-FUNCTION gets its own status rather than being read as
-    ;; "not registered".  cl-spec raises it on purpose for a contract whose
-    ;; target has not been written yet -- the contract IS registered, and the
-    ;; run path already answers :UNDEFINED-FUNCTION for the same condition.
-    ;; Answering not-registered here made the two paths disagree about one
-    ;; fact, and told the caller to register something they already had.
+    ;; cl-spec signals UNDEFINED-FUNCTION for an unwritten target whose
+    ;; contract is already registered.
     (undefined-function (condition)
       (values nil (princ-to-string condition) nil
               ;; Only a contract's reader raises this on purpose; out of
@@ -1479,21 +1436,8 @@ while listing the properties about this symbol: ~A" condition)))))))
                         :count (length about)
                         :source +about-source+
                         :coverage +about-coverage-note+
-                        ;; Carried as a name, not only as prose in a note, so
-                        ;; the headline can say it and a JSON consumer can act
-                        ;; on it.  A note several lines under a bare "VERIFIED"
-                        ;; is read after the reader has already stopped.
-                        ;; Named only when this cl-spec could run it.  The
-                        ;; prose note qualifies itself for a revision that
-                        ;; cannot; the headline, the gap and this field are
-                        ;; the channels added so the fact need not be read out
-                        ;; of prose, and they were sending the caller to an
-                        ;; operation CHECK-REPORT answers :unsupported.
-                        ;; The symbol's own property, as data.  The mirror
-                        ;; direction reports it in three channels; here it
-                        ;; lived only in a note several lines under a bare
-                        ;; verdict, which is the reading those channels exist
-                        ;; to stop.
+                        ;; Report the symbol's own property separately from
+                        ;; the selected properties.
                         :own-property-not-run (let ((own (getf routing :property)))
                                                 (when own (symbol-data own)))
                         :contract-not-run (let ((contract
@@ -1566,16 +1510,8 @@ prose, and the argument for naming one is the argument for naming the other."
   (handler-case
       (let ((routing (funcall (api-fn api :semantic-data) name
                               :registry registry)))
-        ;; :PROPERTY as well as :PROPERTIES-ABOUT.  A symbol can be both a
-        ;; contract's subject and a property in its own name, and the :ABOUT
-        ;; path reports that direction explicitly -- dropping it here let a
-        ;; contract run answer "nothing else was left unrun" about a property
-        ;; of the same name, off a routing table already in hand.
-        ;; Three values: the :ABOUT registrations, and separately the
-        ;; property registered under the symbol's own name.  Folded together
-        ;; they were counted as :ABOUT ones and the note sent the caller to
-        ;; spec-check symbol=, the selection that deliberately excludes the
-        ;; symbol's own property -- an instruction that returns nothing.
+        ;; Keep the symbol's own property separate from the properties
+        ;; registered about it. A spec-check symbol= selection runs only the latter.
         (values (mapcar #'symbol-data (getf routing :properties-about))
                 t
                 (let ((own (getf routing :property)))
@@ -1944,12 +1880,8 @@ EXPLANATION has no record counterpart at this level: RESULT-DATA nests an
 explanation inside :FAILURE's own observation, not beside :REJECTED and
 :FAILURE-REASON at the top, so it stays on the legacy reader alone."
   (flet ((read-slot (key)
-           ;; (values VALUE OK-P).  Resolving the symbol is not the same as
-           ;; calling it: a reader that signals -- a result type that drifted,
-           ;; an argument count that moved -- also gives NIL, and a flag
-           ;; recording only that the name existed then told the caller their
-           ;; function was non-deterministic on the strength of an adapter
-           ;; read that failed.
+           ;; OK-P records a successful call. A reader can signal, and NIL
+           ;; can also be a legitimate value.
            (if (api-has-p api key)
                (handler-case (values (funcall (api-fn api key) result) t)
                  (error () (values nil nil)))
@@ -1972,35 +1904,15 @@ explanation inside :FAILURE's own observation, not beside :REJECTED and
                  (contradicted (and countable
                                    (null precondition-p)
                                    (plusp rejected)))
-                 ;; One keyword for one three-valued question, decided in one
-                 ;; place.  Five booleans meant the renderer re-derived which
-                 ;; reason applied by testing them in an order that could not
-                 ;; change -- :UNKNOWN is not NULL, so its clause had to precede
-                 ;; the no-:pre one, silently -- while the gap list and the
-                 ;; verdict read a sixth.  The booleans below are published from
-                 ;; this, not computed beside it.
+                 ;; Share the rejection status across the renderer, gaps and
+                 ;; verdict so every consumer uses the same interpretation.
                  (rejection-status
-                   ;; The countability clauses first, before every one below
-                   ;; them: each of those ends in a subtraction, and cl-spec can
-                   ;; report a result whose trial count is NIL -- its own
-                   ;; check-function writes
-                   ;; (- (or (property-result-trials result) 0) rejected) for
-                   ;; that reason.  Ordered after :NO-PRECONDITION, a contract
-                   ;; without a :pre reached (- NIL 0) and the TYPE-ERROR came
-                   ;; back to the caller as "this adapter failed".
-                   ;;
-                   ;; :UNMEASURED and :TRIALS-UNCOUNTED are separate because
-                   ;; they are separate sentences: one says the refusal count
-                   ;; could not be read, the other that it was read and the
-                   ;; trial count was not.  One keyword for both had the text
-                   ;; denying a number the JSON was publishing beside it.
+                   ;; Check that each count is available before any subtraction.
+                   ;; :UNMEASURED refers to the refusal count, and :TRIALS-UNCOUNTED
+                   ;; to the total trial count.
                    (cond ((not (integerp rejected)) :unmeasured)
                          ((not (integerp executed)) :trials-uncounted)
-                         ;; Both directions.  The premise of this plist is that
-                         ;; cl-spec's refusal counter cannot be trusted, and a
-                         ;; count below zero passed every gate: it subtracted to
-                         ;; MORE trials than the budget and carried a verified
-                         ;; verdict on the difference.
+                         ;; A negative refusal count would inflate effective trials.
                          ((minusp rejected) :negative)
                          (overcounted :overcounted)
                          ((eq :unknown precondition-p) :precondition-unknown)
@@ -2011,16 +1923,10 @@ explanation inside :FAILURE's own observation, not beside :REJECTED and
             (multiple-value-bind (explanation-text explanation-complete
                                   explanation-omitted)
                 (if explanation
-                    ;; %PRINT-BOUNDED-FORM, not PRINT-FORM-BOUNDED: the clamp on a
-                    ;; non-positive budget lives in the wrapper, and this was the
-                    ;; one bounded print in the file reaching the stream without
-                    ;; it.
+                    ;; The wrapper clamps a nonpositive printing budget.
                     (%print-bounded-form explanation max-value-chars)
                     (values nil :not-applicable nil))
-              (list ;; Only when it is a number.  A reader that answered a
-                  ;; keyword or a float published that value beside a status
-                  ;; saying the count could not be read -- and handed yason
-                  ;; something it may refuse to serialize.
+              (list ;; Emit only integer refusal counts.
                   :rejected (when (integerp rejected) rejected)
                     :rejection-status rejection-status
                     ;; READABLE, not whether the legacy reader resolved: on
@@ -2033,19 +1939,16 @@ explanation inside :FAILURE's own observation, not beside :REJECTED and
                     ;; regardless of which path supplied REJECTED.
                     :rejected-measured (and rejected-readable (integerp rejected) t)
                   :rejected-readable (and rejected-readable t)
-                    ;; Carried so a renderer does not describe a refusal that
-                    ;; cannot happen: "0 of them refused by :pre" told the reader
-                    ;; a precondition exists, on a contract written without one.
+                    ;; The renderer can use this to tell whether the contract has
+                    ;; a precondition.
                     :precondition-p precondition-p
                     :rejected-overcounted (and overcounted t)
                     :rejected-contradicted (and contradicted t)
                     ;; The single question every consumer of this plist asks: is
                     ;; the refusal count one this response may subtract with.
                     :rejected-usable (and usable t)
-                    ;; Absent, not floored, when the two cannot be subtracted: 0
-                    ;; is itself a claim -- "the function was never called" --
-                    ;; about a run that did call it, and the text says the number
-                    ;; cannot be derived while the JSON would have said zero.
+                    ;; Zero means the function was never called. Omit the count
+                    ;; when it cannot be derived.
                     :effective-trials (when usable (- executed rejected))
                     :failure-reason reason
                     ;; The same READABLE question as :REJECTED-READABLE, asked
@@ -2098,10 +2001,8 @@ read."
          (core-status (first raw))
          (core-data (when (eq :ok core-status) (second raw)))
          (core-schema (core-schema-data core-data)))
-    ;; A versioned reader that exists and then breaks is a fault to report.
-    ;; Falling back here would publish a healthy-looking response built from
-    ;; the older readers while the new API was broken -- which is the failure
-    ;; this adapter's status vocabulary exists to keep visible.
+    ;; A failing versioned reader is an adapter error. The legacy fallback
+    ;; would hide a versioned API failure.
     (when (eq :failed core-status)
       (return-from %result-plist
         (list :property (symbol-data name) :kind kind :status :internal-error
@@ -2707,11 +2608,8 @@ anything holds."
         (append argument-error (list :verified nil :environment environment))))
     (unless (eq api-status :ok)
       (return-from check-report (unavailable-report api-status environment)))
-    ;; Above the backend check, for the reason the argument check is above
-    ;; both: whether this revision exports the contract API is a fact about
-    ;; the image and does not change when a generator backend is installed.
-    ;; Ordered the other way, a caller was sent to load cl-spec/check-it and
-    ;; only then told that the cl-spec they have cannot run a contract at all.
+    ;; Check for the contract API before the backend. Installing a generator
+    ;; backend cannot supply a missing contract API.
     (when (and function (contract-operation-missing api :run))
       (return-from check-report
         (list :status :unsupported

@@ -27,12 +27,8 @@
 
 (deftest detect-test-framework-prefers-the-systems-own-dependency
   (testing "a FiveAM system is detected as FiveAM even with Rove in the image"
-    ;; This suite runs under Rove, so the image always has Rove loaded --
-    ;; exactly the state a long-lived cl-mcp worker reaches the moment any
-    ;; session touches a Rove project.  Detection used to read the image and
-    ;; hand every system to the Rove backend, which found no FiveAM suite,
-    ;; ran nothing, and returned passed=0 failed=0 -- rendered as a pass.
-    ;; The system's own :depends-on is the only system-specific evidence.
+    ;; This suite already has Rove loaded. A FiveAM system must select its
+    ;; own backend even when the worker has another framework in memory.
     (let* ((tmp-dir
              (uiop:ensure-directory-pathname
               (uiop:merge-pathnames*
@@ -66,10 +62,6 @@
     ;; Detection walks the dependency graph.  Resolving a name with
     ;; ASDF:FIND-SYSTEM would load the .asd, and a .asd may carry
     ;; :DEFSYSTEM-DEPENDS-ON, which compiles and loads whole systems.
-    ;; Measured before the registry-only rewrite: one call for "cl-mcp/tests"
-    ;; reached usocket's (:feature :usocket-iolib :iolib) branch and pulled in
-    ;; six systems, 13 MB of fasls and 32k characters of compiler output --
-    ;; on the run-tests path, after the ASDF load lock had been released.
     (let ((before (length (asdf:already-loaded-systems)))
           (out (make-string-output-stream))
           (err (make-string-output-stream)))
@@ -84,10 +76,8 @@
 
 (deftest detect-test-framework-prefers-a-direct-declaration
   (testing "a framework inherited through a library does not win"
-    ;; A test system names the framework it is written against.  The
-    ;; transitive set also carries whatever its libraries test with, so a
-    ;; FiveAM project depending on a Rove-tested library used to tie, and the
-    ;; tie went to Rove -- the wrong backend, which then ran nothing.
+    ;; A FiveAM test system can depend on a library that uses Rove.
+    ;; The direct declaration identifies the framework for this system.
     (let* ((tmp-dir
              (uiop:ensure-directory-pathname
               (uiop:merge-pathnames*
@@ -2529,10 +2519,8 @@ given, an IN-SUITE of it, and TESTS, each (NAME FORM)."
     (subseq text 0 (position #\Newline text))))
 
 (deftest run-tests-recompiles-a-file-edited-in-the-second-of-its-compile
-  ;; ASDF compares FILE-WRITE-DATEs, whole seconds: an edit landing in the
-  ;; second its fasl was written leaves the two equal, ASDF keeps the fasl, and
-  ;; run-tests reported the old, passing test as a pass.  Review of #218: a
-  ;; source whose extension is not .lisp, (:file "main" :type "cl"), was missed.
+  ;; ASDF compares whole-second timestamps. Exercise same-second edits to
+  ;; both the default .lisp source and a component declared with :type "cl".
   (dolist (file '("main.lisp" "main.cl"))
     (testing (format nil "a source named ~A" file)
       (flet ((main (form)
@@ -3578,15 +3566,9 @@ SUBTEST and, when FAILING, one wrong assertion -- then call THUNK with its name.
     (ok (equal "xyz" (funcall tail "uvwxyz" :max-chars 3)) "and at most N characters")))
 
 (deftest fiveam-captures-output-from-a-suite-with-threads-and-sockets
-  ;; The FiveAM backend's stdout/stderr capture was removed on the grounds
-  ;; that binding the standard streams -- "even to a broadcast stream" --
-  ;; hangs suites that spawn real threads and sockets.  That mechanism cannot
-  ;; hold: in SBCL a new thread starts from the GLOBAL value of a special, so
-  ;; a binding made on the run thread is invisible to any thread the suite
-  ;; spawns and cannot be what blocked them.  This suite does both of the
-  ;; things named -- printing threads and a real accept loop -- so a
-  ;; regression to the reported behaviour fails here rather than silently
-  ;; costing every FiveAM user their stdout and stderr again.
+  ;; In SBCL, a new thread starts with the global values of the standard
+  ;; streams. Exercise printing threads and a real accept loop while output
+  ;; capture binds the streams on the test runner thread.
   (if (null (asdf:find-system "fiveam" nil))
       (rove:skip "FiveAM is not installed; the FiveAM backend cannot run here")
       (let* ((tmp-dir (uiop:ensure-directory-pathname

@@ -956,10 +956,8 @@ The index is what an agent reads on every failing run, and an absolute path
 repeated the checkout's whole prefix, the user's home directory with it, in
 each entry: a quarter of the index on a deep checkout."
   (let* ((file (and (hash-table-p source) (gethash "file" source)))
-         ;; PARSE-NAMESTRING, not a native parse: Rove records SBCL's
-         ;; definition-source namestring, which escapes [ * ? and \ for the
-         ;; pathname reader.  Parsed natively, a\[1].lisp named a file called
-         ;; that, under no root, and was printed with its backslash.
+         ;; Rove records SBCL namestrings with pathname-reader escapes,
+         ;; so parse them with PARSE-NAMESTRING before displaying them.
          (shown (and (stringp file)
                      (ignore-errors
                       (normalize-path-for-display (parse-namestring file))))))
@@ -1316,8 +1314,6 @@ The text ends with %CLOS-DESCRIBE-HINT's line for a generic function (with
 METHOD-COUNT, its number of methods) or a class, since code-describe shows
 neither methods nor more than a class's direct slot names.  STALE, as in
 BUILD-CODE-FIND-RESPONSE, annotates the Defined at line and sets \"stale\"."
-  ;; The docstring brings its own line break: written unconditionally, it left
-  ;; an empty line between the signature and the location when there was none.
   (let ((text (format nil "~A :: ~A~@[ ~A~]~@[~%~A~]~@[~A~]"
                       name type arglist doc
                       ;; Built apart so a missing PATH consumes LINE with it.

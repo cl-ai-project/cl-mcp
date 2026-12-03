@@ -2,8 +2,8 @@
 ;;;;
 ;;;; Compiled and loaded by the clos-describe and code-find tests so that they
 ;;;; see real CLOS definitions with source locations.
-;;;; 日本語のコメント: SBCL の位置情報はバイト単位なので、この行の後ろでも
-;;;; 行番号がずれないことを確かめる。
+;;;; UTF-8 padding makes byte offsets differ enough to cross lines if read as character offsets.
+;;;; ———————————————————————————————————————————————
 ;;;; The tests find each definition by the text of its first line, so keep those
 ;;;; lines unique.  Never MAKE-INSTANCE a class defined here: the tests need
 ;;;; CIRCLE and SQUARE unfinalized.  (Loading this file finalizes SHAPE: PCL

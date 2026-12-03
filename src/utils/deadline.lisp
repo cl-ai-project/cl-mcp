@@ -1,10 +1,6 @@
 ;;;; src/utils/deadline.lisp
 ;;;;
-;;;; One implementation of "run this on its own thread and answer by a
-;;;; deadline", shared by repl-eval, load-system and run-tests.  Each of the
-;;;; three grew its own copy of the spawn/poll/destroy sequence and the copies
-;;;; drifted: only one logged a leaked thread, only one re-read the result
-;;;; after the deadline, and each named the outcome differently.
+;;;; Shared thread-deadline handling for repl-eval, load-system and run-tests.
 
 (defpackage #:cl-mcp/src/utils/deadline
   (:use #:cl)
@@ -130,8 +126,8 @@ one and too little on a loaded one."
 (defun %wait-until-dead (thread seconds)
   "Wait for THREAD to exit or the rounded-up time budget to elapse."
   (when (plusp seconds)
-    ;; Keep the window in which the old whole-interval waits accepted
-    ;; completed work. JOIN-THREAD wakes as soon as the thread exits.
+    ;; Round up to the next polling interval to preserve the completion budget.
+    ;; JOIN-THREAD can return sooner when the thread exits.
     (let ((budget (if (plusp *poll-interval*)
                       (* (ceiling seconds *poll-interval*) *poll-interval*)
                       seconds)))

@@ -86,11 +86,8 @@ value's shape, so this is externalized like any other value"
       (ok (stringp (getf (second node) :printed))))))
 
 (deftest a-collected-capture-value-shaped-like-the-old-marker-is-application-data
-  ;; The P1 regression this branch was written to close.  cl-spec v1 marks a
-  ;; capture's availability in the record around the value, so a domain value
-  ;; that happens to be (:UNAVAILABLE :REASON :OPAQUE-VALUE :TYPE ...) is
-  ;; :COLLECTED application data.  The projector must not reclassify it from
-  ;; its shape and must route it through the ordinary externalization path.
+  ;; cl-spec v1 records availability outside the value. A :COLLECTED value
+  ;; shaped like the old marker uses ordinary application-data externalization.
   (let* ((node (project-record
                 (list :status :completed :declared '(:diagnostic-before)
                       :values
@@ -289,10 +286,8 @@ value's shape, so this is externalized like any other value"
       (ok (equal '("inner") (getf (first issues) :path))))))
 
 (deftest a-length-cut-on-an-object-never-fabricates-a-value
-  ;; An odd number of surviving pairs used to let a raw-element cut fall mid
-  ;; pair, leaving a key whose real value was dropped and silently reporting
-  ;; NIL for it instead -- a fabricated measurement, the one thing this
-  ;; module must not produce.
+  ;; An odd number of retained pairs exercises whether truncation keeps the
+  ;; last key and value together.
   (let ((*projection-max-length* 3)
         (shape '(:object (:a . :leaf) (:b . :leaf) (:c . :leaf) (:d . :leaf))))
     (multiple-value-bind (node issues)
@@ -379,7 +374,7 @@ value's shape, so this is externalized like any other value"
   (ok (eq :malformed (validate-versioned-record '("not" "a" "plist" 1)))))
 
 (deftest present-nil-is-not-absent
-  ;; The most important regression in this file.  GETF answers NIL for both.
+  ;; GETF returns NIL in both cases.
   (let ((present (append *v1-metadata* '(:failure-phase nil)))
         (missing *v1-metadata*))
     (ok (eq :collected (field-availability present :failure-phase)))
@@ -423,10 +418,6 @@ value's shape, so this is externalized like any other value"
   (cdr (assoc key (second node) :test #'equal)))
 
 (deftest project-core-record-threads-max-chars-into-data
-  ;; A caller that asked for a smaller bound must get it inside :DATA too.
-  ;; Before this, project-core-record used the projector's default 2000 no
-  ;; matter what the caller passed, so one response could publish a 10-char
-  ;; compatibility alias beside 2000 chars of core_result.data.
   (let* ((record (append (remove-from-plist-once *passing-result* :counterexample)
                          (list :counterexample
                                (list 'value (make-list 500
@@ -539,13 +530,8 @@ value's shape, so this is externalized like any other value"
     (ok (eq :array (first (field-of outcome "values"))))))
 
 (deftest a-counterexample-plist-projects-as-name-value-pairs
-  ;; The regression this guards: cl-spec's NAME-ARGUMENTS (measured via
-  ;; PROPERTY-NAMED-ARGUMENTS in cl-spec/tests/rest-function-test.lisp) builds
-  ;; a flat {variable value} PLIST for a counterexample -- (BALANCE 5
-  ;; AMOUNT 5) -- not an alist of dotted pairs.  A dotted-pair reader would
-  ;; call CAR/CDR on the bare argument-value 5 here and signal a TYPE-ERROR;
-  ;; this must pass only against (:PAIRS :OPAQUE), which :COUNTEREXAMPLE now
-  ;; uses.
+  ;; cl-spec's NAME-ARGUMENTS builds a flat plist such as (BALANCE 5 AMOUNT 5).
+  ;; :COUNTEREXAMPLE uses (:PAIRS :OPAQUE) to project each name and value.
   (let* ((record (append (list :counterexample '(balance 5 amount 5))
                          (remove-from-plist-once *passing-result*
                                                  :counterexample)))
@@ -569,18 +555,9 @@ value's shape, so this is externalized like any other value"
           (ok (equal "integer" (getf (second value-node) :type))))))))
 
 (deftest a-not-collected-outcome-does-not-crash-the-walk
-  ;; A second regression, found while auditing every :OPAQUE-adjacent shape
-  ;; entry per the review that caught the counterexample bug above, and
-  ;; confirmed against a real cl-spec run
-  ;; (CL-MCP/TESTS/FIXTURES/SPEC-FIXTURE::CLAMP-IS-WRONG-ON-PURPOSE): a plain
-  ;; property's failing trial-observation carries :OUTCOME :NOT-COLLECTED --
-  ;; OBSERVED-OUTCOME-DATA's own answer for "the target was never classified"
-  ;; -- not only a function-spec's capture/case-selection error.  :OUTCOME is
-  ;; deliberately excluded from +SENTINEL-FIELDS+ (see its docstring: this is
-  ;; real data, not an absence to blank out), so the guard has to live in
-  ;; WALK itself: a container descriptor (:OBJECT here, via :TARGET-OUTCOME)
-  ;; paired with a bare atom must project the atom, not call CAR/CDR/NTHCDR
-  ;; on it.
+  ;; A failed property trial can carry :OUTCOME :NOT-COLLECTED when its target
+  ;; outcome was never classified. :OUTCOME is outside +SENTINEL-FIELDS+.
+  ;; The walker preserves the atom even under an :OBJECT descriptor.
   (let ((observation '(:arguments (4) :status :failed :reason :predicate-false
                        :signature (:property-false) :explanation nil
                        :outcome :not-collected :value nil
@@ -629,10 +606,8 @@ value's shape, so this is externalized like any other value"
                    (field-of (first (second shapes)) "kind")))))))
 
 (deftest a-signature-reads-the-grammar-cl-spec-actually-builds
-  ;; FAILURE-SIGNATURE (cl-spec/src/function-spec.lisp) builds more than the
-  ;; two forms this walk used to know, and cl-spec's own validator
-  ;; VALID-SIGNATURE-SHAPE-P (cl-spec/src/counterexample.lisp:88-108) is the
-  ;; list of them.  Only two carry failure-shape data in their third element.
+  ;; cl-spec's VALID-SIGNATURE-SHAPE-P describes the signature grammar.
+  ;; Only two forms carry failure-shape data in their third element.
   (testing "a postcondition failure is not failure-shape data, although it
 matches on head and length"
     ;; (:RETURN-VALUE :POSTCONDITION (:POST-FORM 0)) --
@@ -835,14 +810,8 @@ measured empty"
       (ok (equal '(:bool nil) (field-of node "valid"))))))
 
 (deftest expected-descriptor-is-a-recursive-array-not-a-plist
-  ;; EXPECTED-DESCRIPTOR builds a flat, positionally tagged list for most
-  ;; spec kinds -- the leading keyword is a tag, not a key.  Read as
-  ;; (:OBJECT ...), (:RANGE :MIN 0 :MAX 100) desyncs at :RANGE -> :MIN, then
-  ;; hands the integer 0 to %JSON-KEY as a key and signals a TYPE-ERROR --
-  ;; the crash every WIDEN test whose :RETURNS is a range spec hit under the
-  ;; old declaration.  Each case here must fail against that old (:OBJECT
-  ;; (:kind . :leaf) ...) descriptor -- the range one by crashing, so this
-  ;; asserts on the projected value rather than on the absence of a crash.
+  ;; EXPECTED-DESCRIPTOR builds a positional list with a leading keyword tag.
+  ;; (:RANGE :MIN 0 :MAX 100) needs array projection to preserve each element.
   (testing "a range spec stays a flat array, not a desynced plist"
     (let* ((node (project-record '(:kind :type-failed :expected (:range :min 0 :max 100))
                                  '(:ref :error-datum)))

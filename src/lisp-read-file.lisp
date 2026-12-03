@@ -209,13 +209,8 @@ that backquote, so the text always reads back."
             (write (second form) :stream stream)))
         (%print-plain-list stream form))))
 
-;;; MUST NOT become a DEFVAR.  Every dispatch entry is registered by the
-;;; initializer below, and DEFVAR leaves an already-bound variable alone, so a
-;;; DEFVAR here would strand any entry added to this table in every image that
-;;; had already loaded an older version of this file.  LOAD-SYSTEM is this
-;;; project's documented way to pick up source changes, and the test suite
-;;; cannot catch the problem because every run starts from a fresh image, so
-;;; the symptom would only ever be "the fix does nothing until you restart".
+;;; Use DEFPARAMETER so reloading this file registers every dispatch entry
+;;; again and picks up any changes to the table.
 (defparameter *source-pprint-dispatch*
   (let ((table (copy-pprint-dispatch nil)))
     (set-pprint-dispatch 'symbol #'%print-source-symbol 0 table)
@@ -896,9 +891,8 @@ and, when the diagnosis names it, \"unparseable_from_line\"."
             (let ((condition (make-file-unparseable-condition source-path text e
                                                               :readtable readtable
                                                               :read-only t)))
-              ;; A reader-level failure (an unknown dispatch macro such as #@):
-              ;; the file is still listed, read with recovery (issue #324),
-              ;; above the reason it does not parse.
+              ;; For a reader-level failure such as an unknown dispatch macro,
+              ;; show the recovered listing above the reason the file cannot parse.
               (unless (or readtable (file-unparseable-recoverable-p condition))
                 (let ((past (%format-forms-read-past text 0 source-path name-scanner
                                                      content-scanner
@@ -1011,8 +1005,7 @@ and, when the diagnosis names it, \"unparseable_from_line\"."
                    (last-node (car (last nodes)))
                    (stop-line (or from-line
                                   (if last-node (1+ (cst-node-end-line last-node)) 1)))
-                   ;; Past a readtable the server lacks, the rest is still
-                   ;; listed, read without it (issue #324).
+                   ;; Recover the remaining outline without the unavailable readtable.
                    (past (and (typep swallowed 'readtable-unavailable)
                               (eq (readtable-unavailable-origin swallowed) :source)
                               last-node
@@ -1208,8 +1201,7 @@ Returns a hash-table payload with keys \"content\", \"path\", \"mode\", and \"me
                                  offset line-limit include-comments comment-context
                                  :readtable readtable)
       (let ((payload (make-hash-table :test #'equal)))
-        ;; A name_pattern that matches nothing returns the plain outline,
-        ;; which reads like a hit unless it says so (issue #322).
+        ;; Distinguish a name pattern with no matches from the unfiltered outline.
         (when (and name-pattern (hash-table-p meta)
                    (eql 0 (gethash "name_matches" meta)))
           (setf content (format nil "NOTE: no definition's name matches name_pattern ~S; ~

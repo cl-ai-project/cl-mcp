@@ -514,10 +514,8 @@ character ). Remove the extra \")\" (lisp-check-parens reports its line and colu
                                     :end-line (%pos->line end-pos))
                      nodes)))
             (t
-             ;; READ-PRESERVING-WHITESPACE, not READ: READ consumes the
-             ;; whitespace character after a top-level object, which put END
-             ;; one past the form (issue #191).  The Eclector pass ends a node
-             ;; right after it.
+             ;; READ-PRESERVING-WHITESPACE keeps END immediately after the form,
+             ;; matching Eclector's spans.
              (let ((form (handler-case (read-preserving-whitespace stream nil :eof)
                            (error (e)
                              ;; On read error, return what we have so far and

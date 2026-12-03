@@ -258,17 +258,8 @@ matching guards both cases, not just a stale live method)."
        (progn
          (%write-text *fixture-path* (%fixture-text))
          (%compile-and-load-path *fixture-path*)
-         ;; SB-INTROSPECT keeps one DEBUG-SOURCE per (file, second): two
-         ;; compiles of the same truename landing in the same wall-clock
-         ;; second used to be resolved by picking whichever recorded the
-         ;; most forms, which is wrong when the *later* one -- as "doomed"'s
-         ;; deletion below does -- has fewer.  CL-MCP/SRC/CODE-CORE:
-         ;; %DEBUG-SOURCES-BY-NAMESTRING now refuses to guess when two
-         ;; same-second sources aren't one a prefix of the other, so the
-         ;; version-1/version-2 race this comment used to sidestep with a
-         ;; sleep no longer needs sidestepping: %FORM-START-OFFSET falls
-         ;; back to reading the file, which is always the version 2 that is
-         ;; on disk by the time %WRITE-TEXT below returns.
+         ;; Both compiles can land in the same second. When their recorded forms
+         ;; disagree, source lookup falls back to the file, which holds version 2.
          (%write-text *fixture-path*
                       (%fixture-text
                        :shape-specializer "dog"

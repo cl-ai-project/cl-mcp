@@ -1,12 +1,11 @@
 ;;;; specs/concurrency.lisp
 ;;;;
-;;;; Properties of the worker pool when operations overlap in time (Phase 4D):
+;;;; Properties of the worker pool under overlapping operations describe
 ;;;; what a shutdown leaves behind when the work in flight finishes within its
 ;;;; deadline, what work that outlives the deadline may and may not touch, and
-;;;; what must hold at every moment while clients act at once.  Both run the
-;;;; real pool with fake workers and real threads
-;;;; (specs/concurrency-fixtures.lisp); both judge by the fake lifecycle's own
-;;;; ledger of spawns, endings and threads, never by the pool's lists alone.
+;;;; what must hold while clients act at once. The checks run the real pool
+;;;; with fake workers and real threads (specs/concurrency-fixtures.lisp).
+;;;; They use the fake lifecycle's own ledger of spawns, endings and threads.
 ;;;;
 ;;;; Verified domain: shutdowns begun with any combination of an acquire's
 ;;;; spawn, a replenishment's, a recovery's, a worker being ended and an RPC

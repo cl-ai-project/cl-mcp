@@ -959,11 +959,10 @@ one place, below, rather than per kind."
         (cond
           (fixes
            (format s "~%Likely fix, inferred from indentation:~A" (format-repair-lines fixes))
-           ;; Name every form the fix moves out of the form the text's own
-           ;; parens put it in (issue #183), as lisp-edit-form's summary
-           ;; does. Failing that, a closer placed on a line whose body
-           ;; continues at the same indentation, or in column 1, has probably
-           ;; cut that body off -- a shape the per-form comparison cannot tell
+           ;; Name every form the fix moves out of its original parent, as
+           ;; lisp-edit-form's summary does. Otherwise, a closer placed on a
+           ;; line whose body continues at the same indentation, or in column
+           ;; 1, may cut off a body that the comparison cannot distinguish
            ;; from the next top-level form.
            (let* ((repaired (getf diagnosis :repaired))
                   (moved (getf diagnosis :reparented))
@@ -1282,9 +1281,8 @@ naming many elements costs O(log lines) each, however long their line."
                (if (< (aref newlines mid) index)
                    (setf lo (1+ mid))
                    (setf hi mid))))
-    ;; Copy at most the 40 characters the head keeps: copying to the end of
-    ;; the line first would make a long line with many moved elements
-    ;; quadratic (PR #184 review), each element copying the rest of the line.
+    ;; Copy only the 40 characters the head keeps. Copying the rest of the
+    ;; line for each moved element takes quadratic time on a long line.
     (let ((eol (if (< lo (length newlines)) (aref newlines lo) (length text))))
       (values (1+ lo)
               (string-right-trim '(#\Space #\Tab #\Return)
@@ -1437,12 +1435,10 @@ named, and no form left unmentioned, whose parent the note does not give."
            (listed (distinct-lines (if (> (length entries) *repair-lines-limit*)
                                        (subseq entries 0 *repair-lines-limit*)
                                        entries)))
-           ;; Omitted forms, not omitted lines: an omitted form can sit on a
-           ;; line already named while its parent is not listed (PR #186
-           ;; review), and this is the count the list's "... and N more" gives.
+           ;; Count omitted forms. A line already listed can contain another
+           ;; form whose parent is omitted.
            (unlisted (max 0 (- (length entries) *repair-lines-limit*)))
-           ;; The same parent is the same list, not the same line: two lists
-           ;; can open on one line (Codex review).
+           ;; Compare parent offsets because two lists can open on one line.
            (one-parent (every (lambda (entry)
                                 (eql (getf entry :parens-offset)
                                      (getf first :parens-offset)))

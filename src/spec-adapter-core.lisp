@@ -689,13 +689,8 @@ than skipped, so the digest still changes if it is defined later."
                               property
                               (funcall (api-fn api data-key)
                                        property-name :registry registry))
-                          ;; A reader that answered NIL is not an empty
-                          ;; definition.  Digested as one it gave the same
-                          ;; stable hex for every unreadable name, published
-                          ;; with COMPLETE true -- so a replay against a
-                          ;; definition nothing had read came back "match",
-                          ;; in the field whose whole job is to say the
-                          ;; definition did not move.
+                          ;; A NIL projection is unreadable. Returning a digest
+                          ;; would let replay verification report a false match.
                           (return-from definition-digest (values nil nil))))
             (pending '())
             (seen (make-hash-table :test #'eq))

@@ -342,9 +342,8 @@ Returns (values ENTRIES PACKAGE-NAME NOTE SOURCE-READTABLE)."
            (absolute (form-location-path location))
            (nodes (form-location-nodes location))
            (target (form-location-node location)))
-      ;; A form under a feature expression false here (issue #321) is not
-      ;; read by the server, and its macros may well be another
-      ;; implementation's: there is nothing to expand it against.
+      ;; A form under an inactive feature expression may use macros from another
+      ;; implementation, so the server cannot expand it.
       (when (form-location-inactive-p location)
         (error "~A ~A in ~A is under a feature expression false in this server, so it is ~
                 not read here and cannot be expanded."

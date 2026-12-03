@@ -112,7 +112,6 @@ the directory does not exist."
               ;; helper's docstring). Runs at worker startup when the root is
               ;; known via MCP_PROJECT_ROOT.
               (register-project-root-source-registry dir)
-              ;; Its files compile into this worker's own cache (issue #317).
               (isolate-project-fasls dir)
               (log-event :info "worker.project-root.set"
                          "path" (uiop:native-namestring dir))

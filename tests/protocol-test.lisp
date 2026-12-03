@@ -408,7 +408,6 @@
            (result (funcall encode-fn ht)))
       (declare (ignore _))
       (ok (stringp result) "should return a string")
-      ;; Should be valid JSON (level-2 sanitization succeeds now)
       (let ((obj (parse result)))
         (ok obj "result should parse as valid JSON")
         ;; Level-2 succeeded: the condition was converted to a string
@@ -653,11 +652,8 @@
 
 (deftest initialize-syncs-a-root-whose-name-holds-brackets
   (testing "a rootPath with [ ] is applied, not silently dropped"
-    ;; handle-initialize resolved rootPath with ENSURE-DIRECTORY-PATHNAME, which
-    ;; reads [ and ] as wildcard syntax and then signals.  Its handler-case
-    ;; turned that into one log line and let initialize succeed, so a client
-    ;; rooted at project[old]/ was answered normally while cl-mcp quietly kept
-    ;; its own root -- the failure mode was invisible from the wire.
+    ;; Check the actual root. A successful initialize response can conceal
+    ;; a pathname error handled inside handle-initialize.
     (let* ((original-root *project-root*)
            (original-cwd (ignore-errors (uiop:getcwd)))
            ;; handle-initialize moves this too, and the cleanup below deletes

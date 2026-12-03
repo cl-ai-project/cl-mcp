@@ -160,9 +160,7 @@
   (testing "worker completing within polling granularity returns success, not timeout"
     ;; timeout=0.001s → ceiling(0.001/0.05)=1 → effective deadline ≈ 50ms.
     ;; Worker sleeps 10ms, exceeding the nominal 1ms timeout but finishing
-    ;; well before the 50ms polling deadline (~40ms slack).  This avoids
-    ;; flaky failures on slow CI runners (macOS) where the previous 30ms
-    ;; slack was insufficient.
+    ;; well before the 50ms polling deadline, leaving about 40ms of slack.
     (multiple-value-bind (result-list timed-out-p errored-p)
         (%load-with-timeout
          (lambda () (sleep 0.01) :done)
@@ -173,10 +171,8 @@
 
 (deftest load-system-force-preserves-local-asd-registration
   (testing "force=true re-registers locally-loaded systems after clear-system"
-    ;; Simulate a system registered only via asdf:load-asd (not on any
-    ;; standard search path).  Without the fix, clear-system drops it from
-    ;; the in-memory registry and the subsequent load-system errors with
-    ;; "System definition for ... not found".
+    ;; The system is registered through ASDF:LOAD-ASD alone. Its .asd file
+    ;; lives outside the ASDF source registry's search path.
     (let* ((tmp-dir (uiop:ensure-directory-pathname
                      (uiop:merge-pathnames*
                       (format nil "cl-mcp-test-local-~A/" (get-universal-time))
@@ -195,7 +191,6 @@
              (asdf:load-asd asd-path)
              (ok (asdf:find-system system-name nil)
                  "system should be registered after load-asd")
-             ;; Reload with force=t — this is the scenario that used to fail.
              (let ((ht (load-system system-name :force t)))
                (ok (hash-table-p ht))
                (ok (string= "loaded" (gethash "status" ht))
@@ -962,8 +957,6 @@ present and false, not merely missing."
 
 (deftest load-system-blames-a-refused-compile-on-its-own-warnings-only
   ;; The first file warns as it loads; the second is the one ASDF refuses.
-  ;; Every full warning recorded so far used to be given as the cause, with the
-  ;; advice to fix it -- for a warning whose removal changes nothing.
   (testing "the refused file has an error and no warning: the earlier warning is not the cause"
     (%call-with-warning-system
      "(warn \"runtime-only advisory\")"
@@ -1476,10 +1469,6 @@ one: COMPILE-FAILED when the error was the compiler's verdict on a file."
         (ok (search "pool-kill-worker" text))))))
 
 (deftest load-system-response-sends-to-a-fresh-worker-only-for-the-workers-state
-  ;; Every failure without a refusing warning got "the worker process may now
-  ;; have a broken package state. Use pool-kill-worker": a missing dependency,
-  ;; a compile error and a DEFCONSTANT given a list, none of which a fresh
-  ;; worker cures -- the last one loops.
   (flet ((text (kind &key detail compile-failed)
            (let ((ht (%failed-with '() :compile-failed compile-failed)))
              (when kind (setf (gethash "failure_kind" ht) kind))
@@ -1828,11 +1817,8 @@ one: COMPILE-FAILED when the error was the compiler's verdict on a file."
 
 (deftest load-system-force-recompiles-a-same-second-edit
   (testing "force=true recompiles a file written in the same second as its fasl"
-    ;; ASDF judges a fasl current when its source is not newer, to the second,
-    ;; so an edit landing in the second of the last compile ran the old code
-    ;; -- while run-tests, which deletes such a fasl, ran the new.  The
-    ;; source is given its fasl's own timestamp, so the case is not left to
-    ;; how fast the test runs.
+    ;; ASDF compares timestamps at one-second resolution. Set the source
+    ;; timestamp to the FASL's timestamp to reproduce a same-second edit.
     (require :sb-posix)
     (let* ((name "clmcp-same-second-fixture")
            (dir (merge-pathnames (format nil "~A/" name) (uiop:temporary-directory)))
@@ -1935,11 +1921,8 @@ one: COMPILE-FAILED when the error was the compiler's verdict on a file."
 
 (deftest load-system-clear-fasls-on-a-subsystem-clears-its-primary
   (testing "clear_fasls given a package-inferred subsystem recompiles its dependencies (#167)"
-    ;; A subsystem such as fixture/src/contracts has no source directory of
-    ;; its own, so clear_fasls used to delete nothing and still report a
-    ;; successful load: an edit to a dependency whose FASL looked newer than
-    ;; its source stayed unloaded.  The FASLs are dated into the future here,
-    ;; so the case does not depend on landing in the same second.
+    ;; A subsystem such as fixture/src/contracts shares its primary system's
+    ;; source directory. Future-dated FASLs make a stale cache reproducible.
     (let* ((name "clmcp-clear-fasls-sub")
            (dir (merge-pathnames (format nil "~A/" name) (uiop:temporary-directory)))
            (src-dir (merge-pathnames "src/" dir))

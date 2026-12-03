@@ -163,9 +163,7 @@ dleaf -> nothing.txt, doleaf -> ../outside/nothing.txt."
 ;;; The reported escape
 
 (deftest write-refuses-the-escape-through-a-project-link
-  ;; The counterexample as found: project/escape is a relative link to
-  ;; ../outside/, where sentinel.txt exists.  A new file or a new directory
-  ;; below escape/ used to be allowed, and fs-write-file created it in outside/.
+  ;; project/escape is a relative link to ../outside/, where sentinel.txt exists.
   (with-tree (fixture :places (list (place :outside '() "sentinel" "txt")))
     (fixture-symlink fixture (in-region fixture :project "escape") "../outside/")
     (testing "the validator refuses and creates nothing"

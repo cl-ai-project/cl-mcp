@@ -1378,9 +1378,6 @@ structure intact -- a circular value included."
 
 (deftest describe-response-renders-an-argument-spec-in-full
   (testing "an argument's own bounds, values and class reach the text"
-    ;; The arguments block used to print the node's kind and recurse into its
-    ;; children, so everything that says what the input actually admits was
-    ;; dropped -- the half spec-describe kind=function-spec exists for.
     (let* ((response (build-spec-describe-response
                       (list :status :ok :kind "function-spec"
                             :name (%symbol-data "PROBE" "BUCKET")
@@ -1863,10 +1860,8 @@ make core_result.data shorter than the text preview beside it."
       (ok (equal "NIL" (gethash "printed" (gethash "value" entry)))))))
 
 (deftest a-collected-value-shaped-like-the-old-marker-is-not-reclassified
-  ;; The original P1 review finding, at the public JSON boundary.  cl-spec v1
-  ;; reports this as :COLLECTED with the plist under :VALUE, so cl-mcp must
-  ;; externalize it as application data.  Reporting it as an unavailable
-  ;; object -- or dropping its object id -- is the regression.
+  ;; cl-spec v1 reports the plist under :VALUE as :COLLECTED. Externalize
+  ;; it as application data with an object id.
   (let* ((entry (%single-capture-entry
                  (list (list :name 'diagnostic-before
                              :availability :collected
@@ -2044,9 +2039,7 @@ the gap, not only the body a reader may never reach"
   ;; wordings that make it may appear: +SHRINK-TERMINATIONS+'s :EXHAUSTED
   ;; ("ran to exhaustion -- no smaller failing input was found") and
   ;; +SHRUNK-OUTCOMES+'s :NONE ("the search ran and found no smaller failing
-  ;; input").  The previous spelling here asserted against "no smaller
-  ;; counterexample", which appears in no format string under SRC/ and so
-  ;; could not fail.
+  ;; input").
   (let* ((report (%state-post-check-report))
          (text (first-text (build-spec-check-response report))))
     (testing "the reason the search did not run is the reason given"
@@ -2057,19 +2050,8 @@ the gap, not only the body a reader may never reach"
       (ok (not (search "returned no smaller input" text))))))
 
 (deftest a-generation-failure-does-not-read-as-a-target-failure
-  ;; Design section 7's third forbidden rendering: the text must not read as a
-  ;; finding about the code under test while failure_phase is "generation".
-  ;;
-  ;; The previous guard here was (not (search "the function" text)) against a
-  ;; fixture that carried no :CONTRACT -- so %FORMAT-CONTRACT returned before
-  ;; writing anything and the string was unreachable whatever the renderer
-  ;; did.  A real run of MAGNITUDE-OF-IMPOSSIBLE prints "contract: no :pre, so
-  ;; every generated input was passed to the function", which contains it: the
-  ;; assertion was not a weaker version of the requirement, it was a
-  ;; different one that the requirement contradicts.  The fixture now carries
-  ;; the contract plist a real run carries, and the assertions are on the two
-  ;; renderings that actually decide whether this reads as a target failure --
-  ;; the verdict and the phase gloss.
+  ;; Include the contract plist from a real run so the test exercises the
+  ;; verdict and phase explanation alongside normal contract output.
   (let* ((report (%generation-exhausted-check-report))
          (text (first-text (build-spec-check-response report)))
          (headline (%headline report)))
@@ -2144,22 +2126,11 @@ the gap, not only the body a reader may never reach"
     (ok (search "the target WAS called; the contract's" text))
     (ok (search "target: signalled INSUFFICIENT-FUNDS" text))
     (ok (search "state-post: violation" text))
-    ;; The forbidden self-contradiction, asserted against a string the
-    ;; renderer can actually emit.  "WAS called and returned" appears in no
-    ;; format string under SRC/ and never could, so the old spelling of this
-    ;; line could not fail; "target: returned" is exactly what
-    ;; %FORMAT-CORE-EVIDENCE writes for a :RETURNED outcome, and this run
-    ;; has none.
     (ok (not (search "target: returned" text)))))
 
 (deftest an-exhaustion-while-shrinking-does-not-void-the-failure
-  ;; The other polarity of A-GENERATION-FAILURE-DOES-NOT-READ-AS-A-TARGET-
-  ;; FAILURE, and the branch no assertion reached: the same
-  ;; :BUDGET-EXHAUSTED termination means "nothing was learned" in the
-  ;; generation phase and "the finding stands, only its reduction is
-  ;; unfinished" in the shrinking phase.  Saying the first of a run that
-  ;; found a real counterexample would tell a caller to ignore a true
-  ;; failure.
+  ;; :BUDGET-EXHAUSTED during shrinking leaves the counterexample valid
+  ;; and its reduction unfinished.
   (let* ((report (%shrink-exhausted-check-report))
          (text (remove #\Newline
                        (first-text (build-spec-check-response report)))))
