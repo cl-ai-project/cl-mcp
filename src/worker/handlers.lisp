@@ -208,6 +208,19 @@ it gives up and kills the worker."
                               :clear-fasls clear-fasls
                               :dependency-warnings (gethash "dependency_warnings" params)
                               :timeout-seconds budget))))
+      (let ((profile (gethash "_coalton_profile" params)))
+        (when (and (hash-table-p profile) (equal (gethash "status" ht) "loaded"))
+          (handler-case
+              (progn
+                (let ((*asdf-load-lock-timeout* (min 2 budget)))
+                   (with-asdf-load-lock
+                     (asdf:load-system "cl-mcp/ext/coalton/runtime")))
+                (setf (gethash "_coalton_metadata" ht)
+                      (uiop:symbol-call :cl-mcp/ext/coalton/runtime
+                                        :registered-metadata profile)))
+            (error (condition)
+              (log-event :debug "coalton.metadata-unavailable"
+                         "reason" (sanitize-error-message condition))))))
       (build-load-system-response system ht))))
 
 ;;; ---------------------------------------------------------------------------

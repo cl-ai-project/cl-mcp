@@ -19,9 +19,12 @@
                 #:build-load-system-response)
   (:import-from #:cl-mcp/src/proxy
                 #:with-proxy-dispatch)
-  (:export #:load-system))
+  (:export #:load-system #:*coalton-load-profile*))
 
 (in-package #:cl-mcp/src/system-loader)
+
+(defvar *coalton-load-profile* nil
+  "Authorized Coalton profile for this explicit load request.")
 
 (define-tool "load-system"
   :description
@@ -119,11 +122,15 @@ load, including package-inferred subsystems. Vendored dependency FASLs are retai
              :arg-name "timeout_seconds"
              :message "timeout_seconds must be a positive number"))
     (with-proxy-dispatch (id "worker/load-system"
-                             (make-ht "system" system
-                                      "force" force
-                                      "clear_fasls" clear-fasls
-                                      "dependency_warnings" dependency-warnings
-                                      "timeout_seconds" timeout-seconds))
+                             (let ((params (make-ht "system" system
+                                                    "force" force
+                                                    "clear_fasls" clear-fasls
+                                                    "dependency_warnings" dependency-warnings
+                                                    "timeout_seconds" timeout-seconds)))
+                               (when *coalton-load-profile*
+                                 (setf (gethash "_coalton_profile" params)
+                                       *coalton-load-profile*))
+                               params))
       (let ((ht (load-system system
                              :force force
                              :clear-fasls clear-fasls

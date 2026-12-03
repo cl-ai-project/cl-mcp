@@ -20,7 +20,9 @@
   (:import-from #:cl-mcp/src/tools/registry
                 #:get-all-tool-descriptors
                 #:get-tool-handler
-                #:disabled-tool-group)
+                #:disabled-tool-group
+                #:ensure-tool-group-loaded
+                #:tool-group-enabled-p)
   (:import-from #:cl-mcp/src/tools/helpers
                 #:*wire-tool-arguments*
                 #:*wire-scalar-source*
@@ -348,6 +350,18 @@ Dispatches notifications/initialized and notifications/cancelled."
   (let ((descriptors (map 'vector #'repl-tool-descriptor (get-all-tool-descriptors))))
     (result id (make-ht "tools" (remove nil descriptors)))))
 
+(defun %dispatch-tool (handler state id local args)
+  "Invoke HANDLER through the optional Coalton provider for eligible tools."
+  (if (and (member local '("clgrep-search" "lisp-read-file" "lisp-edit-form" "lisp-patch-form"
+                           "code-find" "code-find-references" "code-describe" "load-system")
+                   :test #'string=)
+           (tool-group-enabled-p :coalton))
+      (progn
+        (ensure-tool-group-loaded :coalton)
+        (uiop:symbol-call :cl-mcp/ext/coalton/parent :dispatch-tool
+                          handler state id local args))
+      (funcall handler state id args)))
+
 (defun handle-tools-call (state id params)
   "Dispatch a tool call to the appropriate handler from the registry."
   (let* ((name (and params (gethash "name" params)))
@@ -358,7 +372,7 @@ Dispatches notifications/initialized and notifications/cancelled."
       (cond
         (handler
           (call-with-repl-session state id local args
-                                  (lambda () (funcall handler state id args))))
+                                  (lambda () (%dispatch-tool handler state id local args))))
         ;; A tool that exists but is switched off is a setting to change, not
         ;; a name to correct, and saying "not found" sends the caller looking
         ;; for a spelling mistake that is not there.
