@@ -7,6 +7,8 @@
 
 (defpackage #:cl-mcp/src/project-scaffold-core
   (:use #:cl)
+  (:import-from #:cl-mcp/src/utils/hash #:make-string-hash-table)
+  (:import-from #:cl-mcp/src/utils/sanitize #:encode-json-text)
   (:import-from #:cl-ppcre
                 #:scan
                 #:regex-replace-all)
@@ -61,7 +63,7 @@
 (setf (documentation 'invalid-argument-reason 'function)
       "Return the human-readable reason string from an INVALID-ARGUMENT-ERROR.")
 
-(defparameter *project-name-regex* "^[a-z][a-z0-9-]*$"
+(defparameter *project-name-regex* "^[a-z][a-z0-9-]*\\z"
   "Regular expression that valid project names must fully match.")
 
 (defparameter *project-name-max-length* 64
@@ -325,6 +327,8 @@ SBCL's package-variance checks on reload."))
          (cons "tests/main-test.lisp" (funcall render main-test-template))
          (if coalton-p
              (acons ".cl-mcp/coalton.json"
-                    (format nil "{\"version\":1,\"systems\":[\"~A\"]}~%" name)
+                    (format nil "~A~%"
+                            (encode-json-text
+                             (make-string-hash-table "version" 1 "systems" (vector name))))
                     bundled-prompts)
              bundled-prompts))))))

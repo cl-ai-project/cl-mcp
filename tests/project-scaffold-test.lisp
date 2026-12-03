@@ -1247,6 +1247,20 @@ path, and signals rather than silently doing nothing when the call is absent."
           (ok (search "language" (or (gethash "error" result) "")))
           (ok (null (uiop:directory-exists-p (merge-pathnames "scaffolds/" root)))))))))
 
+(deftest scaffold-rejects-invalid-coalton-project-names-before-creating-files
+  (let ((*enabled-tool-groups* '("SCAFFOLD" "COALTON")))
+    (dolist (case (list '("coalton" "rove") '("coalton-asdf" "fiveam")
+                        '("coalton-compiler" "rove") '("rove" "rove") '("fiveam" "fiveam")
+                        (list (format nil "demo~%") "rove")))
+      (with-temp-project-root (root)
+        (let ((result (scaffold-request (first case) "coalton" (second case))))
+          (ok (null (gethash "created" result)))
+          (ok (search "name" (or (gethash "error" result) "")))
+          (ok (null (uiop:directory-exists-p (merge-pathnames "scaffolds/" root)))))))
+    (with-temp-project-root (root)
+      (ok (cl-mcp/src/project-scaffold:write-scaffold :name "coalton" :destination "scaffolds")
+          "Common Lisp scaffolds keep their original naming rules"))))
+
 (deftest scaffold-coalton-language-discovery
   (let ((cl-mcp/src/tools/registry::*default-tool-groups* nil))
     (dolist (groups '(("SCAFFOLD") ("SCAFFOLD" "COALTON") ("SCAFFOLD")))

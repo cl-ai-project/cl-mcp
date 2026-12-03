@@ -207,7 +207,12 @@ INVALID-ARGUMENT-ERROR."
              :reason "use coalton or omit language for Common Lisp"))
     (unless (and (tool-group-enabled-p :coalton) (tool-group-enabled-p :scaffold))
       (error 'invalid-argument-error :field "language" :value language
-             :reason "the coalton and scaffold tool groups must both be enabled")))
+             :reason "the coalton and scaffold tool groups must both be enabled"))
+    ;; Shadowing any of these systems would make the generated project depend on itself.
+    (when (or (member name '("coalton" "coalton-asdf" "coalton-compiler") :test #'string=)
+              (string-equal name framework))
+      (error 'invalid-argument-error :field "name" :value name
+             :reason "would shadow a dependency of the generated Coalton project")))
   (with-lock-held (*scaffold-lock*)
     (let ((target (%absolute-scaffold-target *project-root* destination name)))
       (%assert-within-project-root target)
