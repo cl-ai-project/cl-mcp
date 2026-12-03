@@ -15,7 +15,7 @@
                 #:extract-arg
                 #:extract-array-arg
                 #:extract-boolean-arg)
-  (:import-from #:cl-mcp/src/tools/registry #:register-tool)
+  (:import-from #:cl-mcp/src/tools/registry #:register-tool #:tool-group-enabled-p)
   (:import-from #:cl-mcp/src/utils/sanitize
                 #:sanitize-for-json
                 #:sanitize-error-message)
@@ -53,9 +53,12 @@
            :description nil))
     (list
      (destructuring-bind (name &key json-name type required nullable default enum description
-                                    item-type type-error-hint)
+                                    item-type type-error-hint when-group)
          spec
+       (when (and required when-group)
+         (error "Conditionally advertised argument ~A must be optional." name))
        (list :name name
+             :when-group when-group
              :json-name (or json-name (%symbol-to-json-name name))
              :type (or type :string)
              :required required
@@ -139,6 +142,8 @@ ARGS is a list of argument specifications. Each spec can be:
     - required: T if required
     - nullable: T to accept JSON null in addition to the declared type
     - default: Default value (for :boolean only)
+    - when-group: Advertise this optional argument only while the group is enabled.
+      The handler must validate an explicit argument even when it is hidden.
     - enum: List of allowed string values (e.g., '(\"a\" \"b\" \"c\"))
     - item-type: for an :array, the JSON type of its items (default :string)
     - description: Schema description
@@ -169,6 +174,15 @@ Example:
   ;; Intern handler symbols in the caller's package for proper capture
   (let* ((parsed-specs (mapcar #'%parse-arg-spec args))
          (required-names (%collect-required-args parsed-specs))
+         (schema
+           `(let ((properties (make-hash-table :test #'equal)))
+              ,@(loop for spec in parsed-specs
+                      for setter = (%generate-schema-property spec)
+                      collect (if (getf spec :when-group)
+                                  `(when (tool-group-enabled-p ,(getf spec :when-group)) ,setter)
+                                  setter))
+              (make-ht "type" "object" "properties" properties
+                       ,@(when required-names `("required" (vector ,@required-names))))))
          (handler-name (intern (format nil "~A-HANDLER" (string-upcase name)) *package*))
          (descriptor-name (intern (format nil "~A-DESCRIPTOR" (string-upcase name)) *package*))
          ;; Intern id/state/args in caller's package so body can reference them
@@ -179,15 +193,11 @@ Example:
        ;; Descriptor function
        (defun ,descriptor-name ()
          ,(format nil "Return the MCP tool descriptor for ~A." name)
-         (let ((properties (make-hash-table :test #'equal)))
-           ,@(mapcar #'%generate-schema-property parsed-specs)
-           (make-ht "name" ,name
-                    "description" ,(if (stringp description) description `(lambda () ,description))
-                    "inputSchema"
-                    (make-ht "type" "object"
-                             "properties" properties
-                             ,@(when required-names
-                                 `("required" (vector ,@required-names)))))))
+         (make-ht "name" ,name
+                  "description" ,(if (stringp description) description `(lambda () ,description))
+                  "inputSchema" ,(if (some (lambda (spec) (getf spec :when-group)) parsed-specs)
+                                     `(lambda () ,schema)
+                                     schema)))
 
        ;; Handler function
        (defun ,handler-name (,state-sym ,id-sym ,args-sym)
