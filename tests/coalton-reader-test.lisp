@@ -95,3 +95,67 @@
          (refs (gethash "references" (analyze-source source))))
     (ok (equal '(("P" "walk") ("P" "unknown-binding-macro"))
                (map 'list (lambda (r) (list (gethash "package" r) (gethash "name" r))) refs)))))
+
+(deftest malformed-child-shapes-have-original-offsets
+  (dolist (child '("(coalton:define f . 4)" "(coalton:declare f Integer extra)"
+                   "(coalton:define (f . bad) 1)" "(coalton:define-class Thing)"
+                   "(coalton:define-struct S broken)" "(coalton:declare f 42)"
+                   "(coalton:define-class (C :a) (m Integer extra))"
+                   "(coalton:define-class (C :a) (m \"only a docstring\"))"
+                   "(coalton:define-struct S (a 123))"
+                   "(coalton:define f (g . 4))" "invalid"))
+    (let* ((source (format nil "(coalton:coalton-toplevel  ~A  (coalton:define x 0))" child))
+           (result (analyze-source source)))
+      (ok (equal "invalid" (gethash "status" result)))
+      (ok (= (search child source) (gethash "offset" result)))
+      (ok (zerop (length (gethash "forms" result))))))
+  (let ((result (analyze-source "(coalton:coalton-toplevel (coalton:define x 0) . tail)")))
+    (ok (equal "invalid" (gethash "status" result)))
+    (ok (eql 0 (gethash "offset" result)))))
+
+(deftest static-package-and-readtable-provenance
+  (dolist (source '("(named-readtables:in-readtable foreign:standard)"
+                    "(foreign:in-readtable :standard)"
+                    "(named-readtables:in-readtable :standard extra)"
+                    "(defpackage #:app (:use #:unknown)) (cl:in-package #:app)
+(coalton-toplevel (define f 1))"
+                    "(defpackage #:app (:use #:unknown)) (cl:in-package #:app)
+(coalton:coalton-toplevel (coalton:define f 1))"
+                    "(in-package #:elsewhere) (coalton-toplevel (define f 1))"))
+    (ok (equal "unsupported" (gethash "status" (analyze-source source)))))
+  (let* ((source "(named-readtables:in-readtable :standard)
+(defpackage #:demo (:use #:coalton #:coalton-prelude)) (in-package #:demo)
+(coalton-toplevel (define (hello x) (head x)))")
+         (result (analyze-source source)))
+    (ok (equal "ok" (gethash "status" result)))
+    (ok (equal '("COALTON/LIST")
+               (map 'list (lambda (r) (gethash "package" r)) (gethash "references" result)))))
+  (let ((result (analyze-source "(in-package #:elsewhere)
+(coalton:coalton-toplevel (coalton:define elsewhere::f 2))")))
+    (ok (equal "ok" (gethash "status" result)))
+    (ok (equal "ELSEWHERE" (gethash "package" (aref (gethash "forms" result) 0))))))
+
+(deftest suppressed-read-eval-and-forward-references
+  (let* ((*read-sentinel* nil)
+         (source "(defpackage #:app (:use #:coalton)) (in-package #:app)
+#-(and) #.(setf cl-mcp/tests/coalton-reader-test::*read-sentinel* t)
+(coalton-toplevel (define x (later (#+(and) called 1)))
+                  (define (later x) x) (define (called x) x))")
+         (result (analyze-source source)))
+    (ok (equal "ok" (gethash "status" result)))
+    (ok (null *read-sentinel*))
+    (ok (equal '("later" "called")
+               (map 'list (lambda (r) (gethash "name" r)) (gethash "references" result))))
+    (ok (every (lambda (r) (equal (gethash "name" r)
+                                  (subseq source (gethash "start" r) (gethash "end" r))))
+               (gethash "references" result)))))
+
+(deftest mixed-top-level-outline
+  (let* ((source "(cl:defun before () 1)
+(coalton:coalton-toplevel (coalton:define f 1))
+(cl:defvar after t)")
+         (outline (gethash "common_lisp_forms" (analyze-source source))))
+    (ok (equal '("before" "after") (map 'list (lambda (r) (gethash "name" r)) outline)))
+    (ok (equal '("(cl:defun before () 1)" "(cl:defvar after t)")
+               (map 'list (lambda (r) (subseq source (gethash "start" r) (gethash "end" r)))
+                    outline)))))
