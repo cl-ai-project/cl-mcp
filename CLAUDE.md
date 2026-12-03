@@ -96,6 +96,9 @@ in a fresh process (`rove`/`ros`), not the MCP worker you are working in.
 So does a request's lifecycle (`proxy-to-worker`, `cancel-request`, the hooks `worker-rpc` calls,
 and `src/request-lifecycle.lisp`): `property=request-lifecycle-keeps-its-promises`, then run
 `request-lifecycle-test` and `cancel-test` (the latter spawns a worker; fresh process).
+For registration cleanup also run `function=cl-mcp/src/request-lifecycle:unregister-request`
+and check that all three cases ran. For cross-session cancellation run
+`property=cancellation-respects-session-ownership` and the bundle's cancellation law check.
 So do state-loss events (`src/reset-events.lisp`; wherever a worker's end is recorded or told --
 `%mark-worker-crashed`, `kill-worker`, `record-worker-termination`, the pool's crash, release,
 kill and shutdown paths, the proxy's failure results) and object ids (`src/object-registry.lisp`):
