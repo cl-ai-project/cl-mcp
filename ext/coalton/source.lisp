@@ -68,6 +68,14 @@
               (stringp (gethash "name" reference))
               (stringp (gethash "package" reference))))))
 
+(defun %valid-spans-p (records length)
+  (and (vectorp records) (not (stringp records))
+       (every (lambda (record)
+                (and (hash-table-p record)
+                     (let ((start (gethash "start" record)) (end (gethash "end" record)))
+                       (and (integerp start) (integerp end) (< -1 start end (1+ length))))))
+              records)))
+
 (defun index-snapshot (snapshot id)
   "Analyze SNAPSHOT and check every returned source span."
   (let ((index (analyze-snapshot snapshot id)))
@@ -78,7 +86,9 @@
         (unless (and (vectorp forms) (not (stringp forms))
                      (every (lambda (form) (%valid-record-p form text)) forms)
                      (vectorp references) (not (stringp references))
-                     (every (lambda (reference) (%valid-reference-p reference text)) references))
+                     (every (lambda (reference) (%valid-reference-p reference text)) references)
+                     (%valid-spans-p (gethash "common_lisp_forms" index) (length text))
+                     (%valid-spans-p (gethash "coalton_containers" index) (length text)))
           (error "The Coalton reader returned invalid source ranges."))))
     index))
 

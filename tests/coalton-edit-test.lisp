@@ -158,19 +158,22 @@
             (original
               (format nil "(defpackage #:mixed (:use #:cl))~%(in-package #:mixed)~%~
                            (mixed::define value 11)~%~
-                           (coalton:coalton-toplevel (coalton:define value 22))~%"))
+                           (progn (mixed::define wrapped 88))~%~
+                           (coalton:coalton-toplevel (coalton:define value 22)~%~
+                           ~2T(coalton:define wrapped 99))~%"))
             (state (make-state)))
        (ensure-directories-exist config)
        (with-open-file (stream config :direction :output)
          (write-string "{\"version\":1,\"additional_sources\":[\"mixed.lisp\"]}" stream))
        (with-open-file (stream mixed :direction :output)
          (write-string original stream))
-       (flet ((edit (type content)
+       (flet ((edit (type content &optional (name "value"))
                 (dispatch-tool (get-tool-handler "lisp-edit-form") state 109 "lisp-edit-form"
                                (make-ht "file_path" "mixed.lisp" "form_type" type
-                                        "form_name" "value" "operation" "replace"
+                                        "form_name" name "operation" "replace"
                                         "content" content))))
          (ok (gethash "error" (edit "define" "(coalton:define value 33)")))
+         (ok (gethash "error" (edit "define" "(coalton:define wrapped 33)" "wrapped")))
          (ok (equal original (uiop:read-file-string mixed)))
          (ok (gethash "result" (edit "mixed::define" "(mixed::define value 44)")))
          (ok (search "(mixed::define value 44)" (uiop:read-file-string mixed)))

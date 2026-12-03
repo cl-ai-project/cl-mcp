@@ -107,7 +107,8 @@
 (defun %relative-name (path profile)
   (native-path-namestring (uiop:enough-pathname path (profile-root profile))))
 
-(defun %search-form (file source form previous-end next-start scanner kinds include-form collect)
+(defun %search-form (file source form previous-end ordinary-end next-start
+                     scanner kinds include-form collect)
   (let ((type (gethash "type" form))
         (text (gethash "text" form))
         (first-line (gethash "line" form))
@@ -122,7 +123,9 @@
               for line = (subseq source from to)
               ;; Keep anchors and trailing comments in the original line. When
               ;; children share a line, attribute a match by its start column.
-              for left = (if (and previous-end (> previous-end from)) (- start from) 0)
+              for left = (- (max from (or ordinary-end 0)
+                                 (if (and previous-end (> previous-end from)) start from))
+                            from)
               for right = (if (and next-start (<= next-start to))
                               (- next-start from)
                               (1+ (length line)))
@@ -140,10 +143,15 @@
                                    (cons :form-start-byte start) (cons :form-end-byte end)
                                    (when include-form (list (cons :form text))))))))))
 
-(defun %search-snapshot (file source forms pattern case-insensitive kinds include-form collect)
+(defun %search-snapshot (file source index pattern case-insensitive kinds include-form collect)
   (let* ((mixed (string-equal "lisp" (pathname-type file)))
          (scanner (create-scanner pattern :case-insensitive-mode case-insensitive))
          (packages (and mixed (build-package-map source)))
+         (ordinary (coerce (gethash "common_lisp_forms" index) 'list))
+         (forms (gethash "forms" index))
+         (child-index 0)
+         (previous-end nil)
+         (ordinary-end nil)
          (cursor 0)
          (line-offset 0))
     (flet ((ordinary-span (end)
@@ -152,22 +160,27 @@
                                :form-types kinds :include-form include-form :collect collect
                                :content (subseq source cursor end) :character-offset cursor
                                :line-offset line-offset :package-map packages))))
-      ;; Direct children are returned in source order. Search the Common Lisp
-      ;; spans between their containers using the same verified snapshot.
-      (loop with previous-end = nil
-            for form across forms
-            for child-index from 0
-            for next = (when (< (1+ child-index) (length forms))
-                         (gethash "start" (aref forms (1+ child-index))))
-            for start = (gethash "container_start" form)
-            for end = (gethash "container_end" form)
-            when (<= cursor start)
-              do (ordinary-span start)
-                 (incf line-offset (count #\Newline source :start cursor :end end))
-                 (setf cursor end)
-            do (%search-form file source form previous-end next
-                             scanner kinds include-form collect)
-               (setf previous-end (gethash "end" form)))
+      (loop for container across (gethash "coalton_containers" index)
+            for start = (gethash "start" container)
+            for end = (gethash "end" container)
+            do (ordinary-span start)
+               (loop while (and ordinary (<= (gethash "end" (first ordinary)) start))
+                     do (setf ordinary-end (gethash "end" (pop ordinary))))
+               (loop while (< child-index (length forms))
+                     for form = (aref forms child-index)
+                     while (< (gethash "start" form) end)
+                     do (incf child-index)
+                        (let ((next-child (and (< child-index (length forms))
+                                               (gethash "start" (aref forms child-index))))
+                              (next-ordinary (and ordinary (gethash "start" (first ordinary)))))
+                          (%search-form file source form previous-end ordinary-end
+                                        (if (and next-child next-ordinary)
+                                            (min next-child next-ordinary)
+                                            (or next-child next-ordinary))
+                                        scanner kinds include-form collect))
+                        (setf previous-end (gethash "end" form)))
+               (incf line-offset (count #\Newline source :start cursor :end end))
+               (setf cursor end))
       (ordinary-span (length source)))))
 
 (defun %search-selected-file (file pattern case-insensitive kinds include-form collect note)
@@ -179,7 +192,7 @@
       (error 'sb-ext:timeout))
     (cond
       ((equal "ok" (gethash "status" index))
-       (%search-snapshot file (getf snapshot :text) (gethash "forms" index)
+       (%search-snapshot file (getf snapshot :text) index
                          pattern case-insensitive kinds include-form collect))
       (t
        (funcall note file (analysis-message index))

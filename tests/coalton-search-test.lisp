@@ -81,3 +81,16 @@
                    (gethash "match" (aref (gethash "matches" indented) 0)))))
       (ok (null (matched-names unindented)))
       (ok (equal '("gamma") (matched-names neighbor))))))
+
+(deftest coalton-search-keeps-ordinary-hits-out-of-neighboring-children
+  (with-project (root)
+    (%put-file root ".cl-mcp/coalton.json"
+               "{\"version\":1,\"additional_sources\":[\"mixed.lisp\"]}")
+    (%put-file root "mixed.lisp"
+               "(cl:defun ordinary () :unique-marker) (coalton:coalton-toplevel
+  (coalton:define first 1))
+(coalton:coalton-toplevel (coalton:define inner 2)) (cl:defun after () :last-marker)
+(cl:defun beside () :beside-marker) (coalton:coalton-toplevel (coalton:define next 3))")
+    (ok (equal '("after") (matched-names (search-source "last-marker"))))
+    (ok (equal '("beside") (matched-names (search-source "beside-marker"))))
+    (ok (equal '("next") (matched-names (search-source "next" "form_types" #("define")))))))

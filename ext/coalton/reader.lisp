@@ -444,7 +444,7 @@
 
 (defun scan-source (stream)
   (let ((client (make-instance 'index-client)) (known-functions (make-hash-table :test #'equal))
-        (forms nil) (pending nil) (outline nil) (references nil))
+        (forms nil) (pending nil) (outline nil) (containers nil) (references nil))
     (loop for top = (progn (setf *diagnostic-offset* nil)
                            (eclector.parse-result:read client stream nil nil))
           while top
@@ -457,6 +457,8 @@
                ((coalton-head-p head)
                 (unless (proper-source-list-p top)
                   (error "Dotted Coalton container at character ~D." *diagnostic-offset*))
+                (push (make-string-hash-table "start" (node-start top) "end" (node-end top))
+                      containers)
                 (dolist (form (rest items))
                   (let ((record (record-definition form top)))
                     (when record
@@ -485,6 +487,7 @@
           (push reference references))))
     (make-string-hash-table "status" "ok" "forms" (coerce (nreverse forms) 'vector)
                             "common_lisp_forms" (coerce (nreverse outline) 'vector)
+                            "coalton_containers" (coerce (nreverse containers) 'vector)
                             "references" (coerce (nreverse references) 'vector)
                             "reference_coverage" "direct calls in supported expressions")))
 

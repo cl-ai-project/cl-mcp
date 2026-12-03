@@ -106,7 +106,10 @@
     "cl-mcp/tests/tcp-test"
     "cl-mcp/tests/cancel-test"
     "cl-mcp/tests/test-runner-deadline-test"
-    "cl-mcp/tests/worker-fasl-cache-test")
+    "cl-mcp/tests/worker-fasl-cache-test"
+    "cl-mcp/tests/coalton-reader-test"
+    "cl-mcp/tests/coalton-edit-test"
+    "cl-mcp/tests/coalton-search-test")
   "Suites that start worker processes or network servers, or wait out real
 deadlines.  Together they take most of a full run (about twelve of fourteen
 minutes, measured 2026-10-03), so the quick tier leaves them out.
@@ -115,21 +118,20 @@ They are deliberately NOT in this system's :import-from list: run-tests on
 cl-mcp/tests runs the suites that list names, so keeping these out of it is
 what makes that run the quick tier too.  The test-op below still loads and
 compiles them in every tier, so a compile error in one is caught either way,
-and runs them in the full tier.  Running one by name (run-tests, or
-(rove:run :cl-mcp/tests/pool-test)) runs all of it.
+and runs them in the full tier. The Coalton suites run in that tier with
+CL_MCP_TEST_COALTON=1. Running a suite by name runs it independently.
 
 A new suite that spawns workers or servers goes here instead of into the
 :import-from list.")
 
-(defun %coalton-test-suites ()
-  (when (equal (uiop:getenv "CL_MCP_TEST_COALTON") "1")
-    (asdf:load-system "coalton/library")
-    (let ((suites '("cl-mcp/tests/coalton-reader-test"
-                    "cl-mcp/tests/coalton-edit-test"
-                    "cl-mcp/tests/coalton-search-test")))
-      (dolist (suite suites)
-        (asdf:load-system suite))
-      suites)))
+(defun %full-process-tier-suites ()
+  "Select the full tier's process suites, with Coalton when explicitly requested."
+  (if (equal (uiop:getenv "CL_MCP_TEST_COALTON") "1")
+      (progn
+        (asdf:load-system "coalton/library")
+        *process-tier-suites*)
+      (remove-if (lambda (suite) (uiop:string-prefix-p "cl-mcp/tests/coalton-" suite))
+                 *process-tier-suites*)))
 
 (defun test-tier ()
   "Return :FULL when CL_MCP_TEST_TIER is \"full\" (any case), else :QUICK.
@@ -158,7 +160,7 @@ sets the variable to run everything."
     (let* ((tier (test-tier))
            (passed
              (if (eq tier :full)
-                 (rove:run (append quick *process-tier-suites* (%coalton-test-suites)))
+                 (rove:run (append quick (%full-process-tier-suites)))
                  ;; Keep both notices on *ERROR-OUTPUT*: the rove command
                  ;; discards *STANDARD-OUTPUT* while tests run.
                  (flet ((notice ()

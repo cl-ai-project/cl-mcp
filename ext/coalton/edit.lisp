@@ -3,13 +3,14 @@
   (:import-from #:cl-mcp/ext/coalton/source
                 #:checked-snapshot #:index-snapshot #:analysis-message #:coalton-form-type-p)
   (:import-from #:cl-mcp/src/inline-cancel #:inline-request-cancelled)
-  (:import-from #:cl-mcp/src/cst #:make-cst-node #:*standard-readtable*)
+  (:import-from #:cl-mcp/src/cst #:make-cst-node #:parse-top-level-forms #:*standard-readtable*)
+  (:import-from #:cl-mcp/src/package-context #:extract-in-package-name-from-text)
   (:import-from #:cl-mcp/src/fs #:with-file-lock #:fs-write-file)
   (:import-from #:cl-mcp/src/lisp-edit-form
                 #:%resolve-guard-argument #:%attached-comment-start #:%trailing-line-comment-end
                 #:%ends-in-line-comment-p)
   (:import-from #:cl-mcp/src/lisp-edit-form-core
-                #:%normalize-paths #:%strip-name-prefix #:%split-feature-qualified-name
+                #:%normalize-paths #:%find-target #:%strip-name-prefix #:%split-feature-qualified-name
                 #:%skip-blank-and-comments
                 #:%check-edit-guard-pre-parse #:feature-key #:source-newline
                 #:normalize-edit-guard #:check-edit-guard #:edit-guard-conflict-error)
@@ -42,6 +43,28 @@
   (let ((colon (position #\: designator :from-end t)))
     (if colon (subseq designator (1+ colon)) designator)))
 
+(defun %mask-source-span (text span)
+  (loop for offset from (gethash "start" span) below (gethash "end" span)
+        unless (find (char text offset) '(#\Return #\Newline))
+          do (setf (char text offset) #\Space)))
+
+(defun %ordinary-target (snapshot index type name)
+  ;; Apply exactly the legacy selector to the verified Common Lisp portion.
+  ;; Keep source coordinates and package context, and disable readtable changes.
+  (let ((text (copy-seq (getf snapshot :text)))
+        (path (getf snapshot :abs-path))
+        (*read-eval* nil))
+    (loop for container across (gethash "coalton_containers" index)
+          do (%mask-source-span text container))
+    (loop for form across (gethash "common_lisp_forms" index)
+          when (equal "in-readtable" (gethash "type" form))
+            do (%mask-source-span text form))
+    (multiple-value-bind (nodes stopped) (parse-top-level-forms text :source-path path)
+      (when stopped
+        (error "Cannot identify the ordinary Common Lisp target: ~A" stopped))
+      (%find-target nodes type name :text text
+                    :package-name (extract-in-package-name-from-text text)))))
+
 (defun %target (snapshot index type name)
   (unless (coalton-form-type-p type)
     (error "A Coalton edit batch accepts Coalton child form types only."))
@@ -67,15 +90,7 @@
                       (string-equal "lisp" (pathname-type
                                             (uiop:parse-native-namestring
                                              (getf snapshot :abs-path))))
-                      (find-if (lambda (form)
-                                 (and (string-equal type (gethash "type" form))
-                                      (or (null (gethash "name" form))
-                                          (string-equal name-key (gethash "name" form)))
-                                      (or (null feature)
-                                          (equal feature
-                                                 (feature-key (getf snapshot :text)
-                                                              (gethash "start" form))))))
-                               (gethash "common_lisp_forms" index)))))
+                      (%ordinary-target snapshot index type name))))
           (cond
             ((and ordinary matches)
              (error "Ambiguous ~A ~A in a mixed source file. Qualify form_type for the intended language."
