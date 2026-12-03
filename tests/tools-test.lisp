@@ -1080,29 +1080,29 @@
 
 (deftest tools-call-code-find-references-project-only-true
   (testing "tools/call code-find-references with project_only=true filters to project"
-    (let ((req (concatenate 'string
-                 "{\"jsonrpc\":\"2.0\",\"id\":24,\"method\":\"tools/call\","
-                 "\"params\":{\"name\":\"code-find-references\","
-                 "\"arguments\":{\"symbol\":\"cl-mcp/src/log:log-event\",\"project_only\":true}}}")))
-      (let* ((resp (%pjl req))
-             (obj (parse resp))
+    (with-test-project-root
+      (let* ((root (truename cl-mcp/src/project-root:*project-root*))
+             (req (concatenate 'string
+                               "{\"jsonrpc\":\"2.0\",\"id\":24,\"method\":\"tools/call\","
+                               "\"params\":{\"name\":\"code-find-references\","
+                               "\"arguments\":{\"symbol\":\"cl-mcp/src/log:log-event\","
+                               "\"project_only\":true}}}"))
+             (obj (parse (%pjl req)))
              (result (gethash "result" obj)))
         (ok (string= (gethash "jsonrpc" obj) "2.0"))
-        ;; Result should be a hash-table (not an error)
         (ok (hash-table-p result) "Should return a result hash-table")
         (when (hash-table-p result)
           (let ((refs (gethash "refs" result)))
             (ok (arrayp refs))
-            ;; When refs exist, all should be within project.
-            ;; Note: refs may be empty if SBCL xref only has REPL-based entries
-            ;; (pathname "repl-eval"), which are correctly filtered out.
             (ok (every (lambda (ref)
-                         (let ((path (gethash "path" ref)))
-                           (and (stringp path)
-                                (or (search "src/" path)
-                                    (search "tests/" path)))))
-                       (coerce refs 'list))
-                "All refs should be within project")))))))
+                         (let* ((path (gethash "path" ref))
+                                (file (and (stringp path)
+                                           (probe-file
+                                            (merge-pathnames (uiop:parse-native-namestring path)
+                                                             root)))))
+                           (and file (uiop:subpathp file root))))
+                       refs)
+                "All references should resolve to source files within the project")))))))
 
 (deftest tools-call-code-find-references-reports-missing-symbols
   (testing "tools/call code-find-references says a symbol is missing, in its text"
