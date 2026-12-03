@@ -14,6 +14,7 @@
                 #:*fs-read-max-bytes*
                 #:fs-project-directory-names)
   (:import-from #:cl-mcp/src/project-root)
+  (:import-from #:cl-mcp/src/validate)
   (:import-from #:cl-mcp/src/tools/registry #:*enabled-tool-groups* #:get-tool-handler)
   (:import-from #:cl-mcp/src/test-runner
                 #:detect-test-framework)
@@ -425,6 +426,11 @@ callers do not need to reference it."
                   (uiop:subdirectories scaffolds)))))
           (ok (null remnants)))))))
 
+(defmacro with-nested-rove-run (&body body)
+  "Keep the enclosing test's reporter while BODY loads or runs another Rove suite."
+  `(let ((rove/core/stats:*stats* rove/core/stats:*stats*))
+     ,@body))
+
 (deftest scaffold-e2e-load-and-test
   (with-temp-project-root (root)
     ;; The scaffold's CLAUDE.md uses ../../prompts/... which, relative to
@@ -455,7 +461,7 @@ callers do not need to reference it."
              (testing "system loads cleanly"
                (ok (asdf:load-system system-name)))
              (testing "bundled test system loads"
-               (ok (asdf:load-system test-system-name)))
+               (ok (with-nested-rove-run (asdf:load-system test-system-name))))
              (testing "generated main package exists with no dangling exports"
                (let ((pkg (find-package "FOO-LIB-E2E/SRC/MAIN")))
                  (ok pkg)
@@ -578,7 +584,7 @@ callers do not need to reference it."
       (asdf:load-asd asd-path)
       (unwind-protect
            (progn
-             (asdf:load-system "test-op-demo/tests")
+             (with-nested-rove-run (asdf:load-system "test-op-demo/tests"))
              (let* ((system (asdf:find-system "test-op-demo/tests"))
                     (deps (asdf:system-depends-on system))
                     (test-packages
@@ -1102,7 +1108,7 @@ path, and signals rather than silently doing nothing when the call is absent."
                             ;; A tool request runs outside the umbrella TEST-OP's ASDF session.
                             (let ((report (build-run-tests-response
                                            (let ((asdf/session:*asdf-session* nil))
-                                             (cl-mcp/src/test-runner:run-tests system)))))
+                                             (with-nested-rove-run (cl-mcp/src/test-runner:run-tests system))))))
                               (ok (equal "pass" (gethash "verdict" report))
                                   (gethash "text" (elt (gethash "content" report) 0)))
                               (ok (equal framework (gethash "framework" report)))
@@ -1152,7 +1158,7 @@ path, and signals rather than silently doing nothing when the call is absent."
                          ;; tallied into the whole suite's closing summary as
                          ;; "caught N fatal ERROR conditions".
                          (with-compilation-unit (:override t)
-                           (asdf:test-system "rove-red"))
+                           (with-nested-rove-run (asdf:test-system "rove-red")))
                          nil)
                      (error () t)))))
         (ignore-errors (asdf:clear-system "rove-red/tests/main-test"))
