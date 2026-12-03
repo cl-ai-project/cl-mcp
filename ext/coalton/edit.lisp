@@ -6,7 +6,8 @@
   (:import-from #:cl-mcp/src/cst #:make-cst-node #:*standard-readtable*)
   (:import-from #:cl-mcp/src/fs #:with-file-lock #:fs-write-file)
   (:import-from #:cl-mcp/src/lisp-edit-form
-                #:%resolve-guard-argument #:%attached-comment-start #:%trailing-line-comment-end)
+                #:%resolve-guard-argument #:%attached-comment-start #:%trailing-line-comment-end
+                #:%ends-in-line-comment-p)
   (:import-from #:cl-mcp/src/lisp-edit-form-core
                 #:%normalize-paths #:%strip-name-prefix #:%split-feature-qualified-name
                 #:%skip-blank-and-comments
@@ -135,6 +136,29 @@
        (equal (gethash "package" new) (gethash "package" before))
        (equal (gethash "type" new) (gethash "type" before))))
 
+(defun %trivia-between-p (text start end)
+  (let ((gap (subseq text start end)))
+    (= (%skip-blank-and-comments gap 0) (length gap))))
+
+(defun %line-break-at-p (text offset)
+  (or (= offset (length text))
+      (char= (char text offset) #\Newline)
+      (and (< (1+ offset) (length text))
+           (char= (char text offset) #\Return)
+           (char= (char text (1+ offset)) #\Newline))))
+
+(defun %splice-gaps-valid-p (text from to forms)
+  (let ((cursor from))
+    (loop for child in (sort (copy-list forms) #'<
+                             :key (lambda (node) (gethash "start" node)))
+          for next = (max cursor (gethash "start" child))
+          always (and (%trivia-between-p text cursor next)
+                      (setf cursor (gethash "end" child)))
+          finally
+             (return (and (%trivia-between-p text cursor to)
+                          (or (%line-break-at-p text to)
+                              (not (%ends-in-line-comment-p (subseq text cursor to) 0))))))))
+
 (defun %validate-splice (before after proposal-text target start end length min max)
   (unless (equal (gethash "status" after) "ok")
     (error "~A" (analysis-message after)))
@@ -162,14 +186,7 @@
                                    (1- new-end))
                                (<= (gethash "end" node) new-end)))
                         added)
-                 (let ((cursor start))
-                   (loop for child in (sort (copy-list added) #'<
-                                            :key (lambda (node) (gethash "start" node)))
-                         for begin = (max cursor (gethash "start" child))
-                         always (and (>= (%skip-blank-and-comments proposal-text cursor) begin)
-                                     (setf cursor (gethash "end" child)))
-                         finally (return (>= (%skip-blank-and-comments proposal-text cursor)
-                                             new-end)))))
+                 (%splice-gaps-valid-p proposal-text start new-end added))
       (error "Content must contain complete direct children of the same coalton-toplevel."))))
 
 (defun %apply-splice (snapshot index target id start end replacement min max)

@@ -29,27 +29,31 @@
   (let* ((setup (%quicklisp-setup))
          (asd (asdf:system-source-file "cl-mcp"))
          (script (asdf:system-relative-pathname "cl-mcp" "scripts/coalton-source-reader.lisp"))
-         (register (format nil "(progn (asdf:initialize-source-registry
-                                  '(:source-registry (:directory ~S) :inherit-configuration))
-                                (asdf:load-asd ~S))"
-                           (namestring (uiop:pathname-directory-pathname asd))
-                           (namestring asd))))
+         (initialize
+           (format nil "(progn
+                         (asdf:initialize-source-registry
+                          '(:source-registry (:directory ~S) :inherit-configuration))
+                         (asdf:load-asd ~S)
+                         (defparameter cl-user::*coalton-reader-project-root* ~S)
+                         (load ~S))"
+                   (namestring (uiop:pathname-directory-pathname asd))
+                   (namestring asd)
+                   (and *project-root* (native-path-namestring (truename *project-root*)))
+                   (namestring script))))
     (if (member :ros.init *features*)
-        (list "run" "-e" "(require :asdf)"
-              "-e" (format nil "(progn ~A (load ~S))" register (namestring script)))
+        (list "run" "-e" "(require :asdf)" "-e" initialize)
         (append (list "--noinform" "--no-userinit" "--no-sysinit" "--non-interactive"
                       "--eval" "(require :asdf)")
                 (when setup (list "--load" (native-path-namestring setup)))
-                (list "--eval" register "--load" (native-path-namestring script))))))
+                (list "--eval" initialize)))))
 
 (defun %analysis-error (message)
   (make-ht "status" "unsupported" "message" message))
 
 (defun %write-request (path text source snapshot-id)
   (with-open-file (stream path :direction :output :external-format :utf-8)
-    (write-line (encode-json-text (make-ht "text" text "path" source "snapshot_id" snapshot-id
-                                      "project_root" (and *project-root*
-                                                          (native-path-namestring *project-root*)))) stream)))
+    (write-line (encode-json-text (make-ht "text" text "path" source "snapshot_id" snapshot-id))
+                stream)))
 
 (defun %read-response (path snapshot-id)
   ;; The child emits one bounded response containing source spans and diagnostics.

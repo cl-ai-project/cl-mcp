@@ -13,6 +13,7 @@
   (:import-from #:cl-mcp/src/lisp-edit-form-core
                 #:+edit-guard-version+ #:edit-guard-conflict-error #:edit-guard-conflict)
   (:import-from #:cl-mcp/src/fs-read #:fs-resolve-read-path)
+  (:import-from #:cl-mcp/src/log #:log-event)
   (:import-from #:cl-mcp/src/proxy #:*use-worker-pool*)
   (:import-from #:cl-mcp/src/system-loader #:*coalton-load-profile*)
   (:import-from #:cl-mcp/src/state #:protocol-version)
@@ -204,18 +205,24 @@
               response)))))))
 
 (defun %metadata-after-load (handler state id args profile)
-  (let* ((*coalton-load-profile* (profile-request profile))
-         (response (funcall handler state id args))
+  (let* ((request (profile-request profile))
+         (response (let ((*coalton-load-profile* request))
+                     (funcall handler state id args)))
          (data (%result-payload response))
          (publication (and data (gethash "_coalton_metadata" data))))
     (when data (remhash "_coalton_metadata" data))
     (when (and data (not *use-worker-pool*) (equal (gethash "status" data) "loaded"))
       (setf publication
-            (ignore-errors
-              (asdf:load-system "cl-mcp/ext/coalton/runtime")
-              (uiop:symbol-call :cl-mcp/ext/coalton/runtime
-                                :registered-metadata *coalton-load-profile*))))
-    (publish-metadata state profile *coalton-load-profile* publication)
+            (handler-case
+                (progn
+                  (asdf:load-system "cl-mcp/ext/coalton/runtime")
+                  (uiop:symbol-call :cl-mcp/ext/coalton/runtime
+                                    :registered-metadata request (profile-root profile)))
+              (error (condition)
+                (log-event :debug "coalton.metadata-unavailable"
+                           "reason" (sanitize-error-message condition))
+                nil))))
+    (publish-metadata state profile request publication)
     response))
 
 (defun %dispatch-profile (handler state id name args profile)

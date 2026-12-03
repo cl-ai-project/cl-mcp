@@ -1,7 +1,7 @@
 (in-package #:cl-user)
 
 (defun coalton-reader-system-searchers (project)
-  "Limit source analysis to installed ASDF definitions outside PROJECT."
+  "Resolve installed ASDF definitions through known local searchers."
   (let* ((server (asdf:registered-system "cl-mcp"))
          (server-asd (and server (probe-file (asdf:system-source-file server)))))
     (labels ((installed-dist-system (name)
@@ -24,27 +24,32 @@
                  (let ((found (funcall searcher name)))
                    (when (allowed found name) found)))))
       (loop for searcher in asdf:*system-definition-search-functions*
-            for name = (and (symbolp searcher) (symbol-name searcher))
-            unless (equal name "ROSWELL-INSTALLABLE-SEARCHER")
-              collect (guard (if (equal name "SYSTEM-DEFINITION-SEARCHER")
-                                 #'installed-dist-system searcher))))))
+            for key = (and (symbolp searcher) (symbol-package searcher)
+                           (list (package-name (symbol-package searcher)) (symbol-name searcher)))
+            when (equal key '("QL-DIST" "SYSTEM-DEFINITION-SEARCHER"))
+              collect (guard #'installed-dist-system)
+            when (member key '(("ASDF/PACKAGE-INFERRED-SYSTEM" "SYSDEF-PACKAGE-INFERRED-SYSTEM-SEARCH")
+                               ("ASDF/SYSTEM-REGISTRY" "SYSDEF-CENTRAL-REGISTRY-SEARCH")
+                               ("ASDF/SYSTEM-REGISTRY" "SYSDEF-SOURCE-REGISTRY-SEARCH")
+                               ("QUICKLISP-CLIENT" "LOCAL-PROJECTS-SEARCHER")
+                               ("ROSWELL.UTIL" "LOCAL-PROJECTS-SEARCHER"))
+                         :test #'equal)
+              collect (guard searcher)))))
 
 (defun coalton-source-request ()
   "Read one source snapshot and write an analysis response."
-  (let ((response-stream *standard-output*))
+  (let ((response-stream *standard-output*)
+        (project (and *coalton-reader-project-root*
+                      (uiop:ensure-directory-pathname
+                       (uiop:parse-native-namestring *coalton-reader-project-root*)))))
     (let ((*standard-output* *error-output*)
-          (*trace-output* *error-output*))
+          (*trace-output* *error-output*)
+          (asdf:*system-definition-search-functions* (coalton-reader-system-searchers project)))
       (asdf:load-system "cl-mcp/src/utils/sanitize")
       (let* ((request (uiop:symbol-call :cl-mcp/src/utils/sanitize :decode-json-text
                                        (read-line)))
              (source (gethash "text" request))
              (path (gethash "path" request))
-             (root (gethash "project_root" request))
-             (asdf:*system-definition-search-functions*
-               (coalton-reader-system-searchers
-                (and (stringp root)
-                     (uiop:ensure-directory-pathname
-                      (truename (uiop:parse-native-namestring root))))))
              (response
                (handler-case
                    (progn

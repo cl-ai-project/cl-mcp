@@ -3,6 +3,8 @@
   (:import-from #:cl-mcp/ext/coalton/profile #:metadata-for #:profile-root #:project-sources)
   (:import-from #:cl-mcp/ext/coalton/process #:*source-deadline*)
   (:import-from #:cl-mcp/ext/coalton/source #:checked-snapshot #:index-snapshot #:analysis-message)
+  (:import-from #:cl-mcp/src/inline-cancel #:inline-request-cancelled)
+  (:import-from #:cl-mcp/src/utils/sanitize #:sanitize-error-message)
   (:import-from #:cl-mcp/src/code-refs-core #:build-references-report)
   (:import-from #:cl-mcp/src/tools/helpers
                 #:make-ht #:text-content #:extract-arg #:extract-boolean-arg)
@@ -49,11 +51,9 @@
     (when type
       (let* ((observed (gethash "observed_digest" source))
              (current (getf snapshot :digest))
-             (compiled (gethash "compiled_digest" source))
-             (freshness (cond ((and (stringp compiled) (equal current compiled)) "current")
-                              ((and (stringp current) (stringp observed)
-                                    (not (equal observed current))) "stale")
-                              (t "unverified"))))
+             (freshness (if (and (stringp current) (stringp observed)
+                                 (not (equal observed current)))
+                            "stale" "unverified")))
         (make-ht "display" (gethash "display" type)
                  "freshness" freshness "origin" "worker-load")))))
 
@@ -142,10 +142,22 @@
                                     display path line)))
         payload))))
 
+(defun %indexed-source (path id)
+  (handler-case
+      (let* ((snapshot (checked-snapshot path))
+             (index (index-snapshot snapshot id)))
+        (if (equal (gethash "status" index) "ok")
+            (values snapshot index nil)
+            (values nil nil (analysis-message index))))
+    (inline-request-cancelled (condition) (error condition))
+    (error (condition) (values nil nil (sanitize-error-message condition)))))
+
 (defun navigation-result (state profile tool id args)
   "Return TOOL's payload for an unambiguous Coalton symbol in PROFILE."
   (multiple-value-bind (name package) (%query-name args)
-    (unless (and name package) (return-from navigation-result nil))
+    (unless (and name package
+                 (not (member package '("CL" "COMMON-LISP" "KEYWORD") :test #'string-equal)))
+      (return-from navigation-result nil))
     (let ((limit (and (equal tool "code-find-references")
                       (or (extract-arg args "limit" :type :integer) 50))))
       (when (and limit (not (plusp limit))) (return-from navigation-result nil))
@@ -159,15 +171,13 @@
               (push "The Coalton source scan reached its deadline." notes)
               (return))
             (when (funcall accept path)
-              (let* ((snapshot (checked-snapshot path))
-                     (index (index-snapshot snapshot id)))
-                (if (equal (gethash "status" index) "ok")
+              (multiple-value-bind (snapshot index problem) (%indexed-source path id)
+                (if index
                     (progn
                       (push (list path snapshot index) indexes)
                       (loop for form across (%definitions index name package)
                             do (push (list path snapshot form) definitions)))
-                    (push (format nil "Skipped ~A (~A)." (%relative-path path profile)
-                                  (analysis-message index))
+                    (push (format nil "Skipped ~A (~A)." (%relative-path path profile) problem)
                           notes)))))
           (when (and (null definitions) (equal tool "code-find"))
             (return-from navigation-result

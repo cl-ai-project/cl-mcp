@@ -116,6 +116,13 @@
                                     :request request :data data))
             (remhash *current-session-id* entries))))))
 
+(defun %same-source-selection-p (left right)
+  (every (lambda (key)
+           (let ((a (gethash key left))
+                 (b (gethash key right)))
+             (and (= (length a) (length b)) (every #'string= a b))))
+         '("systems" "additional_sources")))
+
 (defun %published-data (state profile)
   (let ((generation (%worker-generation))
         (request (profile-request profile)))
@@ -125,10 +132,7 @@
         (when (and generation record
                    (equal generation (publication-worker record))
                    (equal (profile-root profile) (publication-root record))
-                   (equalp (gethash "systems" request)
-                           (gethash "systems" (publication-request record)))
-                   (equalp (gethash "additional_sources" request)
-                           (gethash "additional_sources" (publication-request record))))
+                   (%same-source-selection-p request (publication-request record)))
           (publication-data record))))))
 
 (defun metadata-for (state profile path)

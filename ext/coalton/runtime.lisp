@@ -6,7 +6,6 @@
   (:import-from #:cl-mcp/src/source-snapshot #:read-source-snapshot)
   (:import-from #:cl-mcp/src/utils/paths #:native-path-namestring)
   (:import-from #:cl-mcp/src/tools/helpers #:make-ht #:json-bool)
-  (:import-from #:cl-mcp/worker #:register-worker-handler)
   (:export #:registered-metadata))
 
 (in-package #:cl-mcp/ext/coalton/runtime)
@@ -70,9 +69,10 @@
          name-env)))
     types))
 
-(defun registered-metadata (profile)
+(defun registered-metadata (profile &optional (project-root *project-root*))
   "Return name, type, and path observations for authorized registered sources."
-  (let ((root (and *project-root* (uiop:ensure-directory-pathname (truename *project-root*)))))
+  (let* ((root (and project-root (uiop:ensure-directory-pathname (truename project-root))))
+         (*project-root* root))
     (when root
       (multiple-value-bind (paths complete) (%source-paths root profile)
         (let ((types (ignore-errors (%type-metadata paths))))
@@ -96,5 +96,3 @@
                                      "observed_digest" (getf snapshot :digest)
                                      "types" (coerce entries 'vector))))
                         paths)))))))
-
-(register-worker-handler "worker/coalton-metadata" #'registered-metadata)

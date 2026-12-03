@@ -1,6 +1,9 @@
 (defpackage #:cl-mcp/tests/coalton-edit-test
   (:use #:cl #:rove)
   (:import-from #:cl-mcp/ext/coalton/edit #:edit-source #:%commit)
+  (:import-from #:cl-mcp/ext/coalton/process #:analyze-snapshot #:*source-deadline* #:deadline-after)
+  (:import-from #:cl-mcp/src/state #:*current-session-id*)
+  (:import-from #:cl-mcp/src/inline-cancel #:cancel-inline-request #:inline-request-cancelled)
   (:import-from #:cl-mcp/src/lisp-edit-form-core #:edit-guard-conflict-error)
   (:import-from #:cl-mcp/src/source-snapshot #:read-source-snapshot)
   (:import-from #:cl-mcp/src/project-root #:*project-root*)
@@ -100,3 +103,41 @@
            (ok (= 1 (count :conflict outcomes)))
            (ok (or (equal saved (concatenate 'string source "; left"))
                    (equal saved (concatenate 'string source "; right"))))))))))
+
+(deftest coalton-replacement-cannot-comment-out-a-sibling
+  (%example
+   (lambda (path source)
+     (declare (ignore source))
+     (let ((text (format nil "(defpackage #:sample (:use #:cl #:coalton))~%~
+                              (in-package #:sample)~%~
+                              (coalton:coalton-toplevel~%~
+                              ~2T(define one 1) (define-instance (Eq Demo) (define (== a b) True))~%~
+                              )~%")))
+       (with-open-file (stream path :direction :output :if-exists :supersede)
+         (write-string text stream))
+       (ok (signals (edit-source "lisp-edit-form" path 107
+                                 (make-ht "file_path" "sample.ct" "form_type" "define"
+                                          "form_name" "one" "operation" "replace"
+                                          "content" "(define one 2) ;"))))
+       (ok (equal text (uiop:read-file-string path)))))))
+
+(deftest coalton-analysis-cancellation-keeps-the-caller-running
+  (%example
+   (lambda (path source)
+     (declare (ignore source))
+     (let* ((snapshot (read-source-snapshot path))
+            (root *project-root*)
+            (session (symbol-name (gensym "COALTON-CANCEL-")))
+            (id 108)
+            (request
+              (sb-thread:make-thread
+               (lambda ()
+                 (let ((*project-root* root)
+                       (*current-session-id* session)
+                       (*source-deadline* (deadline-after 3)))
+                   (handler-case (analyze-snapshot snapshot id)
+                     (inline-request-cancelled () :cancelled)))))))
+       (ok (loop repeat 100
+                 when (cancel-inline-request session id) return t
+                 do (sleep 0.01)))
+       (ok (eq :cancelled (sb-thread:join-thread request :timeout 4 :default :timed-out)))))))

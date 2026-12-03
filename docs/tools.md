@@ -2189,8 +2189,10 @@ the project profile. Set the generated directory as the project root and
 use `load-system`, `repl-eval`, and `run-tests` for that project.
 
 Run the optional `cl-mcp/tests/coalton-reader-test` suite in an image with
-`coalton/library` loaded. `cl-mcp/tests/coalton-edit-test` exercises the
-separate reader process using the server installation's Coalton.
+`coalton/library` loaded. The optional `cl-mcp/tests/coalton-edit-test` and
+`cl-mcp/tests/coalton-search-test` suites exercise the separate reader process
+using the server installation's Coalton. Set `CL_MCP_TEST_COALTON=1` to include
+these suites in the full ASDF test tier.
 
 ### Group `cl-spec`
 

@@ -121,6 +121,16 @@ and runs them in the full tier.  Running one by name (run-tests, or
 A new suite that spawns workers or servers goes here instead of into the
 :import-from list.")
 
+(defun %coalton-test-suites ()
+  (when (equal (uiop:getenv "CL_MCP_TEST_COALTON") "1")
+    (asdf:load-system "coalton/library")
+    (let ((suites '("cl-mcp/tests/coalton-reader-test"
+                    "cl-mcp/tests/coalton-edit-test"
+                    "cl-mcp/tests/coalton-search-test")))
+      (dolist (suite suites)
+        (asdf:load-system suite))
+      suites)))
+
 (defun test-tier ()
   "Return :FULL when CL_MCP_TEST_TIER is \"full\" (any case), else :QUICK.
 
@@ -148,7 +158,7 @@ sets the variable to run everything."
     (let* ((tier (test-tier))
            (passed
              (if (eq tier :full)
-                 (rove:run (append quick *process-tier-suites*))
+                 (rove:run (append quick *process-tier-suites* (%coalton-test-suites)))
                  ;; Keep both notices on *ERROR-OUTPUT*: the rove command
                  ;; discards *STANDARD-OUTPUT* while tests run.
                  (flet ((notice ()
