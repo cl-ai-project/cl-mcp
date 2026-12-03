@@ -3,7 +3,6 @@
 (defpackage #:cl-mcp/src/cst
   (:use #:cl)
   (:import-from #:eclector.parse-result
-                #:parse-result-client
                 #:make-expression-result
                 #:make-skipped-input-result)
   (:import-from #:cl-mcp/src/package-context
@@ -595,7 +594,7 @@ character ). Remove the extra \")\" (lisp-check-parens reports its line and colu
              required)))))
 
 (eval-when (:compile-toplevel :load-toplevel :execute)
-  (defmethod make-expression-result ((client parse-result-client)
+  (defmethod make-expression-result ((client source-parse-client)
                                      result children source)
     (declare (ignore client))
     (destructuring-bind (start . end) source
@@ -608,7 +607,7 @@ character ). Remove the extra \")\" (lisp-check-parens reports its line and colu
                      :end-line (%pos->line end))))
 
   #+cl-mcp-eclector-skipped-has-children
-  (defmethod make-skipped-input-result ((client parse-result-client)
+  (defmethod make-skipped-input-result ((client source-parse-client)
                                         stream reason children source)
     (declare (ignore client stream children))
     (destructuring-bind (start . end) source
@@ -621,7 +620,7 @@ character ). Remove the extra \")\" (lisp-check-parens reports its line and colu
                      :end-line (%pos->line end))))
 
   #-cl-mcp-eclector-skipped-has-children
-  (defmethod make-skipped-input-result ((client parse-result-client)
+  (defmethod make-skipped-input-result ((client source-parse-client)
                                         stream reason source)
     (declare (ignore client stream))
     (destructuring-bind (start . end) source
