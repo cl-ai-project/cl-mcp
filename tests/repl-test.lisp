@@ -299,9 +299,8 @@ remove everything again."
          (ok (search "COMPILE-FILE-ERROR" (getf error-context :condition-type)))
          (ok (search "called with three arguments" stderr)
              "the warning's text is still in stderr")
-         ;; Printed when repl-eval's compilation unit ends, which it now does
-         ;; before stderr is read; the error is caught inside that unit, so
-         ;; only ASDF's unit is aborted and the count is plain ASDF's.
+         ;; repl-eval closes its compilation unit before reading stderr. The
+         ;; inner handler catches ASDF's error, so the count comes from ASDF.
          (ok (search "caught 1 fatal ERROR condition" stderr)
              (format nil "the compilation unit's trailer is in stderr: ~A" stderr)))))))
 

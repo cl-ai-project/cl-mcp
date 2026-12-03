@@ -7,26 +7,20 @@ exec ros -Q -- $0 "$@"
   (ros:ensure-asdf)
   (require :sb-posix)
   (require :sb-cover)
-  ;; ここでの quickload は計装済みキャッシュ隔離(setup-isolated-cache)より前に走るので
-  ;; 通常のキャッシュに fasl を残すが、instrumentation はまだ宣言されていない
-  ;; (store-coverage-data は run-smoke/run-full 内で initialize される)。
-  ;; つまりこの rove fasl は非計装であり、どのみち置かれる場所に置かれるだけで
-  ;; 計測結果に影響しない。先に計装を宣言してからここを動かすよう「修正」しないこと。
+  ;; Load Rove before enabling instrumentation so its FASLs can use the ordinary cache.
   #+quicklisp (ql:quickload '(:rove) :silent t))
 
 (defpackage :ros.script.coverage
   (:use :cl))
 (in-package :ros.script.coverage)
 
-;;; cl-mcp のテストカバレッジを sb-cover で実測するドライバ。
+;;; Measure cl-mcp test coverage with SB-COVER.
 ;;;
-;;; 使い方（リポジトリのルートから実行する）:
-;;;   ./scripts/coverage.ros --smoke   既知の答えで計測パイプラインを検算する（約4〜6分。
-;;;                                    毎回キャッシュを空にしてから計測するため）
-;;;   ./scripts/coverage.ros           全スイートを process tier 込みで計装実行する
-;;;                                    （2026-10-07 の実測で約11分。初回は約20〜30分）
+;;; Run from the repository root.
+;;;   ./scripts/coverage.ros --smoke   Check the coverage pipeline against a known baseline.
+;;;   ./scripts/coverage.ros           Measure all suites, including the process tier.
 ;;;
-;;; ワーカー子プロセス内の実行は計測できない。盲点は scripts/coverage-scope.md を見ること。
+;;; Child worker processes are outside the measurement. See scripts/coverage-scope.md.
 
 (defun repo-root ()
   "カレントディレクトリをリポジトリのルートとして返す。ルートでなければエラーにする。"
@@ -119,9 +113,9 @@ HTML レポートの数字と必ず一致する。"
   (proclaim '(optimize sb-cover:store-coverage-data))
   (asdf:load-system :cl-mcp/src/utils/strings :force t)
   (proclaim '(optimize (sb-cover:store-coverage-data 0)))
-  (asdf:load-system :cl-mcp/tests/utils-strings-test)
-  (rove:run :cl-mcp/tests/utils-strings-test)
-  ;; report がカバレッジ記録を最新化するので、集計より先に呼ぶ必要がある。
+  (asdf:load-system :cl-mcp/tests/utils/strings-test)
+  (rove:run :cl-mcp/tests/utils/strings-test)
+  ;; SB-COVER:REPORT updates the coverage records used by COLLECT-FILE-COVERAGE.
   (sb-cover:report (merge-pathnames "coverage/smoke/" root))
   (let* ((file (namestring (truename (merge-pathnames "src/utils/strings.lisp" root))))
          (expected '(18 21 4 4))
@@ -257,10 +251,7 @@ force しない** ので、src のほとんどはキャッシュ済み fasl が�
           (sort (loop for path in (directory (merge-pathnames "**/*.lisp" src))
                       for name = (file-namestring path)
                       for relative = (enough-namestring path src)
-                      ;; Emacs のロックシンボリックリンク(.#foo.lisp)やバックアップ
-                      ;; ファイル(foo.lisp~)を拾うと不正なシステム名になり全体が
-                      ;; 落ちる。実害は「即座に失敗する」だけだが、除外できるものは
-                      ;; 除外する。
+                      ;; Editor lock and backup files have no corresponding ASDF systems.
                       unless (or (uiop:string-prefix-p ".#" name)
                                  (uiop:string-suffix-p name "~"))
                       collect (format nil "cl-mcp/src/~A"
@@ -282,36 +273,22 @@ cl-mcp.asd が :depends-on に新しい依存を追加したときに黙って d
 (defun run-full (root cache)
   "src 全体を計装し、全テストスイートを回してサマリを書き出す。"
   (clear-coverage-cache cache)
-  ;; 1. 依存ライブラリだけを計装なしでロードする。
-  ;;
-  ;;    ここで :cl-mcp 自体をロードしてはならない。cl-mcp のファイルが一度
-  ;;    非計装でコンパイル・ロードされると、後の計装コンパイルの時点で
-  ;;    パッケージも defvar も既に存在してしまい、定義系トップレベルフォーム
-  ;;    （defpackage, in-package, declaim, defvar, defparameter, defclass,
-  ;;    define-condition, defstruct）の初回定義経路が二度と実行されない。
-  ;;    その結果それらが一律に未カバーとして数えられる。実測では約 323 フォーム、
-  ;;    全体の 1.35% にあたるが、小さいファイルでは支配的になり、
-  ;;    ロジックが 100% テストされている core.lisp が 33.3% と表示されていた。
+  ;; Load third-party dependencies before instrumentation. Defer cl-mcp's first
+  ;; load so SB-COVER can record the initial execution of its definitions.
   (dolist (system (third-party-dependencies))
     (asdf:load-system system))
-  ;; 2. 計装 ON にして cl-mcp 自身のシステムだけを強制再コンパイルする。
   (let ((systems (cl-mcp-source-systems root)))
     (proclaim '(optimize sb-cover:store-coverage-data))
     (asdf:load-system "cl-mcp" :force systems)
-    ;; :cl-mcp の依存グラフから到達しないファイルを拾う。キャッシュは空なので
-    ;; ここで初めてコンパイルされ、計装が乗る。
+    ;; Load modules outside the default cl-mcp dependency graph while
+    ;; instrumentation is enabled. The empty cache makes ASDF compile them.
     (dolist (system systems)
       (asdf:load-system system))
     (proclaim '(optimize (sb-cover:store-coverage-data 0))))
-  ;; ここで :force を付けてはならない。src が計装なしで再コンパイルされ、
-  ;; 直前の計装が丸ごと無駄になる。
+  ;; Load the tests without :FORCE to reuse the instrumented FASLs.
   (asdf:load-system :cl-mcp/tests)
-  ;; テストが赤でも計測は続ける。赤いテストは Rove 自身が捕捉して nil を返すので、
-  ;; ここまで error が届くことはない。ここに届く error が意味するのは「テストが
-  ;; 落ちた」ではなく「~56 個のテストパッケージを回る rove:run そのものが測定経路の
-  ;; 異常で中断した」ことである。その場合は残りのパッケージが一つも走っていないので、
-  ;; 部分データで docs/coverage-summary.md を上書きしてはならない。書かずに
-  ;; 非ゼロで終了する。
+  ;; Rove returns NIL for test failures, and their execution still counts.
+  ;; An error escaping ROVE:RUN leaves the measurement incomplete, so keep the existing report.
   (let ((test-run-error
           (handler-case (progn (rove:run (test-package-names)) nil)
             (error (condition) condition))))
@@ -327,11 +304,7 @@ cl-mcp.asd が :depends-on に新しい依存を追加したときに黙って d
     (when (null rows)
       (error 'coverage-adapter-error
              :detail "src 配下のファイルが 1 つも計測されていない"))
-    ;; --smoke と同じ既知の答えで検算してから書き出す。--smoke は third-party の
-    ;; 事前ロードをスキップし、システムを1つだけ force し、別ディレクトリに書き出す
-    ;; ので run-full 固有の計装経路(third-party-dependencies の分離ロード、
-    ;; cl-mcp-source-systems の一括 force)そのものは検算していない。過去2回の
-    ;; 数値ドリフトはまさにここで起きた。
+    ;; Check the known coverage counts before publishing the full-run report.
     (let* ((expected '(18 21 4 4))
            (known-row (find "src/utils/strings.lisp" rows :key #'first :test #'string=))
            (actual (and known-row (rest known-row))))

@@ -362,9 +362,7 @@ budget pressure a real response is under."
 
 (deftest backtrace-text-carries-each-frames-locals
   (testing "a frame's locals reach content[].text, not only the JSON"
-    ;; They used to reach the response as error_context.frames[].locals alone,
-    ;; which a client rendering content[].text never sees -- so
-    ;; locals_preview_frames and its companions produced nothing observable.
+    ;; Clients that render content[].text rely on the backtrace text for locals.
     (let ((text (%response-text
                  (list :error t
                        :condition-type "SIMPLE-ERROR"

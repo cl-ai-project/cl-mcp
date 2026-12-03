@@ -1,7 +1,7 @@
 ;;;; specs/pool-ownership.lisp
 ;;;;
-;;;; Properties of the worker pool's ownership (Phase 4A): which worker the pool
-;;;; holds, lends, takes back and ends, over generated operation sequences.
+;;;; Properties of which workers the pool holds, lends, takes back and ends
+;;;; over generated operation sequences.
 ;;;; The real pool runs every operation -- GET-OR-ASSIGN-WORKER,
 ;;;; RELEASE-SESSION, KILL-SESSION-WORKER, the health check, crash recovery,
 ;;;; replenishment, SHUTDOWN-POOL, INITIALIZE-POOL -- with workers that are not
@@ -19,11 +19,10 @@
 ;;;; Verified domain: sequential operation sequences of up to 30 operations
 ;;;; over four sessions, with process deaths, RPC timeouts marking a worker
 ;;;; crashed, injected spawn failures, shutdowns and restarts, at two pool
-;;;; sizings.  Not covered: operations that overlap in time (4D; the one
-;;;; ordering that 4A fixes, a spawn completing after a shutdown, is a fixed
-;;;; case in tests/pool-ownership-test.lisp), real processes (fixed cases
-;;;; there too), the runtime-init owner, reset notifications and the circuit
-;;;; breaker (4C).
+;;;; sizings. specs/concurrency.lisp covers overlapping operations.
+;;;; tests/pool-ownership-test.lisp checks real processes and a spawn that
+;;;; completes after shutdown. The generated sequences exclude runtime-init
+;;;; ownership, reset notifications and the circuit breaker.
 
 (defpackage #:cl-mcp/specs/pool-ownership
   (:use #:cl)

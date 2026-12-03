@@ -50,7 +50,8 @@ per-file subsystems that only `:force :all` reaches.)
 **Linting** (required before commit; the same globs the Lint CI job runs, tests included):
 ```bash
 mallet *.lisp ext/*.lisp ext/*/*.lisp src/*.lisp src/*/*.lisp \
-  tests/*.lisp tests/fixtures/*.lisp specs/*.lisp scripts/*.lisp
+  tests/*.lisp tests/{fixtures,tools,utils}/*.lisp \
+  specs/*.lisp specs/{tools,utils}/*.lisp scripts/*.lisp
 ```
 
 **Contracts on cl-mcp's own code** (`cl-mcp/specs`, opt-in, see `docs/specs.md`): when a change
@@ -80,7 +81,8 @@ steps, then `check-routing-test`; run the real-cl-spec suites only in a process 
 `%describe-function-spec` in `src/spec-adapter-report.lisp`): `symbol=`, then `property=`, and
 run `spec-inspection-test`. So does the response layer (the four
 `build-spec-*-response` in `src/tools/spec-response-builders.lisp`): `symbol=`, then
-`property=`, and run `spec-responses-test` and `spec-response-builders-test`; a change to the
+`property=`, and run `tools/spec-response-builders-scenarios-test` and
+`tools/spec-response-builders-test`. A change to the
 replay line or to a JSON field also needs `spec-responses-specs-test` in its own process.
 A change to how a worker's result reaches the client (the parse in `src/worker-client.lisp`,
 `proxy-to-worker`/`with-proxy-dispatch`, or the encoder in `src/protocol.lisp`) needs

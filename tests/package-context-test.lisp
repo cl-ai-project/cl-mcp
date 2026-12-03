@@ -235,11 +235,8 @@ without the test waiting out the one-second margin."
                   "once readable, its package is found"))))))))
 
 (deftest discover-package-spec-reads-only-files-that-changed
-  ;; Issue #323: every lookup for a package defined in another file read the
-  ;; header forms of the whole project, 2.5 to 5.4 seconds per lisp-read-file
-  ;; on a real tree.  A file is now read again only when its stamp moved, or
-  ;; when its times are not yet in the past -- a second edit within the same
-  ;; second would not move them.
+  ;; Reuse cached headers for files with unchanged timestamps in the past.
+  ;; A second edit within the current second can leave the timestamp unchanged.
   (call-with-temp-project
    (lambda (root)
      (let ((defining (write-source root "src/package.lisp"

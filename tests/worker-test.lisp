@@ -1459,11 +1459,8 @@ writes) rather than raw with-open-file."
 
 (deftest worker-build-env-writes-a-root-the-worker-can-parse-back
   (testing "MCP_PROJECT_ROOT survives the parent-to-worker handoff with brackets"
-    ;; The parent writes this variable and the worker reads it: one protocol,
-    ;; two files.  It used to be NAMESTRING out and ENSURE-DIRECTORY-PATHNAME
-    ;; back, which cancelled only because both went through the pathname
-    ;; reader.  This pins the pair, so changing one side alone fails here
-    ;; instead of leaving a literal backslash in the worker's root.
+    ;; Exercise both ends of the root handoff. A bracketed directory exposes
+    ;; any disagreement between the parent's encoding and the worker's reader.
     (let* ((dir (uiop:parse-native-namestring "/tmp/cl-mcp-envroot[br]/"
                                               :ensure-directory t))
            (cl-mcp/src/project-root:*project-root* dir)

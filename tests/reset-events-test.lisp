@@ -1,10 +1,9 @@
 ;;;; tests/reset-events-test.lisp
 ;;;;
-;;;; Fixed cases for state-loss events (Phase 4C): the ledger's own rules,
-;;;; the sequences behind each defect 4C fixed, orderings fixed with a held
-;;;; fake worker, and the checks of specs/reset-fixtures.lisp run against
-;;;; deliberately wrong implementations -- a check that cannot fail proves
-;;;; nothing.  The generated properties are specs/reset-events.lisp.
+;;;; Fixed cases for state-loss events cover the event ledger and orderings
+;;;; held with a fake worker. The suite also checks that specs/reset-fixtures.lisp
+;;;; catches deliberately wrong implementations. The generated properties
+;;;; are in specs/reset-events.lisp.
 
 (defpackage #:cl-mcp/tests/reset-events-test
   (:use #:cl)

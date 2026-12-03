@@ -314,14 +314,8 @@
 
 (deftest deadline-does-not-mistake-the-runs-own-timeout-for-its-own
   (testing "an SB-EXT:TIMEOUT raised by the suite is an error, not a deadline breach"
-    ;; The deadline used to be enforced with SB-EXT:WITH-TIMEOUT, whose
-    ;; condition is exactly what a suite raises when it exercises timeout
-    ;; behaviour -- and this repo ships such suites (tests/timeout-test,
-    ;; tests/pool-test).  The two were indistinguishable, so a suite that let
-    ;; one escape a test was reported as "timed out after 300 seconds",
-    ;; failed:1, duration 300000 ms, with advice to kill the worker.  The
-    ;; deadline is now a throw to a tag private to the call, which no
-    ;; condition can impersonate.
+    ;; Suites can exercise SB-EXT:WITH-TIMEOUT themselves. The runner's
+    ;; deadline uses a private throw tag and reports suite timeouts as errors.
     (multiple-value-bind (result status)
         (call-with-test-run-deadline
          (lambda () (sb-ext:with-timeout 0.05 (sleep 5)))

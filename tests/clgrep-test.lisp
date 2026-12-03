@@ -106,9 +106,6 @@
 
 (deftest clgrep-search-filters-by-form-type-vector
   (testing "clgrep-search filters by form-types when passed as vector (JSON array)"
-    ;; This test verifies the fix for the bug where JSON arrays (parsed as vectors
-    ;; by yason) were not handled by %parse-form-types, causing the filter to be
-    ;; silently ignored.
     (let ((*project-root* (asdf:system-source-directory :cl-mcp)))
       ;; Pass form-types as a vector (simulating JSON array from MCP client)
       (let ((results (clgrep-search "." :path "src/"
@@ -122,8 +119,7 @@
             (ok (string-equal form-type "defparameter")
                 (format nil "Expected defparameter but got ~A" form-type)))))))
   (testing "clgrep-search with vector form-types filters rare form types correctly"
-    ;; A pattern matching every line, filtered to a form type the project uses
-    ;; sparingly.  Before the fix this returned every line in the project.
+    ;; Match every line to isolate the effect of the form-type filter.
     (let ((*project-root* (asdf:system-source-directory :cl-mcp)))
       (let ((results (clgrep-search "." :path "."
                                     :recursive t

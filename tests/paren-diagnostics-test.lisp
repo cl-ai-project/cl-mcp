@@ -517,10 +517,7 @@ parens (min count room) is the IF's else branch; by indentation it is not.")
 
 (deftest reparented-forms-is-linear-in-the-number-of-forms
   (testing "a large file with thousands of forms is compared in one pass, not one per form"
-    ;; PR #184 review: the per-form balance used to rescan the whole text for
-    ;; every top-level form, O(forms x size): measured 5.2 s for the balances
-    ;; alone at 3000 forms (120 KB), so about 14 s at 5000; one pass takes
-    ;; milliseconds (0.016 s at 3000).
+    ;; Thousands of small forms make whole-file rescans per form observable.
     (let* ((filler (with-output-to-string (s)
                      (dotimes (i 5000)
                        (format s "(defun filler-~D (x)~%  (list x ~D))~%~%" i i))))
@@ -535,10 +532,8 @@ parens (min count room) is the IF's else branch; by indentation it is not.")
 
 (deftest reparented-forms-is-linear-in-the-length-of-a-line
   (testing "many elements moved out of one long line do not each copy the rest of the line"
-    ;; Second review of PR #184: naming each element copied from it to the
-    ;; end of its line before cutting to 40 characters, O(line^2) for a line
-    ;; full of moved elements. Measured before the fix: 0.35 s at 80 KB,
-    ;; 1.33 s at 160 KB (x3.8 for x2); after: 0.05 s at 160 KB, 0.26 s at 640 KB.
+    ;; A long line of moved elements exposes quadratic work when extracting
+    ;; the bounded snippet for each element.
     (let* ((count 160000)
            (text (with-output-to-string (s)
                    (format s "(defun f ()~%  (when x~%  ")

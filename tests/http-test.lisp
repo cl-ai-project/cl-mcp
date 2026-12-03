@@ -885,7 +885,7 @@ Host header's value, which is 127.0.0.1:PORT otherwise."
              (testing "the wire preserves presence of array arguments in a batch"
                (let ((call "{\"jsonrpc\":\"2.0\",\"method\":\"tools/call\",
                             \"params\":{\"name\":\"run-tests\",\"arguments\":{
-                            \"system\":\"cl-mcp/tests/utils-strings-test\",\"tests\":~A}},
+                            \"system\":\"cl-mcp/tests/utils/strings-test\",\"tests\":~A}},
                             \"id\":~D}"))
                  (multiple-value-bind (status headers reply)
                      (request "POST" (format nil "[~A,~A,~A]"

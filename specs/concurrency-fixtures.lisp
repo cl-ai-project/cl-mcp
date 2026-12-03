@@ -1,7 +1,7 @@
 ;;;; specs/concurrency-fixtures.lisp
 ;;;;
-;;;; The real worker pool (src/pool.lisp) under operations that overlap in time
-;;;; (Phase 4D), for the properties of specs/concurrency.lisp and the fixed
+;;;; The real worker pool (src/pool.lisp) under overlapping operations,
+;;;; for the properties of specs/concurrency.lisp and the fixed
 ;;;; cases of tests/concurrency-test.lisp.  Needs no cl-spec, so the fixed cases
 ;;;; run in the default suite.
 ;;;;
@@ -9,7 +9,7 @@
 ;;;; the fake lifecycle is shared between them, so its ledger has a lock of its
 ;;;; own.  Lock order, everywhere: *POOL-LOCK* before the ledger's.
 ;;;;
-;;;; As in 4A, three things are kept apart: the LEDGER, written by the fake
+;;;; Three records are kept apart: the LEDGER, written by the fake
 ;;;; lifecycle alone -- every worker spawned and when, every worker ended and
 ;;;; when, which fake processes died, every thread the pool started; the pool's
 ;;;; own lists, which the invariants are about; and what the operations were

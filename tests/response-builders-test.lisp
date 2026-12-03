@@ -217,15 +217,8 @@
 
 (deftest build-code-find-response-does-not-misreport-an-existing-file
   (testing "a file that exists is not annotated 'source not on disk'"
-    ;; The annotation used to fire on every hit.  BUILD-CODE-FIND-RESPONSE
-    ;; probed the path it was given, but by then CODE-FIND-DEFINITION had
-    ;; already made it relative for display -- relative to *PROJECT-ROOT*,
-    ;; which is not the process's working directory in a worker.  Every
-    ;; existing file therefore probed as missing.  The caller now decides,
-    ;; from the absolute pathname, and passes the answer in.
-    ;;
-    ;; The two cases above both use /no/such/path.lisp and assert the
-    ;; annotation IS present, so neither could ever have caught this.
+    ;; The display path is relative to *PROJECT-ROOT*, which can differ from
+    ;; the working directory. The caller checks the absolute path.
     (let* ((r (build-code-find-response "FOO" "src/core.lisp" 10 t))
            (text (gethash "text" (aref (gethash "content" r) 0))))
       (ok (search "src/core.lisp" text) "the path is still reported")

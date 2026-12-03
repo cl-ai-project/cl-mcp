@@ -587,8 +587,7 @@ fixture never exercised.")
     (testing "the argument generator and schema survive"
       (ok (equal "SCRIPTED" (getf (getf report :argument-generator) :name)))
       (ok (getf report :argument-schema))
-      ;; %SPEC-TREE used to drop :GENERATOR, which is where a custom
-      ;; whole-argument generator is recorded.
+      ;; :GENERATOR records a custom generator for the full argument list.
       (ok (equal "SCRIPTED"
                  (getf (getf (getf report :argument-schema) :generator) :name))))
     (testing "project-core-record's own :data confirms real cl-spec key names,
@@ -1082,11 +1081,8 @@ listing functions are not -- the shape the blanket listing guard refused."
 
 (deftest check-report-will-not-verify-an-uncountable-contract-run
   (testing "more refusals than trials is not evidence, in either gate"
-    ;; %CONTRACT-PLIST withholds effective_trials for this case and the text
-    ;; says the call count cannot be derived.  %EVALUATED-P used to fall back
-    ;; to the raw trial count -- the number the rejection count exists to
-    ;; correct -- so verified came back true for a run the same response
-    ;; declared unmeasurable, and the gap list said nothing at all.
+    ;; Without a rejection count, the raw trial count cannot establish how
+    ;; many calls the contract evaluated.
     (let ((report (check-report
                    (%api-with-run
                     (lambda (&rest ignored) (declare (ignore ignored)) nil)
@@ -1595,9 +1591,6 @@ listing functions are not -- the shape the blanket listing guard refused."
 ;;; ---------------------------------------------------------------------------
 
 (deftest check-report-honors-max-value-chars-inside-core-result
-  ;; The P2 finding: the legacy counterexample alias was bounded by the
-  ;; caller's max_value_chars, and core_result.data used the projector's 2000
-  ;; default instead -- one response, two answers for the same value.
   (let ((big (make-list 4000 :initial-element (%sym "A")))
         (record (copy-list *passing-result*)))
     (setf (getf record :counterexample) (list (%sym "A") big))

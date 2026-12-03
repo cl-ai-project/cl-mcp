@@ -400,10 +400,8 @@ scanned once."
                    (%definition-prefix-p form-type))
                (list (cons :type form-type)
                      (cons :name form-name)))
-              ;; Any other head whose second element is a symbol is named by
-              ;; it, untyped -- FiveAM's (test name ...), (in-suite name),
-              ;; serapeum's (-> name ...) -- so form_types can ask for it and
-              ;; the listing shows a name instead of NIL (issue #322).
+              ;; Use a symbolic second element as the name for untyped forms,
+              ;; such as FiveAM's (test name ...) or Serapeum's (-> name ...).
               ((and (not (member form-type *wrapper-form-types* :test #'string=))
                     ;; A symbol: not a list, string, keyword, quote or number.
                     (let ((first (char form-name 0)))
@@ -482,11 +480,8 @@ scanned once."
     ;; follows its name is no lambda list.
     (when (and form-type form-name (not (cdr (assoc :untyped type-info))))
       (cond
-        ;; Forms with lambda-list: defun, defmacro, defgeneric, defmethod.
-        ;; Not deftest: neither Rove's nor Prove's takes one, so what follows
-        ;; its name is the first body form, and printed as a lambda list it
-        ;; made the whole test the signature (issue #260).  It falls through
-        ;; to the name alone.
+        ;; Rove and Prove DEFTEST forms fall through to the name alone.
+        ;; The form after the name is the start of the body.
         ((member form-type '("defun" "defmacro" "defgeneric" "defmethod"
                              "define-compiler-macro")
                  :test #'string=)
@@ -658,8 +653,8 @@ Returns an alist like extract-toplevel-form, or NIL."
                  do (let ((package (%find-package-for-line package-map (+ line-number line-offset)))
                           (form-info (let ((top (%find-form-for-line
                                                  forms-cache content line-number)))
-                                       ;; Inside a wrapper, the definition
-                                       ;; holding the line (issue #322).
+                                       ;; Inside a wrapper, prefer the definition
+                                       ;; containing the matching line.
                                        (or (and top
                                                 (not (cdr (assoc :unterminated top)))
                                                 (%nested-definition content top

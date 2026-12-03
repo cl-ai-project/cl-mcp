@@ -1,4 +1,4 @@
-;;;; specs/strings.lisp
+;;;; specs/utils/strings.lisp
 ;;;;
 ;;;; Contract and property for CL-MCP/SRC/UTILS/STRINGS:ENSURE-TRAILING-NEWLINE.
 ;;;;

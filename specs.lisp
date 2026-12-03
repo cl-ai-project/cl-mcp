@@ -1,9 +1,8 @@
 ;;;; specs.lisp
 ;;;;
 ;;;; cl-mcp/specs: executable contracts and properties for a few of cl-mcp's own
-;;;; functions, written with cl-spec.  Opt-in: nothing in cl-mcp.asd, main.lisp
-;;;; or tests.lisp refers to this system, so loading or running cl-mcp never
-;;;; needs cl-spec.  The dependency points one way only:
+;;;; functions, written with cl-spec. The application and its default tests
+;;;; can run without this opt-in bundle. Its dependencies include
 ;;;;
 ;;;;   cl-mcp/specs --> cl-mcp/src/utils/{strings,sanitize,paths}, cl-mcp/src/fs,
 ;;;;                    cl-mcp/src/spec-core-record,
@@ -12,22 +11,12 @@
 ;;;;                    cl-mcp/src/object-registry,
 ;;;;                    cl-spec/main, cl-spec/src/backends/check-it
 ;;;;
-;;;; (The default suite does load specs/path-fixtures.lisp,
-;;;; specs/write-fixtures.lisp, specs/core-record-fixtures.lisp,
-;;;; specs/check-verdict-fixtures.lisp, specs/check-routing-fixtures.lisp,
-;;;; specs/pool-fixtures.lisp, specs/request-fixtures.lisp,
-;;;; specs/reset-fixtures.lisp, specs/concurrency-fixtures.lisp and
-;;;; specs/suite-judge.lisp, for its fixed read, write, record, verdict,
-;;;; routing, pool-ownership, request-lifecycle, reset-event and concurrency
-;;;; cases and the
-;;;; integration judge; those files need no cl-spec and load nothing of this
-;;;; bundle.)
+;;;; The default suite shares fixture modules and the suite judge, which run
+;;;; without cl-spec.
 ;;;;
-;;;; Loading this system registers the bundle in CL-SPEC:*REGISTRY* and does
-;;;; nothing else: no check runs, no function is instrumented, no server or
-;;;; worker is started, no scratch file is created and no ASDF system is
-;;;; registered.  Run the checks with spec-check from an MCP client, or
-;;;; with CL-MCP/SPECS/RUNNER.  docs/specs.md walks through both.
+;;;; Loading the bundle installs its declarations in CL-SPEC:*REGISTRY*.
+;;;; Run the checks with spec-check from an MCP client or with
+;;;; CL-MCP/SPECS/RUNNER. See docs/specs.md for both entry points.
 
 (defpackage #:cl-mcp/specs
   (:use #:cl)

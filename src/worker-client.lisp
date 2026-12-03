@@ -772,18 +772,8 @@ already decided, close its stream to prevent further use, and log the event.
 Process reaping (waitpid) is deferred to a background thread to
 avoid blocking the caller, which typically holds stream-lock.
 Returns nothing."
-  ;; The reason is published first, before the state that makes other threads
-  ;; look for it and before the stream that makes them stop using this worker.
-  ;; Everything downstream reads the two together -- the pool's circuit
-  ;; breaker asks whether a :CRASHED worker retired, and a concurrent RPC
-  ;; blocked on the stream lock asks what killed it -- and publishing the
-  ;; state first left a window in which a deliberate retirement reads as an
-  ;; ordinary crash.  It is also set unconditionally now: it used to be set
-  ;; alongside the exit code, inside the branch that needs a process object,
-  ;; so a worker without one recorded no reason at all.
-  ;; Read before anything is published, so the whole account of this death
-  ;; is written together: the ledger's event copies these, and the user is
-  ;; told the reset from that copy.
+  ;; The reset ledger copies the status, even when process information is
+  ;; unavailable. Record both status and reason before publishing the death.
   (let ((process (worker-process-info worker))
         (exit-status nil)
         (exit-code nil))
@@ -922,11 +912,8 @@ The status is not terminal the instant the parent reads EOF: SBCL updates the
 process struct from its SIGCHLD handler, which has not run yet.  Measured, it
 settles within a few tens of milliseconds, so this waits briefly for it rather
 than falling back to the count on essentially every real retirement."
-  ;; Asked before anything is waited for.  Every answer below requires it --
-  ;; the exit code is only ever half of one -- and this runs under the
-  ;; worker's stream lock, which KILL-WORKER and a cancellation have to take.
-  ;; A worker that never reported a leak is the overwhelmingly common death,
-  ;; and it used to pay the whole wait to be told what a struct read knew.
+  ;; Check the reported leak first to avoid waiting under the stream lock,
+  ;; which KILL-WORKER and cancellation also need.
   (unless (%reported-a-leak-p worker)
     (return-from %retired-for-leaked-thread-p nil))
   (let ((process (worker-process-info worker)))
@@ -947,14 +934,8 @@ than falling back to the count on essentially every real retirement."
           ;; Killed by a signal, so not a retirement -- a retiring worker
           ;; exits under its own power.
           ((eq status :signaled) nil)
-          ;; Unknowable: no process, already reaped, or still not settled
-          ;; after the wait.  The count alone would answer here, and it is
-          ;; the witness that can be stale -- a worker that reported a leak,
-          ;; had the thread finish, and then genuinely crashed reads as a
-          ;; retirement, which excuses a real crash from the breaker and
-          ;; from init attribution.  Answering \"crash\" instead costs a
-          ;; retirement one breaker tick, exactly as it did before any of
-          ;; this existed.
+          ;; With no terminal status, count this as a crash. A report can be
+          ;; stale if the leaked thread exited before the worker crashed.
           (t nil))))))
 
 (defun worker-retired-p (worker)
@@ -1067,28 +1048,10 @@ without marking the worker as crashed."
    worker
    (lambda ()
     (unless (worker-stream worker)
-      ;; Whoever got here first has already worked out what killed this
-      ;; worker; say that, rather than a second and weaker answer.  Callers
-      ;; act on the reason -- the init monitor decides whether to disable
-      ;; initialization for every later worker in the pool, and the proxy
-      ;; decides what to tell the user -- and every one of them that arrives
-      ;; behind the first RPC used to be told "already-dead", which reads as
-      ;; an ordinary crash.  The init monitor is not a rare straggler here: it
-      ;; polls the same worker every fraction of a second while a load runs.
-      ;; What this worker's own death was, for a caller that arrives after
-      ;; someone else established it.
-      ;;
-      ;; The retirement slot answers whatever the state has since become.
-      ;; The pool kills a crashed worker as part of replacing it, which
-      ;; leaves it :DEAD, and the callers that arrive after that are the ones
-      ;; that most need the answer: the init monitor, still polling the
-      ;; worker it was watching, disables initialization for every later
-      ;; worker in the pool when it reads a crash.
-      ;;
-      ;; Both slots describe this worker's own end and nothing else: nothing
-      ;; copies them to a replacement.  Why the worker ended -- a crash, or a
-      ;; cancellation, a kill or a release that only looks like one from
-      ;; here -- is the reset ledger's to say (RECORD-WORKER-TERMINATION).
+      ;; The init monitor can still poll this worker after the pool sets it
+      ;; to :DEAD. Preserve its retirement status so the monitor can tell
+      ;; whether a crash warrants disabling initialization. The reset ledger
+      ;; records other end causes such as cancellation or release.
       (error 'worker-crashed
              :worker worker
              :reason (cond ((worker-retired-p worker)
@@ -1254,12 +1217,6 @@ Robust against already-dead processes."
       ;; and the thread exits naturally within the timeout.
       (let ((th (worker-stderr-thread worker)))
         (when (and th (bt:thread-alive-p th))
-          ;; BT:JOIN-THREAD takes no :TIMEOUT, so this used to signal a
-          ;; program-error that IGNORE-ERRORS swallowed: the documented wait
-          ;; never happened and the thread was destroyed mid-line, losing the
-          ;; worker's last log output -- which after a SIGKILL is the part
-          ;; that says why.
-          ;;
           ;; Waited for only once the process is actually gone, as in
           ;; %MARK-WORKER-CRASHED: the drain thread ends when the pipe's
           ;; write end closes, so with the process still up there is nothing

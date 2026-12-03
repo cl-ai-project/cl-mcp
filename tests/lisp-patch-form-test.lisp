@@ -1088,7 +1088,6 @@ running as root), THUNK is skipped instead."
               "no net-count instruction that would write (list 1 2])")
           (ok (search "found \"]\"" err-msg) "the ] is named")
           (ok (search "replace it with \")\"" err-msg))
-          ;; In Eclector's words now that content is read as files are (#319).
           (ok (search (concatenate 'string "The reader itself reported: While reading list, "
                                    "expected the character ) when input ended")
                       err-msg)
@@ -1454,8 +1453,6 @@ direct lost-update regression."
               "a relative and an absolute spelling take the same lock")))))
 
 (deftest lisp-patch-form-stays-inside-the-form-under-the-reader-pass
-  ;; Issue #191: under the CL-reader pass the form's range used to end past
-  ;; the newline after it, so old_text could reach outside the form.
   (let ((file (format nil "(defun a () 1)~%(defun b () 2)~%")))
     (dolist (readtable '(nil :standard))
       (testing (format nil "old_text past the form is refused, readtable ~S" readtable)

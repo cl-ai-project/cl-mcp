@@ -1,7 +1,6 @@
 ;;;; src/worker/fasl-cache.lisp
 ;;;;
-;;;; A worker compiles the files of its project root into a FASL cache of its
-;;;; own (issue #317).
+;;;; Each worker compiles its project root's files into its own FASL cache.
 
 (defpackage #:cl-mcp/src/worker/fasl-cache
   (:use #:cl)

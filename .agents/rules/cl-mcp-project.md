@@ -41,7 +41,9 @@ A change to the pool, workers, transports, timeouts, or cancellation needs the f
 **Linting** (required before commit; matches the Lint CI job):
 
 ```bash
-mallet src/*.lisp src/*/*.lisp tests/*.lisp specs.lisp specs/*.lisp scripts/*.lisp
+mallet *.lisp ext/*.lisp ext/*/*.lisp src/*.lisp src/*/*.lisp \
+  tests/*.lisp tests/{fixtures,tools,utils}/*.lisp \
+  specs/*.lisp specs/{tools,utils}/*.lisp scripts/*.lisp
 ```
 
 **Contracts on cl-mcp's own code (`cl-mcp/specs`, opt-in)**: Several core modules (strings, read/write paths, cl-spec adapter record/verdict/routing/inspection/response layers, worker wire path, pool ownership/concurrency, request lifecycle, reset events, object registry) carry `cl-spec` contracts and properties. When editing any of those modules, follow `.agents/rules/cl-spec-contracts.md` and `docs/specs.md`; `scripts/check-specs.lisp` runs the same checks CI does.

@@ -1,4 +1,4 @@
-;;;; specs/spec-responses.lisp
+;;;; specs/tools/spec-response-builders.lisp
 ;;;;
 ;;;; Properties of the last step before a caller: the four response builders,
 ;;;; checked through the JSON a client actually receives and the text an MCP
@@ -26,7 +26,7 @@
 ;;;; and four documentation strings (ASCII, Japanese, quotes and a backslash,
 ;;;; empty); the sixteen spec-check answers.  Not covered: the tool entry
 ;;;; points, the worker's own JSON round trip, JSON-RPC and the transports
-;;;; (all of them 3E-2), and cl-spec itself.
+;;;; (tests/spec-wire-test.lisp), and cl-spec itself.
 
 (defpackage #:cl-mcp/specs/spec-responses
   (:use #:cl)
@@ -106,7 +106,7 @@
 
 (defun call-examples ()
   "Return the concrete CHECK-CALL examples of this file: none, as it has no
-contract.  Its fixed cases are the Rove tests of tests/spec-responses-test.lisp."
+contract.  Its fixed cases are in tests/tools/spec-response-builders-scenarios-test.lisp."
   '())
 
 ;;; ------------------------------------------------------------------------

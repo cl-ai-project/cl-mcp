@@ -5,8 +5,7 @@
 ;;;; per tagged datum kind (design spec 3.3), a SETF generic function, a
 ;;;; DEFGENERIC with an inline (:method ...), and a DEFCLASS accessor.
 ;;;; Nothing here is ever MAKE-INSTANCE'd.
-;;;; 識別子は表示文字列ではなく構造（パッケージとシンボル名、タグ付き datum）で
-;;;; 突き合わせることを確認するための固定データ。
+;;;; The tests match identities by package and symbol name and by tagged datum.
 
 (defpackage #:cl-mcp-identity-a
   (:use #:cl))

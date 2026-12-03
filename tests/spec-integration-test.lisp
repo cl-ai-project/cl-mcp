@@ -624,26 +624,16 @@ value discarded."
           (ok (equal "case-selection" (gethash "failure_phase" record)))
           (%ok-core-record-read-whole result)
           (testing "the target was never called"
-            ;; Not a (:kind ...) object here: cl-spec's raw :OUTCOME on this
-            ;; observation is the bare :NOT-COLLECTED keyword, and
-            ;; PROJECT-RECORD's atom-for-container rule (spec-core-record.lisp)
-            ;; projects an atom landing under an :object-shaped field as the
-            ;; atom itself rather than inventing a {"kind": ...} wrapper --
-            ;; confirmed against a real run before this assertion was written.
+            ;; PROJECT-RECORD preserves the bare :NOT-COLLECTED keyword
+            ;; even when the :OUTCOME field has an :OBJECT descriptor.
             (ok (equal "not-collected" (gethash "outcome" (gethash "failure" record)))))
           (testing "the structured selection evidence is preserved"
             (ok (eql 1 (gethash "case_selection_errors"
                                 (gethash "case_report" record)))))
           (testing "and the text says which half broke"
             (ok (search "the target was NOT called" text))
-            ;; A counterexample exists for this run, and it must not read as
-            ;; an input the function failed on.  Asserted against what the
-            ;; renderer can actually write: "the function failed" appears in
-            ;; no format string under SRC/ and never could, so the old
-            ;; spelling of this line could not fail.  The two lines
-            ;; %FORMAT-CORE-EVIDENCE writes for a target that finished are
-            ;; "target: returned" and "target: signalled", and this run has
-            ;; neither -- the reason it prints "target: not called" instead.
+            ;; A case selection error can include a counterexample even
+            ;; though the target function never ran.
             (ok (not (search "target: returned" text)))
             (ok (not (search "target: signalled" text)))
             ;; And the contract-error gloss, which is what says the finding
@@ -786,12 +776,9 @@ the test skips loudly instead of reporting a green it did not earn."
           return entry))
 
 (deftest real-capture-availability-records-survive-both-branches
-  ;; cl-spec PR #34 (merge 08d3ada): a captured binding is an explicit
-  ;; availability record, so cl-mcp performs no shape-based recognition.  This
-  ;; is the upstream-collision regression the original P1 finding asked for: a
-  ;; legal application value shaped like the old opaque marker must stay
-  ;; :COLLECTED, and a genuinely unfreezable value must be :UNAVAILABLE with no
-  ;; value and no object id.
+  ;; A capture reports its own availability. An application value shaped
+  ;; like the old opaque marker is :COLLECTED. An unfreezable value is
+  ;; :UNAVAILABLE with no value or object id.
   (if (not (%contracts-available-p))
       (skip +no-contracts-reason+)
       (if (not (%capture-tagged-union-p))

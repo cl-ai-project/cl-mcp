@@ -140,8 +140,8 @@
     (ok (= (+ 60 cl-mcp/src/proxy::*proxy-rpc-buffer*)
            (effective-timeout-for 60))))
   (testing "a numeric string is not dropped back to the default"
-    ;; Params reach the proxy unvalidated on this path; a string that failed
-    ;; the old (NUMBERP ...) guard silently widened a 60 s deadline to 300 s.
+    ;; Params reach the proxy unvalidated, so decimal strings need the same
+    ;; normalization as numeric values.
     (ok (= (effective-timeout-for 60) (effective-timeout-for "60"))))
   (testing "a caller may ask for more than the default"
     (ok (= (+ 3600 cl-mcp/src/proxy::*proxy-rpc-buffer*)

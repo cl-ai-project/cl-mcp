@@ -1424,7 +1424,7 @@
                 'string
                 "{\"jsonrpc\":\"2.0\",\"id\":39,\"method\":\"tools/call\","
                 "\"params\":{\"name\":\"run-tests\","
-                "\"arguments\":{\"system\":\"cl-mcp/tests/utils-strings-test\"}}}")))
+                "\"arguments\":{\"system\":\"cl-mcp/tests/utils/strings-test\"}}}")))
       (let* ((resp (%pjl req))
              (obj (parse resp))
              (result (gethash "result" obj))
@@ -1451,9 +1451,9 @@
                 'string
                 "{\"jsonrpc\":\"2.0\",\"id\":3901,\"method\":\"tools/call\","
                 "\"params\":{\"name\":\"run-tests\","
-                "\"arguments\":{\"system\":\"cl-mcp/tests/utils-strings-test\","
-                "\"tests\":[\"cl-mcp/tests/utils-strings-test::ensure-trailing-newline-adds-newline\","
-                "\"cl-mcp/tests/utils-strings-test::ensure-trailing-newline-preserves-existing\"]}}}")))
+                "\"arguments\":{\"system\":\"cl-mcp/tests/utils/strings-test\","
+                "\"tests\":[\"cl-mcp/tests/utils/strings-test::ensure-trailing-newline-adds-newline\","
+                "\"cl-mcp/tests/utils/strings-test::ensure-trailing-newline-preserves-existing\"]}}}")))
       (let* ((resp (%pjl req))
              (obj (parse resp))
              (result (gethash "result" obj))
@@ -1525,10 +1525,10 @@
                                \"form_types\":null}"
                              "form_types must be an array")
                             ("run-tests"
-                             "{\"system\":\"cl-mcp/tests/utils-strings-test\",\"tests\":false}"
+                             "{\"system\":\"cl-mcp/tests/utils/strings-test\",\"tests\":false}"
                              "tests must be an array")
                             ("run-tests"
-                             "{\"system\":\"cl-mcp/tests/utils-strings-test\",\"tests\":null}"
+                             "{\"system\":\"cl-mcp/tests/utils/strings-test\",\"tests\":null}"
                              "tests must be an array")
                             ("lisp-patch-form"
                              "{\"file_path\":\"src/tools/helpers.lisp\",\"patches\":false}"
@@ -1537,10 +1537,10 @@
                              "{\"file_path\":\"src/tools/helpers.lisp\",\"patches\":null}"
                              "patches must be an array")
                             ("run-tests"
-                             "{\"system\":\"cl-mcp/tests/utils-strings-test\",\"tests\":\"\"}"
+                             "{\"system\":\"cl-mcp/tests/utils/strings-test\",\"tests\":\"\"}"
                              "tests must be an array")
                             ("run-tests"
-                             "{\"system\":\"cl-mcp/tests/utils-strings-test\",\"tests\":[null]}"
+                             "{\"system\":\"cl-mcp/tests/utils/strings-test\",\"tests\":[null]}"
                              "tests item 1 must be a string")
                             ("lisp-patch-form"
                              "{\"file_path\":\"src/tools/helpers.lisp\",\"patches\":[{},\"patch\"]}"

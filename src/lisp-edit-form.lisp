@@ -366,9 +366,8 @@ comments near a target form."
               ;; trustworthy (a reader macro may consume raw parentheses as
               ;; data), so its verdicts are not used to refuse or explain;
               ;; only the reader's own outcome counts then.
-              ;; An unmatched [ or { (EXPECTED "]" or "}") is never grounds
-              ;; for refusal: it may be a symbol character, in which case
-              ;; parinfer's output reads fine and is written as before.
+              ;; An unmatched [ or { may be a symbol character. Let the reader
+              ;; decide whether to accept parinfer's output.
               ;; A repair rejected because it would change text inside a
               ;; string or comment (:outside-code) is refused even for an
               ;; ambiguous opener: what the tool would not suggest, it does
@@ -1116,8 +1115,8 @@ file's own (CRLF in a CRLF file)."
                      (length suffix)))
          (gap-after (subseq suffix 0 ws-end))
          (following (subseq suffix ws-end))
-         ;; The last definition inside a wrapper (issue #322): what follows
-         ;; is the wrapper's own ), not a sibling.
+         ;; The last definition inside a wrapper is followed by the wrapper's
+         ;; closing parenthesis.
          (closing (and (plusp (length following)) (char= (char following 0) #\)))))
     (flet ((line-gap (gap)
              ;; A gap that does not end a line (forms on one line) cannot hold
@@ -1458,8 +1457,8 @@ line changes as \"blank_lines_normalized\"."
                ;; server will show no change to that definition.
                (inactive-feature
                  (and inactive-p (feature-key original (cst-node-start target))))
-               ;; A definition inside a wrapper (issue #322) is not one of NODES:
-               ;; blank lines inside the wrapper are its own, never normalized.
+               ;; NODES contains only top-level forms. Preserve blank lines
+               ;; inside wrappers.
                (normalize-blank-lines (and normalize-blank-lines
                                            (member target nodes :test #'eq)
                                            t))
@@ -1539,8 +1538,6 @@ line changes as \"blank_lines_normalized\"."
               (multiple-value-bind (validated-content parinfer-warning repair-fixes
                                     bracket-warning reparented form-count spans
                                     replacement-line-comment-p)
-                  ;; insert_before/insert_after take one or more forms (issue
-                  ;; #189); replace keeps its one-form rule.
                   (if (member op-key '(:insert-before :insert-after))
                       (%validate-and-repair-block content content-readtable
                                                   file-package-name abs)
@@ -1550,10 +1547,8 @@ line changes as \"blank_lines_normalized\"."
                                                         file-package-name abs)
                         (values validated warning fixes bracket reparented
                                 nil nil line-comment-p)))
-                ;; Content written for a twin the reader skips here would
-                ;; overwrite the one form this server reads (issue #316).  A
-                ;; target the server does not read is no such form: replacing
-                ;; it cannot take a definition away (issue #321).
+                ;; Replacing an active form with an inactive feature twin
+                ;; would remove the definition this server reads.
                 (unless inactive-p
                   (multiple-value-bind (twin why)
                       (%feature-twin original nodes target own-expressions validated-content

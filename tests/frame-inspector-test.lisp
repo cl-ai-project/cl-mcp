@@ -321,8 +321,7 @@ captured by CAPTURE, called with the condition inside the signalling handler."
               (getf frame :locals)))))
 
 (deftest same-named-locals-are-told-apart
-  ;; Both used to be listed as PATTERN.  SBCL's debugger writes the second as
-  ;; PATTERN#1 (its debug-var id), and so do we now.
+  ;; Follow SBCL's debugger naming. The suffix in PATTERN#1 is its debug-var id.
   (dolist (capture (list (lambda (e) (capture-error-context e :max-frames 30))
                          (lambda (e)
                            (capture-debugger-error-context

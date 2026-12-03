@@ -1,8 +1,8 @@
 ;;;; specs/request-lifecycle.lisp
 ;;;;
-;;;; Properties of a proxied request's lifecycle (Phase 4B): what a request is
-;;;; reported to have done, which request a cancellation acts on, and that
-;;;; nothing runs twice.  Each trial runs the real PROXY-TO-WORKER,
+;;;; The properties check what the proxy reports about a request, which
+;;;; request a cancellation targets, and whether any request runs twice.
+;;;; Each trial runs the real PROXY-TO-WORKER,
 ;;;; WORKER-RPC and CANCEL-REQUEST over a real socket to a fake worker whose
 ;;;; ledger of received requests is the independent account of what ran
 ;;;; (specs/request-fixtures.lisp).
@@ -17,10 +17,10 @@
 ;;;;
 ;;;; Verified domain: one session's requests on one worker, three at most,
 ;;;; in those orderings.  Not covered: requests that race each other or a
-;;;; cancellation at arbitrary instants (4D), the proxy's deadline firing
+;;;; cancellation at arbitrary instants, the proxy's deadline firing
 ;;;; (the fake worker's hold stands in for a slow worker, not a timed-out
 ;;;; one), a real worker process (tests/cancel-test.lisp has one), and the
-;;;; reset notice after a stopped worker (4C).
+;;;; reset notice after a stopped worker (specs/reset-events.lisp).
 
 (defpackage #:cl-mcp/specs/request-lifecycle
   (:use #:cl)

@@ -543,8 +543,7 @@ to see the rest.~@[ ~A~]"
       (format stream "~&~%source form:~%~A" (getf report :source-form))
       (%report-cut stream report :source-form-complete
                    :source-form-omitted-chars))
-    ;; Guarded on the file, not on the plist: a REPL definition has a
-    ;; location whose :FILE is NIL, and printing that gave "defined in NIL".
+    ;; A REPL definition can have a location without a file.
     (let ((location (getf report :source-location)))
       (cond
         ((getf location :file)
@@ -1267,16 +1266,10 @@ property is defined with (:shrink nil)"))
       (:none
        ;; "shrinking was enabled but returned no smaller input" is a claim
        ;; about a search, so it is made only where a search is known to have
-       ;; happened.  A shrink report exists exactly where one may not have --
-       ;; a state-observing contract's :STATE-RESTORATION-UNAVAILABLE is the
-       ;; case -- and the shrinking: line above words that one, so this stays
-       ;; silent there.  With no report, :SHRUNK-OUTCOME answers, and :NONE is
-       ;; the one value that says the search came back empty.
-       ;;
-       ;; This used to ask only whether :SHRINK-REPORT was present -- and it
-       ;; always is, as the bare :NOT-COLLECTED keyword whenever the built-in
-       ;; shrinker ran (cl-spec/src/property-runner.lisp:63) -- so the line
-       ;; never printed at all against a modern cl-spec.
+       ;; happened. A :STATE-RESTORATION-UNAVAILABLE report says the search did
+       ;; not run, and the shrinking line above explains why. :NOT-COLLECTED
+       ;; is a sentinel, so consult :SHRUNK-OUTCOME. A value of :NONE says the
+       ;; search returned no smaller input.
        (let* ((source (getf (getf result :core-record) :source))
               (report (getf source :shrink-report)))
          (cond ((and report (not (eq :not-collected report))) nil)
@@ -1859,25 +1852,8 @@ project it here"
                            "  exported by ~A" "  in package ~A")
                   (getf filters :package)))
       (when (getf filters :tag)
-        ;; Named as narrowing properties, because that is all it narrows.
-        ;; "4 function specs  tagged critical" read as four tagged contracts,
-        ;; and LIST-REPORT never offers TAG to the contract listing at all --
-        ;; on a kind that lists no properties it narrowed nothing whatever,
-        ;; which the caller has to be told rather than left to infer from a
-        ;; header that says the filter ran.
-        ;; Three states, tested once each.  The conjunction and the first
-        ;; clause used to re-derive two of the same three facts, so "this
-        ;; kind lists no properties" and "this cl-spec cannot filter by tag"
-        ;; were one edit away from being reported as each other.
-        ;; Three reasons, each named as itself.  Folding "this cl-spec cannot
-        ;; enumerate properties" into the kind test gave kind=both the answer
-        ;; "this kind lists none" two lines above a block saying the revision
-        ;; cannot enumerate them -- one response, two reasons, one fact.
-        ;; Whether the filter ran is FILTERS.TAG-APPLIED, which LIST-REPORT
-        ;; computed from these same three facts and this function reads again
-        ;; twenty lines down.  The flags below pick which reason to print; two
-        ;; implementations of one predicate in one function is how the header
-        ;; and the payload come to disagree.
+        ;; The tag applies only to properties. FILTERS.TAG-APPLIED records
+        ;; whether the filter ran. These flags explain why it may be false.
         (let ((kind-lists-properties (and (member (getf report :kind)
                                                   '("properties" "both")
                                                   :test #'equal)
@@ -1921,10 +1897,7 @@ exports no properties-with-tag, so nothing here was filtered by it"
             (format stream "~&~%~A: the loaded cl-spec cannot enumerate them, ~
 so none are listed here. This is not evidence that none are registered."
                     label))))
-      ;; Only when every requested kind was in fact looked at.  Printed
-      ;; after "the loaded cl-spec cannot enumerate them", it turned "cannot
-      ;; look" back into "none here" -- the distinction function_specs_listable
-      ;; exists to keep.
+      ;; Report an empty registry only when every requested kind was inspected.
       (when (and (null (getf report :specs))
                  (null (getf report :properties))
                  (null (getf report :function-specs))

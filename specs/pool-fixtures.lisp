@@ -202,8 +202,7 @@ would take it over.  Run it in a process with no pool."))
                  cl-mcp/src/pool::*health-check-interval-seconds* 3600
                  cl-mcp/src/pool::*shutdown-replenish-wait-seconds* 0.0001d0
                  cl-mcp/src/pool::*worker-init-config* nil
-                 ;; Enough that a generated sequence does not trip it; the
-                 ;; breaker is 4C's.
+                 ;; Keep the crash breaker from interrupting generated sequences.
                  cl-mcp/src/pool::*crash-breaker-threshold* 1000
                  *project-root* nil
                  *log-level* :error)

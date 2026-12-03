@@ -1,11 +1,11 @@
-(defpackage #:cl-mcp/tests/utils-strings-test
+(defpackage #:cl-mcp/tests/utils/strings-test
   (:use #:cl)
   (:import-from #:rove
                 #:deftest #:testing #:ok)
   (:import-from #:cl-mcp/src/utils/strings
                 #:ensure-trailing-newline))
 
-(in-package #:cl-mcp/tests/utils-strings-test)
+(in-package #:cl-mcp/tests/utils/strings-test)
 
 (deftest ensure-trailing-newline-adds-newline
   (testing "adds newline to string without trailing newline"

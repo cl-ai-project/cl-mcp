@@ -1,6 +1,6 @@
-;;;; tests/utils-sanitize-test.lisp
+;;;; tests/utils/sanitize-test.lisp
 
-(defpackage #:cl-mcp/tests/utils-sanitize-test
+(defpackage #:cl-mcp/tests/utils/sanitize-test
   (:use #:cl)
   (:import-from #:rove
                 #:deftest #:testing #:ok)
@@ -11,7 +11,7 @@
                 #:transport-safe-json)
   (:import-from #:yason))
 
-(in-package #:cl-mcp/tests/utils-sanitize-test)
+(in-package #:cl-mcp/tests/utils/sanitize-test)
 
 (deftest sanitize-for-json-nil-returns-nil
   (ok (null (sanitize-for-json nil))))

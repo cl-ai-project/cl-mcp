@@ -356,9 +356,7 @@ text and LISP-EDIT-FORM's ninth value, the feature expressions it kept."
                                                :content "(defun b () 22)"))))))))
 
 (deftest lisp-edit-form-replace-keeps-the-feature-expression
-  ;; The matched form's span starts at its #+/#-, so a replace whose content
-  ;; was the bare form used to drop the feature expression -- silently making
-  ;; a definition meant for one implementation unconditional.
+  ;; The matched span starts at #+ or #-. A bare replacement must keep that prefix.
   (let ((source (format nil "(in-package :cl-user)~%~%#+(or sbcl ccl)~%(defun probe-b ()~%  :b)~%~%~
                              #+sbcl #+x86-64~%(defun probe-d () :d)~%~%~
                              #+sbcl ; only here~%(defun probe-e () :e)~%~%~
@@ -1918,8 +1916,6 @@ handling and return the file's text afterwards."
                 "(setf bar) is the plain one, never the |foo:bar| one")))))))
 
 (deftest lisp-edit-form-index-counts-the-forms-the-ambiguity-listing-shows
-  ;; [N] used to count every match while the listing counted only the exact
-  ;; ones, so [0] could edit a form the listing never showed.
   (with-temp-file "tests/tmp/edit-form-index-listing.lisp"
       (format nil "(defun (setf |Foo|) (v) :escaped)~%~%~
                    (defun (setf foo) (v) :first)~%~%~
@@ -1939,8 +1935,7 @@ handling and return the file's text afterwards."
         (ok (search ":second" (original "(setf foo)[1]")))))))
 
 (deftest lisp-edit-form-ambiguity-listing-names-the-exact-form-name-to-pass
-  ;; An index is relative to the form_name it was listed for; the listing
-  ;; now spells the whole string, so it cannot be paired with another name.
+  ;; An index is relative to the caller's original form_name, including its whitespace.
   (with-temp-file "tests/tmp/edit-form-ambiguity-form-names.lisp"
       (format nil "(defun (setf foo) (v) :first)~%~%(defun (setf foo) (v) :second)~%")
     (lambda (path)
@@ -4232,10 +4227,6 @@ valid file, leaves it parseable"
 
 (deftest an-unresolvable-readtable-message-does-not-send-the-caller-in-a-circle
   (testing "the guidance names where a readtable lives and a path that works"
-    ;; The loop this replaces: lisp-edit-form said to pass the readtable
-    ;; parameter, passing it said the readtable does not exist, and that error
-    ;; said fs-write-file could rewrite the file -- which fs-write-file then
-    ;; refused, pointing back at lisp-edit-form.
     (with-temp-file
      "tests/tmp/declared-missing-rt-message.lisp"
      (format nil "(in-readtable :no-such-readtable-here)~%(defun f () #?\"x\")~%")
@@ -4260,10 +4251,6 @@ valid file, leaves it parseable"
 
 (deftest inspecting-a-file-interns-nothing-it-only-mentions
   (testing "a name written in a comment or a string does not reach a package"
-    ;; The classification used to come from a regular expression over the raw
-    ;; text, fed to a designator parser that interns -- so merely looking at a
-    ;; file added symbols to this long-lived image, including to an existing
-    ;; package the file only named in a comment.
     (with-temp-file
      "tests/tmp/declared-rt-intern-canary.lisp"
      (format nil ";; (in-readtable cl-user:rt-canary-in-comment)~%~
@@ -4284,8 +4271,7 @@ valid file, leaves it parseable"
   (testing "forms after it are not edited under the standard reader"
     ;; An unknown readtable may have changed what quote, case or a macro
     ;; character mean, so a file that happens to read without it has not been
-    ;; shown to read correctly.  Carrying on used to hand back that CST and
-    ;; accept edits against it.
+    ;; shown to read correctly.
     (with-temp-file
      "tests/tmp/declared-rt-fail-closed.lisp"
      (format nil "(defun before () 1)~%~
@@ -5216,9 +5202,8 @@ Return the condition it signals, or NIL when it succeeds."
                           readtable)))))))))
 
 (deftest lisp-edit-form-guard-on-an-in-readtable-file
-  ;; Issue #191: the guard's form_end/form_digest come from the same range, so
-  ;; after the fix a guard for the form's true extent is accepted and one
-  ;; taken with the old, one-character-longer boundary is a mismatch.
+  ;; Both form_end and form_digest use the same extent. The guard must detect
+  ;; a boundary that includes the following newline.
   (let ((file (format nil "(named-readtables:in-readtable :standard)~%~
                            (defun a () 1)~%(defun b () 2)~%")))
     (testing "a guard for the form's own range lets the edit through"

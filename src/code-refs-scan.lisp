@@ -604,10 +604,8 @@ JSON-ready hash-table:
   truncated_at    MAX-SITES when collection stopped there, else null
   skipped_reason  why nothing was scanned, else null"
   (let ((name (target-name-from-designator designator))
-        ;; A pathname for the work, a string only for the report.  Handing the
-        ;; string back to COLLECT-TARGET-FILES, which calls TRUENAME on it,
-        ;; would parse it with the pathname reader again -- and a root named
-        ;; project[old]/ became a wild pathname TRUENAME refuses outright.
+        ;; Keep the root as a pathname for COLLECT-TARGET-FILES. Parsing a
+        ;; string again can treat brackets in a directory name as wildcards.
         (root-pathname (and root (ignore-errors (truename root))))
         (forms '())
         (failures '())

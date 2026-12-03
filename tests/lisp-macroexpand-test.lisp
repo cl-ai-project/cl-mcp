@@ -379,14 +379,8 @@ the tests below see only what this run interns: otherwise, in a reused image,
 
 (deftest macroexpand-all-survives-a-runaway-macro
   (testing "a self-reproducing macro at level all is reported, not fatal"
-    ;; This used to rely on catching the CONTROL-STACK-EXHAUSTED that
-    ;; MACROEXPAND-ALL eventually raises.  That is not survivable: at a 2 MB
-    ;; control stack SBCL dies at roughly 5,800 expansions with a bare
-    ;; `Control stack exhausted', signalling nothing, because the fault lands
-    ;; inside a pseudo-atomic allocation.  The test passed only when the fault
-    ;; happened to land somewhere recoverable -- it took down a CI run once the
-    ;; surrounding code shifted the stack layout.  The expansion budget in
-    ;; %MAKE-WALK-GUARD now stops the walk deterministically instead.
+    ;; Exhausting SBCL's control stack during a pseudo-atomic allocation can
+    ;; terminate the process. The expansion budget stops the walk first.
     (let ((results (macroexpand-forms
                     (list (cons "runaway" "(self-reproducing-macro)")
                           (cons "sane" "(double-it 4)"))
@@ -461,8 +455,7 @@ the tests below see only what this run interns: otherwise, in a reused image,
           "an absent package is named in the error"))))
 
 ;;; ---------------------------------------------------------------------------
-;;; Parent-side addressing.  Files are written under tests/tmp/ (gitignored)
-;;; and removed afterwards; tests/fixtures/ is untracked and unused.
+;;; Parent-side addressing. Temporary source files live under tests/tmp/.
 ;;; ---------------------------------------------------------------------------
 
 (defun project-path (relative)

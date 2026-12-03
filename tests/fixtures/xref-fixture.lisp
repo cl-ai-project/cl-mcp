@@ -2,8 +2,8 @@
 ;;;;
 ;;;; Compiled and loaded by tests/code-test.lisp so that SBCL records real
 ;;;; cross references for code-find-references to merge with its source scan.
-;;;; 日本語のコメント: SBCL の位置情報はバイト単位なので、この行の後ろでも
-;;;; 行番号がずれないことを確かめる。
+;;;; UTF-8 padding makes byte offsets differ enough to cross lines if read as character offsets.
+;;;; ———————————————————————————————————————————————
 ;;;; The tests find each call site by its text, so keep every (target N) unique.
 
 (defpackage #:cl-mcp-xref-fixture

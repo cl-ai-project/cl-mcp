@@ -1,4 +1,4 @@
-;;;; specs/paths.lisp
+;;;; specs/utils/paths.lisp
 ;;;;
 ;;;; Properties of the read-access decision:
 ;;;; CL-MCP/SRC/UTILS/PATHS:ALLOWED-READ-PATH and
@@ -90,7 +90,7 @@
 
 (defun call-examples ()
   "Return the concrete CHECK-CALL examples of this file: none, as it has no
-contract.  Its fixed cases are Rove tests (tests/path-specs-test.lisp)."
+contract.  Its fixed cases are Rove tests (tests/utils/paths-specs-test.lisp)."
   '())
 
 (defun register-specifications ()

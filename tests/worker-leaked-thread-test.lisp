@@ -465,9 +465,6 @@ five seconds) -- as long as that takes rather than a fixed half second."
                (cl-mcp/src/worker-client:worker-crashed (c)
                  (cl-mcp/src/worker-client:worker-crashed-reason c)))))
     (testing "the reason is recorded even when there is no process to ask"
-      ;; It used to be recorded beside the exit code, inside the branch that
-      ;; needs a process object, so a worker without one recorded nothing at
-      ;; all -- and every reader after the first saw an unexplained crash.
       (let ((worker (dead-worker)))
         (cl-mcp/src/worker-client::%mark-worker-crashed worker "eof")
         (ok (equal "eof" (cl-mcp/src/worker-client:worker-last-crash-reason
@@ -739,10 +736,6 @@ initialization pool-wide for")
                 cl-mcp/src/log:*log-level* old-log-level))))))
 
 (deftest awaiting-a-process-exit-reaps-a-child-that-ends
-  ;; The reaper's wait after its signals.  It used to be
-  ;; (sb-ext:process-wait process nil nil): one argument too many in every
-  ;; SBCL, so IGNORE-ERRORS swallowed the program-error and the wait never
-  ;; happened.
   (let ((process (sb-ext:run-program "/bin/sh" '("-c" "sleep 0.3")
                                      :wait nil :search nil)))
     (unwind-protect

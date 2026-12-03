@@ -473,11 +473,8 @@ Returns a success payload."
   (let ((path (gethash "path" params)))
     (unless path
       (error "path is required"))
-    ;; PARSE-UNIX-NAMESTRING, matching how the parent writes this field
-    ;; (POOL's SEND-ROOT-TO-SESSION-WORKER and BROADCAST-ROOT-TO-WORKERS send
-    ;; UIOP:NATIVE-NAMESTRING). ENSURE-DIRECTORY-PATHNAME would read [ and ] as
-    ;; wildcard syntax and signal, so a bracketed root reached the worker only
-    ;; as a failed RPC the parent logs and swallows.
+    ;; The parent sends a native namestring. Parse it as a POSIX path to
+    ;; keep brackets in the directory name literal.
     (let ((dir-path (uiop:parse-unix-namestring path :ensure-directory t)))
       (unless (uiop/filesystem:directory-exists-p dir-path)
         (error "Directory does not exist: ~A" path))
@@ -491,12 +488,9 @@ Returns a success payload."
           (setf dir-path resolved)))
       (setf *project-root* dir-path)
       (uiop/os:chdir dir-path)
-      ;; Re-point ASDF resolution at the new project root (see the helper's
-      ;; docstring). This is what fixes dynamic fs-set-project-root and reused
-      ;; pool workers: without it a same-named system already reachable via the
-      ;; inherited registry keeps winning after a root change.
+      ;; Give the new root's systems precedence over same-named systems in
+      ;; the inherited ASDF registry.
       (register-project-root-source-registry dir-path)
-      ;; Its files compile into this worker's own cache (issue #317).
       (isolate-project-fasls dir-path)
       (log-event :info "worker.project-root.set"
                  "path" (native-path-namestring dir-path))

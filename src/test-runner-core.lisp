@@ -578,9 +578,8 @@ value keeps none: the circle walk calls the method before anything is written."
             (multiple-value-bind (circular again) (attempt t)
               (when (eq again :whole)
                 (setf text circular outcome :whole))))
-          ;; The pretty printer buffers what it prints, and an error inside a
-          ;; list or structure lost that buffer: only the marker was left.
-          ;; Printed again without it, the text before the error is kept.
+          ;; Retry without the pretty printer to retain the text emitted
+          ;; before the error. The pretty printer may still hold it in a buffer.
           (when (and (eq outcome :signalled) pretty)
             (setf (values text outcome) (attempt cyclic nil)))
           (cond ((not (eq outcome :whole)) (cut text outcome))
@@ -1616,9 +1615,7 @@ COMPILE-FILE-ERROR."
                 ;; and other system metadata are picked up.
                 (when asd-src
                   (ignore-errors (asdf:load-asd asd-src)))
-                ;; Rove's, for exactly the packages the load below loads
-                ;; again, which only ASDF's plan, made after the clearing and
-                ;; the re-read, can tell (#328).
+                ;; Purge only suites that ASDF's new plan will load.
                 (ignore-errors (%rove-purge-ghost-suites system-name))))
             (setf loading t)
             (let ((*error-output* captured-stderr))
@@ -1748,9 +1745,8 @@ a future Rove version returns them directly instead of crashing."
          (failure-details nil))
     (dolist (test-result results)
       (if (typep test-result failed-assertion-class)
-          ;; Direct assertion in deftest body (no testing wrapper).  It
-          ;; carries no test name, so there is no package to print its form
-          ;; relative to; it prints from the runner's, as before.
+          ;; A direct assertion has no test name, so its form prints in the
+          ;; runner's package.
           (let ((detail (%rove-failure-detail test-result nil)))
             (setf (gethash "test_name" detail) (princ-to-string test-result))
             (push detail failure-details))
@@ -2173,14 +2169,10 @@ the surrounding passed/failed/pending/skipped/failure-details bindings."
 ;;; ---------------------------------------------------------------------------
 ;;; Prove
 ;;;
-;;; cl-mcp does not depend on prove: every prove symbol is looked up when a
-;;; run needs it.  A prove-asdf test system declares its files as
-;;; (:test-file ...) components, whose load-op only records them in
-;;; PROVE.ASDF::*SYSTEM-TEST-FILES*; loading one (load-source-op) runs it.
-;;; ASDF:TEST-SYSTEM reports the outcome by return value, never by signalling,
-;;; so the ASDF fallback saw every prove run as a pass (#131).  Here each file
-;;; is run under a suite of our own, bound to PROVE.SUITE:*SUITE*, which every
-;;; assertion of the file -- a SUBTEST's as one composed report -- lands in.
+;;; Resolve Prove symbols only when running its tests. The load-op for a
+;;; (:test-file ...) component registers it, and load-source-op runs it.
+;;; Run each file with PROVE.SUITE:*SUITE* bound to a suite that collects
+;;; the file's assertions and each SUBTEST's composed report.
 ;;; ---------------------------------------------------------------------------
 
 (defun %prove-symbol (package-name symbol-name)
@@ -3109,10 +3101,8 @@ may itself block on the caller's lock."
   ;; then swallows the next one, corrupting the NDJSON stream a client is
   ;; reading.  Coercing here keeps every downstream consumer on strings.
   ;;
-  ;; ASDF:COERCE-NAME, not CL:STRING.  ASDF downcases a symbol designator and
-  ;; takes a string verbatim, so (STRING :MY-SYSTEM) yields "MY-SYSTEM", which
-  ;; FIND-SYSTEM then fails to resolve -- the coercion added to protect the
-  ;; symbol path would have been the thing that broke it.
+  ;; ASDF:COERCE-NAME downcases symbol designators and preserves strings,
+  ;; matching ASDF:FIND-SYSTEM's lookup rules.
   (setf system-name (asdf:coerce-name system-name))
   ;; %ensure-system-loaded re-raises load failures via (error "~A" ...),
   ;; so simple-error is the precise contract.  Catching plain ERROR would

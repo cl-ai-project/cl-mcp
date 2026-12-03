@@ -1,4 +1,4 @@
-;;;; tests/path-specs-test.lisp
+;;;; tests/utils/paths-specs-test.lisp
 ;;;;
 ;;;; The read fixtures behind the cl-mcp/specs read-path properties, and the
 ;;;; read policy's key cases on fixed descriptors.  Needs no cl-spec: it runs in
@@ -8,7 +8,7 @@
 ;;;; binds *PROJECT-ROOT* for its body only, and registers at most one ASDF
 ;;;; system of its own, which it removes again.
 
-(defpackage #:cl-mcp/tests/path-specs-test
+(defpackage #:cl-mcp/tests/utils/paths-specs-test
   (:use #:cl)
   (:import-from #:rove
                 #:deftest #:testing #:ok #:ng)
@@ -38,7 +38,7 @@
                 #:read-fixture-cleanup-warning
                 #:read-fixture-cleanup-warning-failures))
 
-(in-package #:cl-mcp/tests/path-specs-test)
+(in-package #:cl-mcp/tests/utils/paths-specs-test)
 
 ;;; ------------------------------------------------------------------------
 ;;; Helpers

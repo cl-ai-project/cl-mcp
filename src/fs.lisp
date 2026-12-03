@@ -682,16 +682,10 @@ Returns a hash-table with updated path information:
   (when (string= (string-trim '(#\Space #\Tab) path) "")
     (error "path must not be empty"))
   (let* ((prev-root *project-root*)
-         ;; PARSE-UNIX-NAMESTRING, not ENSURE-DIRECTORY-PATHNAME: the latter
-         ;; hands a string to the CL pathname reader, which reads [ and ] as
-         ;; wildcard syntax, so the very path this tool returns for a root
-         ;; named project[old]/ came back as a wild pathname it then refused.
-         ;; The wire protocol carries POSIX paths; parse them as such.
+         ;; The wire carries POSIX paths, where brackets in a name are literal.
          (requested (uiop:parse-unix-namestring path :ensure-directory t))
-         ;; The session's own root first.  The process's working directory,
-         ;; for a session with none, is the server's own: a session's root
-         ;; no longer moves it (SET-PROJECT-ROOT), so this cannot resolve into
-         ;; another session's tree.
+         ;; Resolve relative paths against the session's root or, if unset,
+         ;; the server's working directory.
          (base (or prev-root (ignore-errors (uiop/os:getcwd))))
          (temp-root
           (if (uiop/pathname:absolute-pathname-p requested)
@@ -709,8 +703,7 @@ Returns a hash-table with updated path information:
       (when (broad-root-p new-root)
         (error "Refusing to set project root to ~A — too broad"
                (native-path-namestring new-root)))
-      ;; The calling session's root only: another session's relative paths
-      ;; must not start resolving under this one's tree (#129).
+      ;; Only the calling session's root changes.
       (set-project-root new-root)
       (log-event :info "fs.set-project-root" "previous"
        (if prev-root
@@ -756,12 +749,8 @@ collapsed signatures view that saves ~70% of context window tokens."
   :body
   (multiple-value-bind (content-string capped file-length remaining)
       (fs-read-file path :offset offset :limit limit)
-    ;; Marked whenever text is left past this window, whether LIMIT or the
-    ;; cap stopped the read: a LIMIT read that stopped short was once
-    ;; unmarked, and so read exactly like the end of the file.
-    ;; Not for an empty window: a limit of 0 would be marked with a
-    ;; next_offset equal to its own offset, and a client following it would
-    ;; never move.
+    ;; Mark a nonempty window when the cap or LIMIT leaves more text. For an
+    ;; empty window, next_offset would equal the current offset.
     (let* ((more (and (plusp (length content-string)) (or capped remaining)))
            (next-offset (and more (+ (or offset 0) (length content-string))))
            (ht (make-ht "content"

@@ -1,16 +1,16 @@
 ;;;; tests/request-lifecycle-test.lisp
 ;;;;
-;;;; Fixed cases for a proxied request's lifecycle (Phase 4B): which request a
+;;;; Fixed cases for a proxied request's lifecycle: which request a
 ;;;; cancellation acts on, what a request is reported to have done, and that
 ;;;; nothing runs twice.  The generated scenarios are in
-;;;; specs/request-lifecycle.lisp; these pin the faults fixed in 4B and the
-;;;; checks themselves, run in the default suite and need no cl-spec.
+;;;; specs/request-lifecycle.lisp. These cases and their checks run in the
+;;;; default suite without cl-spec.
 ;;;;
 ;;;; Most drive the real PROXY-TO-WORKER, WORKER-RPC and CANCEL-REQUEST over a
 ;;;; real socket to a fake worker (specs/request-fixtures.lisp), whose ledger
 ;;;; of received requests is the independent account of what ran.  Their
-;;;; orderings are fixed -- a request held at the worker, another waiting
-;;;; behind it -- not raced; racing them is 4D.
+;;;; orderings are fixed by holding one request at the worker while another
+;;;; waits behind it. See specs/concurrency.lisp for overlapping operations.
 
 (defpackage #:cl-mcp/tests/request-lifecycle-test
   (:use #:cl)
@@ -121,7 +121,7 @@
           (unregister-request record))))))
 
 ;;; ------------------------------------------------------------------------
-;;; The faults fixed in 4B, over a real socket
+;;; Cancellation orderings over a real socket
 
 (deftest a-cancellation-while-the-worker-is-found-stops-the-request
   ;; a: the request was registered only once it had a worker, and a
@@ -160,12 +160,8 @@
       (ok (not (error-result-p (getf observed :q))) "the next request still runs"))))
 
 (deftest an-answer-and-a-cancellation-are-never-both-delivered
-  ;; Found in review: the answer was read, then a cancellation reached the
-  ;; registry while the request was still :EXECUTING and stopped the worker,
-  ;; then the answer was published -- a success delivered from a worker whose
-  ;; session state had just been thrown away.  The answer and the
-  ;; cancellation are now ordered at one point, NOTE-RESPONSE; this pins the
-  ;; ordering where the cancellation wins.
+  ;; NOTE-RESPONSE orders response delivery against cancellation. This
+  ;; ordering lets cancellation win after the reply has been read.
   (dolist (behavior '(:answer :error))
     (testing (format nil "the worker answered with ~(~A~)" behavior)
       (let ((observed (%scenario :behavior behavior :cancel :answer-read :queued t)))

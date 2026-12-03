@@ -11,6 +11,27 @@ A passing check is evidence about the inputs that were generated, under the
 seeds and budgets that ran. It is not a proof, and a cl-spec type in `:args` or
 `:returns` is a runtime check on those inputs, not a static type.
 
+## File layout
+
+Module-level specs mirror the path under `src/`. Rove suites use the same
+directory and module name with a `-test.lisp` suffix. Each spec file holds the
+contracts and generated properties, and the Rove suites exercise fixed cases.
+
+| Implementation | Specification | Rove suites |
+|---|---|---|
+| [`src/utils/strings.lisp`](../src/utils/strings.lisp) | [`specs/utils/strings.lisp`](../specs/utils/strings.lisp) | [`strings-test.lisp`](../tests/utils/strings-test.lisp) |
+| [`src/utils/sanitize.lisp`](../src/utils/sanitize.lisp) | [`specs/utils/sanitize.lisp`](../specs/utils/sanitize.lisp) | [`sanitize-test.lisp`](../tests/utils/sanitize-test.lisp) |
+| [`src/utils/paths.lisp`](../src/utils/paths.lisp) | [`specs/utils/paths.lisp`](../specs/utils/paths.lisp) (read policy) | [`paths-test.lisp`](../tests/utils/paths-test.lisp), [`paths-specs-test.lisp`](../tests/utils/paths-specs-test.lisp) |
+| [`src/spec-core-record.lisp`](../src/spec-core-record.lisp) | [`specs/spec-core-record.lisp`](../specs/spec-core-record.lisp) | [`spec-core-record-test.lisp`](../tests/spec-core-record-test.lisp), [`core-record-specs-test.lisp`](../tests/core-record-specs-test.lisp) (integration) |
+| [`src/tools/spec-response-builders.lisp`](../src/tools/spec-response-builders.lisp) | [`specs/tools/spec-response-builders.lisp`](../specs/tools/spec-response-builders.lisp) | [`spec-response-builders-test.lisp`](../tests/tools/spec-response-builders-test.lisp), [`spec-response-builders-scenarios-test.lisp`](../tests/tools/spec-response-builders-scenarios-test.lisp), [`spec-responses-specs-test.lisp`](../tests/spec-responses-specs-test.lisp) (integration) |
+
+Specifications that span modules use the behavior as the filename. For
+example, [`specs/write-paths.lisp`](../specs/write-paths.lisp) and its
+[Rove suite](../tests/write-path-specs-test.lisp) cover both path validation in
+[`src/utils/paths.lisp`](../src/utils/paths.lisp) and file writes in
+[`src/fs.lisp`](../src/fs.lisp). The sections below describe what each
+behavior's checks cover.
+
 ## What is covered
 
 | Function | Function Spec (one per function) | Properties |
@@ -114,7 +135,7 @@ with `cl-spec:check-call`, and the default Rove suite has exact-value tests for
 the 499/500/501-character limit, whitespace collapse, `Stream:` removal,
 nested printed objects, quoted names with escaped characters, and a CSI
 sequence cut off at the end of the input
-(`tests/utils-sanitize-test.lisp`, `tests/utils-strings-test.lisp`).
+(`tests/utils/sanitize-test.lisp`, `tests/utils/strings-test.lisp`).
 
 A closed string, quoted symbol or printed character can be followed
 immediately by the next field. An angle bracket inside a parenthesized
@@ -137,7 +158,7 @@ symbols such as `STRING>`.
 ## Read access
 
 `allowed-read-path` and `resolve-readable-path` decide whether cl-mcp may read an
-existing file or directory. The properties in `specs/paths.lisp` check that
+existing file or directory. The properties in `specs/utils/paths.lisp` check that
 decision against this policy:
 
 ```
@@ -243,7 +264,7 @@ the descriptor inside the property, and removes it before the trial ends:
   these functions the way it should.
 
 The key cases also run as fixed Rove tests in the default suite
-(`tests/path-specs-test.lisp`), so they do not depend on what a seed happens to
+(`tests/utils/paths-specs-test.lisp`), so they do not depend on what a seed happens to
 draw:
 
 - every spelling, including names with spaces, Japanese and brackets;
@@ -570,7 +591,7 @@ client. `field-availability` says whether a field is there, and
 `validate-versioned-record` says whether the record can be read at all.
 `project-record` projects each field by what it means, and
 `project-core-record` puts that projection beside what cl-mcp knows about
-carrying it. The properties in `specs/core-records.lisp` check that the carrying
+carrying it. The properties in `specs/spec-core-record.lisp` check that the carrying
 changes nothing the record says. They run against these four public functions
 directly, never through `spec-check` or the bundle.
 
@@ -1098,7 +1119,7 @@ is *Responses* below; JSON-RPC and the transports are not covered anywhere yet.
 
 ## Responses
 
-The last step before a caller. `specs/spec-responses.lisp` checks the four
+The last step before a caller. `specs/tools/spec-response-builders.lisp` checks the four
 builders of `src/tools/spec-response-builders.lisp` —
 `build-spec-list-response`, `build-spec-symbol-response`,
 `build-spec-describe-response` and `build-spec-check-response` — through the
@@ -1209,7 +1230,7 @@ which `build-spec-check-response` answers and no spec-check call produces
 (`%within-deadline` wraps the other three tools, and `+call-statuses+` does
 not name it). It is checked as robustness, not as a state a run reports.
 
-**Fixed cases, default suite** (`tests/spec-responses-test.lisp`, 25 tests):
+**Fixed cases, default suite** (`tests/tools/spec-response-builders-scenarios-test.lisp`, 25 tests):
 the decoder's own guard, the two Lisp traps, the vocabulary check above, each
 listing answer, each spec-symbol answer, the clause states, the documentation
 strings, the verdict words, the four counterexample answers, a captured `NIL`
@@ -1901,7 +1922,7 @@ cl-mcp/specs ──> cl-mcp/src/utils/{strings,sanitize,paths}, cl-mcp/src/fs,
              ──> cl-spec/main, cl-spec/src/backends/check-it
 
 cl-mcp (load, run) ──X──> cl-mcp/specs, cl-spec
-tests.lisp ──> cl-mcp/tests/path-specs-test ──> cl-mcp/specs/path-fixtures
+tests.lisp ──> cl-mcp/tests/utils/paths-specs-test ──> cl-mcp/specs/path-fixtures
            ──> cl-mcp/tests/write-path-specs-test ──> cl-mcp/specs/write-fixtures
                                                        ──> cl-mcp/specs/path-fixtures
            ──> cl-mcp/tests/spec-core-record-test ──> cl-mcp/specs/core-record-fixtures
@@ -1924,9 +1945,11 @@ integration ──> cl-mcp/tests/spec-integration-test, cl-mcp/tests/check-routi
                 all judged by cl-mcp/specs/suite-judge
 ```
 
-Nothing in `cl-mcp.asd` or `main.lisp` refers to the bundle. `cl-mcp` is a
-package-inferred system, so `cl-mcp/specs` (`specs.lisp`) and its subsystems
-(`specs/*.lisp`) exist without any `.asd` entry. The runner's own tests,
+`cl-mcp/specs` (`specs.lisp`) and its per-file systems use ASDF package
+inference. For the moved declaration files, `cl-mcp.asd` maps their existing
+package and system names to the new paths. Saved `spec-check` replay commands
+keep resolving the same qualified property names. The application itself has
+no dependency on the bundle. The runner's own tests,
 `cl-mcp/tests/specs-runner-test`, the real-record tests,
 `cl-mcp/tests/core-record-specs-test`, the real routing tests,
 `cl-mcp/tests/check-routing-specs-test`, the real inspection tests,
@@ -1936,7 +1959,7 @@ package-inferred system, so `cl-mcp/specs` (`specs.lisp`) and its subsystems
 (`cl-mcp/tests/spec-integration-test` is in it, and skips there when cl-spec
 cannot be found.)
 The default suite does load these tests and the fixture libraries they use:
-- `tests/path-specs-test.lisp`, with `specs/path-fixtures.lisp`;
+- `tests/utils/paths-specs-test.lisp`, with `specs/path-fixtures.lisp`;
 - `tests/write-path-specs-test.lisp`, with `specs/write-fixtures.lisp`;
 - `tests/spec-core-record-test.lisp`, with `specs/core-record-fixtures.lisp`;
 - `tests/check-verdict-test.lisp`, with `specs/check-verdict-fixtures.lisp`;
@@ -2159,7 +2182,7 @@ checkout first in ASDF's search. Exit status: `0` passed, `1` the checks ran and
 something failed, `2` the script could not run them.
 
 - `self-test` runs `cl-mcp/tests/specs-runner-test`,
-  `cl-mcp/tests/path-specs-test`, `cl-mcp/tests/write-path-specs-test` and
+  `cl-mcp/tests/utils/paths-specs-test`, `cl-mcp/tests/write-path-specs-test` and
   `cl-mcp/tests/core-record-specs-test`, and fails if any of them loads no
   test. The last one needs cl-spec, so a missing cl-spec fails it rather than
   skipping it. The runner
@@ -2333,8 +2356,9 @@ the report records which one. The job uses no shared cache. The default `test` j
 selects the checked-out cl-mcp for the parent and workers and needs no cl-spec.
 There, `spec-integration-test` skips
 when cl-spec cannot be found, as before; the `specs` job is where a skip fails.
-The Lint job covers `specs.lisp`,
-`specs/*.lisp` and `scripts/*.lisp` as well as `src/` and `tests/`.
+The Lint job covers `specs.lisp`, the spec modules in `specs/`,
+`specs/tools/`, and `specs/utils/`, and the Lisp files selected under `scripts/`,
+`src/`, and `tests/`.
 
 To reproduce the job locally, clone cl-spec at the pinned commit where
 Roswell's local-projects can see it, then run the commands above from the

@@ -1,6 +1,6 @@
 ;;;; tests/pool-ownership-test.lisp
 ;;;;
-;;;; Fixed cases for the pool's ownership contract (Phase 4A): which worker
+;;;; Fixed cases for the pool's ownership contract: which worker
 ;;;; the pool holds, lends, takes back and ends.  The generated operation
 ;;;; sequences are in specs/pool-ownership.lisp; these pin the cases that
 ;;;; must stay caught, run in the default suite and need no cl-spec.
@@ -11,12 +11,12 @@
 ;;;; - the checks themselves find what they claim to, including a leak the
 ;;;;   fixture's own cleanup would otherwise hide, and wrong pools whose
 ;;;;   lists stay consistent;
-;;;; - the four ownership faults fixed in 4A stay fixed: a standby an RPC
+;;;; - worker lifecycle rules: a standby an RPC
 ;;;;   marked crashed is not lent, a dead standby is ended rather than dropped,
 ;;;;   recovery takes a crashed standby off the standby list, and a spawn that
-;;;;   completes after a shutdown is not registered.  The last needs two
-;;;;   threads in a fixed order -- the one ordering test in 4A; the rest of
-;;;;   concurrency is 4D;
+;;;;   completes after a shutdown is not registered. The last uses two
+;;;;   threads in a fixed order. See tests/concurrency-test.lisp for more
+;;;;   overlapping operations;
 ;;;; - with real processes, what was ended is reaped.
 
 (defpackage #:cl-mcp/tests/pool-ownership-test
@@ -240,7 +240,7 @@ registered; take both away afterwards."
                                         :warmup 2 :max-size 2))))))
 
 ;;; ------------------------------------------------------------------------
-;;; The four faults fixed in 4A
+;;; Worker ownership and cleanup
 
 (deftest a-standby-an-rpc-marked-crashed-is-not-lent
   ;; The project-root broadcast is an RPC to every standby; a timeout there
@@ -267,8 +267,6 @@ registered; take both away afterwards."
       (ok (null (ownership-violations ledger))))))
 
 (deftest a-dropped-standby-is-ended-even-when-the-pool-is-full
-  ;; The capacity refusal used to be signalled inside the lock, after the
-  ;; dead standby had left every list and before anything ended it.
   (with-fake-pool (ledger :warmup 1 :max-size 1)
     (run-pending-work ledger)
     (let ((standby (first (getf (pool-snapshot) :standby))))
@@ -283,10 +281,6 @@ registered; take both away afterwards."
       (ok (null (ownership-violations ledger))))))
 
 (deftest a-crashed-standby-recovery-ends-leaves-the-standby-list
-  ;; Found by the generated sequences: a standby whose process died, then
-  ;; marked crashed by an RPC before recovery ran.  Recovery's :CRASHED arm
-  ;; took it out of the tracked list and ended it, and left it on the standby
-  ;; list -- ended, still offered, and counted when replenishing.
   (ok (null (run-operation-sequence
              '((:run-work) (:die 4) (:health-check) (:rpc-crash 2) (:run-work))
              :warmup 2 :max-size 2)))
@@ -300,8 +294,6 @@ registered; take both away afterwards."
       (ok (killed-p ledger standby))
       (ok (not (member standby (getf (pool-snapshot) :standby)))
           "and it is no longer offered as a standby")
-      ;; And the pool is back to its warmup: this arm returned before
-      ;; replenishing, since only a bound worker was taken to need it.
       (let ((standbys (getf (pool-snapshot) :standby)))
         (ok (= 1 (length standbys)) "a new standby took its place")
         (ok (notany (lambda (w) (killed-p ledger w)) standbys)))

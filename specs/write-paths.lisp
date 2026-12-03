@@ -43,7 +43,7 @@
 ;;;; adds no rule about what is allowed.
 ;;;;
 ;;;; WRITER-KEEPS-THE-FILE-MODE adds the permission bits to what an allowed write
-;;;; must leave alone (issue #259): an existing file, reached directly or through
+;;;; must preserve: an existing file, reached directly or through
 ;;;; a file link, keeps the mode it had, drawn from *FILE-MODES*, and a new file
 ;;;; gets the bits OPEN gives any new file there.  The owner and group are fixed
 ;;;; cases in tests/fs-test.lisp, since changing them takes a supplementary group

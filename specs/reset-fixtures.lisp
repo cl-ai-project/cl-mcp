@@ -1,6 +1,6 @@
 ;;;; specs/reset-fixtures.lisp
 ;;;;
-;;;; State-loss events (Phase 4C) over the real pool and the real proxy, for
+;;;; State-loss events over the real pool and the real proxy, for
 ;;;; the properties of specs/reset-events.lisp and the fixed cases of
 ;;;; tests/reset-events-test.lisp.  Needs no cl-spec, so the fixed cases run
 ;;;; in the default suite.
@@ -10,7 +10,7 @@
 ;;;; PROXY-TO-WORKER, with only the socket replaced: the fake RPC answers, or
 ;;;; meets the worker's death the way WORKER-RPC does.
 ;;;;
-;;;; What is checked is kept apart from what is checked against, as in 4A:
+;;;; The account of lost workers is independent of the reset notices.
 ;;;;
 ;;;; - The ACCOUNT is the harness's own record of which worker each session
 ;;;;   was lent, which of them it lost and how -- written from the operations
