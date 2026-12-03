@@ -24,6 +24,7 @@ contracts and generated properties, and the Rove suites exercise fixed cases.
 | [`src/utils/paths.lisp`](../src/utils/paths.lisp) | [`specs/utils/paths.lisp`](../specs/utils/paths.lisp) (read policy) | [`paths-test.lisp`](../tests/utils/paths-test.lisp), [`paths-specs-test.lisp`](../tests/utils/paths-specs-test.lisp) |
 | [`src/spec-core-record.lisp`](../src/spec-core-record.lisp) | [`specs/spec-core-record.lisp`](../specs/spec-core-record.lisp) | [`spec-core-record-test.lisp`](../tests/spec-core-record-test.lisp), [`core-record-specs-test.lisp`](../tests/core-record-specs-test.lisp) (integration) |
 | [`src/tools/spec-response-builders.lisp`](../src/tools/spec-response-builders.lisp) | [`specs/tools/spec-response-builders.lisp`](../specs/tools/spec-response-builders.lisp) | [`spec-response-builders-test.lisp`](../tests/tools/spec-response-builders-test.lisp), [`spec-response-builders-scenarios-test.lisp`](../tests/tools/spec-response-builders-scenarios-test.lisp), [`spec-responses-specs-test.lisp`](../tests/spec-responses-specs-test.lisp) (integration) |
+| [`src/request-lifecycle.lisp`](../src/request-lifecycle.lisp) | [`specs/request-lifecycle.lisp`](../specs/request-lifecycle.lisp) (includes the proxy's cancellation properties) | [`request-lifecycle-test.lisp`](../tests/request-lifecycle-test.lisp), [`specs-runner-test.lisp`](../tests/specs-runner-test.lisp) (fixture contract and law requirement) |
 
 Specifications that span modules use the behavior as the filename. For
 example, [`specs/write-paths.lisp`](../specs/write-paths.lisp) and its
@@ -1536,6 +1537,16 @@ stream: `before-send`, just before the bytes go out, and `after-receive`,
 once the answer has been read. So `:executing` means "this worker is running
 this request and nothing else".
 
+**Registration cleanup.** The `unregister-request` Function Spec checks three
+cases. The current record's entry must disappear and the call must return true.
+A stale record or a record with no entry must return nil. The `:modifies`
+state frame permits changing the current record's key and requires the entire
+observed registry to stay unchanged in the other two cases. Each trial uses
+a recipe to build a private registry with the same numeric ID in another
+session and the corresponding string ID in the original session. The frame
+compares entry identity and request fields, and reports the key and presence
+of a forbidden change. The fixture runs one synchronous call at a time.
+
 **Cancellation** acts by phase, under the registry lock:
 - before `:executing` it only marks the request, which stops at its next
   boundary -- after the worker is found, or in `before-send` -- without
@@ -1588,6 +1599,10 @@ is told it did not run, and one after the answer or from another session
 changes nothing; nothing is left registered.
 
 - Generated: `request-lifecycle-keeps-its-promises` draws the scenarios.
+  `cancellation-respects-session-ownership` always cancels from another
+  session while varying the worker's behavior and whether a request is queued.
+  It is the check for the cancellation-isolation law. The bundle requires at
+  least 12 checked trials and records the result of `cl-spec:check-requirements`.
 - Fixed (`tests/request-lifecycle-test.lisp`, default suite): the registry,
   cancellation by phase, one case per fault below, the checks catching three
   wrong lifecycles, and every combination of the real one.
@@ -1597,7 +1612,8 @@ changes nothing; nothing is left registered.
 - Negative control: a cancellation that stops the worker whatever the
   request's phase, an account that calls every request completed, an answer
   published although a cancellation got there first, and a lookup that
-  ignores the session.
+  ignores the session. A faulty `unregister-request` also removes the peer's
+  entry after successfully removing its own, which the state frame detects.
 
 **What was found, and what changed.**
 - **a. A cancellation while the worker was being found was lost**, and the
@@ -2092,11 +2108,11 @@ deleted stays registered under its old name until the worker is replaced
 
 ## The direct runner
 
-`cl-mcp/specs/runner` checks the bundle through `cl-spec:run-property`,
-`cl-spec:check-function`, `cl-spec:check-call` and `cl-spec:result-data`. It
-never goes through the MCP adapter. This is what CI judges by. Adapter-side
-gaps such as `input-coverage-unmeasured` are always present in MCP output and
-play no part here.
+`cl-mcp/specs/runner` uses cl-spec 1.1.1. It calls `cl-spec:check-contracts`
+for each generated target and seed, preserving the deadline and diagnostics
+for that run. Fixed calls use `cl-spec:check-call`. CI requires the cl-spec
+suite verdicts, the cancellation law evidence and the cl-mcp source checks
+to pass.
 
 ```lisp
 (asdf:load-system "cl-mcp/specs/runner")
@@ -2111,9 +2127,9 @@ registry against the bundle's own listing (`contract-names`, `property-names`,
 seeds `20260922`, `1` and `7777777`. These are Lisp integers; the same seed in
 `spec-check` is the string `"20260922"`. Properties run at profile `:normal`,
 from each property's `:trials` table: 200 for the string properties, 12 for the
-read- and write-access ones, and 25 for the record, verdict, routing and inspection ones. Function Specs run with 200 trials. Each target has a
-120-second deadline per seed. A local `check` takes about 20 s, most of it the
-dependency-registration property.
+read- and write-access ones, and 25 for the record, verdict, routing and
+inspection ones. Function Specs run with 200 trials. Each target has a
+120-second deadline per seed.
 
 A run passes only when all of the following hold:
 
@@ -2121,9 +2137,10 @@ A run passes only when all of the following hold:
 - every run answered `:passed`;
 - every run executed at least one trial, with a rejection count from 0 to
   fewer than the trials;
-- every declared `:cases` branch was called, with no case-selection or capture
-  error;
+- the requested budget completed and every declared `:cases` branch reached a
+  checked verdict, with no case-selection or capture error;
 - every `check-call` example passed and selected the case it names;
+- the cancellation-isolation requirement has sufficient checked trials;
 - cl-mcp and every covered function were loaded from the expected checkout.
   The covered functions are those with a Function Spec plus every `(:about ...)`
   target of the bundle's properties (`covered-functions`), so the path
@@ -2132,10 +2149,9 @@ A run passes only when all of the following hold:
 Everything else fails the run. That includes `:failed`, `:error`, `:skipped`, a
 signalled condition such as a generator error, a timeout, a profile the
 property does not declare, and a result schema the runner does not know.
-(cl-spec itself would run an undeclared profile at its default budget and
-report it under the requested name.)
 
-The report records, per run: target, seed, profile or trials, status, trials,
+The report records each run's suite verdict and evidence assessment alongside
+the target, seed, profile or trials, status, trials,
 budget, rejections, shrinking capability, digest and whether it is complete,
 the case counts, and for a failure the counterexample, the shrunk
 counterexample and a replay line for Lisp and for MCP. It also records the Lisp,
@@ -2321,10 +2337,11 @@ something failed, `2` the script could not run them.
 With the check-it backend, a custom generator's `:shrink` clause is used only
 when that generator produces a whole argument list. That is what the
 `:args-generator`s of `sanitize-for-json` and `sanitize-error-message` do, so
-their contract failures shrink. `ensure-trailing-newline`'s contract uses
-`:capture`, which makes it state-observing, and cl-spec does not shrink a
-state-observing contract. Its counterexamples are reported as found. That is
-the price of comparing against a copy taken before the call. A property's
+their contract failures shrink. `ensure-trailing-newline` observes state via
+`:capture` and reports counterexamples as found. The recipe-backed
+`unregister-request` contract can rebuild the registry for a shrink candidate.
+A candidate has to reproduce the same frame violation, including the changed
+key. A property's
 arguments are specs whose generators are nested, so property counterexamples
 are reported unshrunk as well. `spec-describe` still says `shrinking: enabled`, because
 that is the option the declaration carries. The run itself reports
@@ -2335,8 +2352,7 @@ that is the option the declaration carries. The run itself reports
 The `specs` job in `.github/workflows/ci.yml` does the following:
 
 1. Installs Roswell with `sbcl-bin/2.5.0`.
-2. Fetches cl-spec at the commit pinned in `CL_SPEC_REVISION`. cl-spec is not
-   in Quicklisp; bump the pin deliberately, in its own commit.
+2. Fetches cl-spec v1.1.1 at the commit pinned in `CL_SPEC_REVISION`.
 3. Checks that no other copy of cl-mcp is installed. The job does not run
    `ros install cl-ai-project/cl-mcp`, and the runner also fails when cl-mcp
    comes from anywhere but the checkout.

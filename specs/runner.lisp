@@ -29,11 +29,9 @@
                 #:list-function-specs
                 #:list-specs
                 #:list-generators
-                #:run-property
-                #:check-function
+                #:check-contracts
+                #:check-requirements
                 #:check-call
-                #:result-data
-                #:property-result-condition
                 #:function-spec-data
                 #:call-check-result-status
                 #:call-check-result-failure-phase
@@ -230,36 +228,63 @@ Neither plays any part in a verdict."
                    (when rows
                      (list :warnings (reverse rows))))))))))
 
-(defun %result-record (result)
-  "Return what the runner keeps of a cl-spec RESULT, read from its version 1
-RESULT-DATA record.  Any other schema version is :UNSUPPORTED-RESULT."
-  (let ((data (result-data result)))
-    (if (not (eql 1 (getf data :schema-version)))
-        (list :status :unsupported-result :schema-version (getf data :schema-version))
-        (list :status (getf data :status)
-              :trials (getf data :trials)
-              :budget (getf data :budget)
-              :rejected (getf data :rejected)
-              :result-seed (getf data :seed)
-              :result-profile (getf data :profile)
-              :digest (getf data :definition-digest)
-              :digest-complete (getf data :definition-digest-complete)
-              :digest-omissions (getf data :digest-omissions)
-              :capabilities (getf data :capabilities)
-              :case-report (getf data :case-report)
-              :counterexample (getf data :counterexample)
-              :shrunk-counterexample (getf data :shrunk-counterexample)
-              :shrunk-outcome (getf data :shrunk-outcome)
-              :failure-phase (getf data :failure-phase)
-              :failure-reason (getf data :failure-reason)
-              :condition (let ((condition (property-result-condition result)))
-                           (and condition (%condition-record condition)))
-              :elapsed (getf data :elapsed)))))
+(defun %result-record (data)
+  "Keep the report fields shared by cl-spec's ordinary and fixture result records."
+  (list :trials (getf data :trials)
+        :budget (getf data :budget)
+        :rejected (getf data :rejected)
+        :result-seed (getf data :seed)
+        :result-profile (getf data :profile)
+        :digest (getf data :definition-digest)
+        :digest-complete (getf data :definition-digest-complete)
+        :digest-omissions (getf data :digest-omissions)
+        :capabilities (getf data :capabilities)
+        :case-report (getf data :case-report)
+        :counterexample (getf data :counterexample)
+        :shrunk-counterexample (getf data :shrunk-counterexample)
+        :shrunk-outcome (getf data :shrunk-outcome)
+        :failure-phase (getf data :failure-phase)
+        :failure-reason (getf data :failure-reason)
+        :state-frame (getf (getf (getf data :failure) :state) :frame)
+        :elapsed (getf data :elapsed)))
 
 (defun %profile-declared-p (property profile)
   "True when PROFILE is a key of PROPERTY's :TRIALS table."
   (loop for key in (property-trials property) by #'cddr
         thereis (eq key profile)))
+
+(defun %run-generated-target (kind name registry seed timeout-seconds &key profile trials)
+  "Check one generated target and keep its verdict, evidence and local diagnostics."
+  (multiple-value-bind (report failure output)
+      (%call-capturing-error-output
+       (lambda ()
+         (%call-with-deadline timeout-seconds
+           (lambda ()
+             (check-contracts :names (list (list kind name)) :seeds (list seed)
+                              :profile profile :trials trials :registry registry
+                              :policy '(:policy-version 1
+                                        :requirements ((:kind :requested-trials-completed))))))))
+    (append
+     (or failure
+         (let* ((entry (first (getf report :entries)))
+                (status (getf entry :status))
+                (data (getf entry :result))
+                (condition (getf entry :condition)))
+           (append
+            (list :status (case status
+                            (:condition-signalled :signalled)
+                            ((nil) :no-observation)
+                            (otherwise status))
+                  :condition (when condition
+                               (list :type (%qualified-name (getf condition :type))
+                                     :report (%safe-text (getf condition :report))))
+                  :verdict (getf entry :verdict)
+                  :assessment (getf entry :assessment)
+                  :suite-problems (or (getf entry :problems) (getf report :problems)))
+            (cond ((eq status :unsupported-result)
+                   (list :schema-version (getf data :schema-version)))
+                  (data (%result-record data))))))
+     output)))
 
 (defun %run-property-target (name registry seed profile timeout-seconds)
   "Run property NAME under SEED and PROFILE; return its entry."
@@ -271,14 +296,8 @@ RESULT-DATA record.  Any other schema version is :UNSUPPORTED-RESULT."
              (append base (list :status :unknown-profile
                                 :declared-trials (property-trials property))))
             (t
-             (multiple-value-bind (result failure output)
-                 (%call-capturing-error-output
-                  (lambda ()
-                    (%call-with-deadline timeout-seconds
-                                         (lambda ()
-                                           (run-property name :profile profile :seed seed
-                                                              :registry registry)))))
-               (append base (or failure (%result-record result)) output)))))))
+             (append base (%run-generated-target :property name registry seed timeout-seconds
+                                                 :profile profile)))))))
 
 (defun %declared-cases (name registry)
   "Return the case names the Function Spec NAME declares, in order."
@@ -290,17 +309,10 @@ RESULT-DATA record.  Any other schema version is :UNSUPPORTED-RESULT."
   (let ((base (list :kind :function-spec :name name :seed seed :requested-trials trials)))
     (if (not (nth-value 1 (find-function-spec name registry)))
         (append base (list :status :not-registered))
-        (multiple-value-bind (result failure output)
-            (%call-capturing-error-output
-             (lambda ()
-               (%call-with-deadline timeout-seconds
-                                    (lambda ()
-                                      (check-function name :trials trials :seed seed
-                                                           :registry registry)))))
-          (append base
-                  (list :declared-cases (%declared-cases name registry))
-                  (or failure (%result-record result))
-                  output)))))
+        (append base
+                (list :declared-cases (%declared-cases name registry))
+                (%run-generated-target :function-spec name registry seed timeout-seconds
+                                       :trials trials)))))
 
 (defun %run-example (example registry timeout-seconds)
   "Check one concrete call (FUNCTION ARGUMENTS [CASE]) with CHECK-CALL."
@@ -343,14 +355,12 @@ case no trial called."
                collect (list :case-not-called case)))))
 
 (defun judge-entry (entry)
-  "Return the problems of the target run ENTRY; NIL means it passed.
-Only :PASSED passes, and only with a positive trial count, a measured rejection
-count from zero up to but not including it, and -- for a contract with :CASES -- a measured case report in
-which every declared case was called and no selection or capture failed."
+  "Return the problems of the generated run ENTRY; NIL means it passed."
   (let ((status (getf entry :status))
         (trials (getf entry :trials))
         (rejected (getf entry :rejected))
-        (declared (getf entry :declared-cases)))
+        (declared (getf entry :declared-cases))
+        (verdict (getf entry :verdict :passed)))
     (cond ((not (eq status :passed))
            (list (list :status status)))
           ((not (and (integerp trials) (plusp trials)))
@@ -361,9 +371,9 @@ which every declared case was called and no selection or capture failed."
            (list (list :rejections-out-of-range trials rejected)))
           ((not (plusp (- trials rejected)))
            (list (list :no-effective-trials trials rejected)))
-          (declared
-           (%case-problems declared (getf entry :case-report)))
-          (t nil))))
+          ((and declared (%case-problems declared (getf entry :case-report))))
+          ((not (eq :passed verdict))
+           (list (list :suite-verdict verdict :problems (getf entry :suite-problems)))))))
 
 (defun judge-example (entry)
   "Return the problems of the example ENTRY; NIL means it passed: CHECK-CALL
@@ -603,13 +613,11 @@ and check-it this run used, and the checkout it was expected to use."
         :expected-root (%native expected-root)))
 
 (defun run-bundle (&key (seeds *default-seeds*) (profile *default-profile*)
-                     (trials *default-trials*)
-                     (timeout-seconds *default-timeout-seconds*) expected-root)
-  "Register the bundle into a fresh registry, check that registry against the
-bundle's own listing, run every target under every seed and every example, and
-return the report.  When EXPECTED-ROOT is given, a cl-mcp loaded from anywhere
-else fails the run.  Runs in a registry of its own, so CL-SPEC:*REGISTRY* and
-whatever else is registered there are neither read nor changed."
+                        (trials *default-trials*)
+                        (timeout-seconds *default-timeout-seconds*) expected-root)
+  "Run the bundle's contracts, properties, examples and law requirements.
+When EXPECTED-ROOT is given, require every covered definition to come from
+that checkout. All registrations and checks use a fresh registry."
   (let ((registry (make-hash-table-registry)))
     (register-specifications registry)
     (let* ((functions (covered-functions registry))
@@ -617,7 +625,16 @@ whatever else is registered there are neither read nor changed."
                                                 :profile profile :trials trials
                                                 :timeout-seconds timeout-seconds
                                                 :examples (call-examples)))
+           (requirements
+             (when (report-ok-p report)
+               (check-requirements 'cl-mcp/src/proxy:cancel-request
+                 :registry registry :seeds seeds :profile profile
+                 :options (list :timeout timeout-seconds))))
+           (law-verdict (getf requirements :verdict))
            (problems (append (getf report :problems)
+                             (when (and requirements (not (eq :satisfied law-verdict)))
+                               (list (list :requirements (getf requirements :target)
+                                           :verdict law-verdict)))
                              (bundle-consistency-problems registry)
                              (source-problems expected-root functions))))
       (setf (getf report :problems) problems
@@ -625,6 +642,7 @@ whatever else is registered there are neither read nor changed."
       (list* :mode :check
              :environment (environment-record expected-root)
              :sources (source-record functions)
+             :requirements requirements
              report))))
 
 ;;; ------------------------------------------------------------------------
@@ -1188,6 +1206,9 @@ the argument as it is after the call cannot see."
           (%bundle-name :property "POOL-OWNERSHIP-HOLDS-WHEN-THE-POOL-IS-FULL"))
         (requests
           (%bundle-name :property "REQUEST-LIFECYCLE-KEEPS-ITS-PROMISES"))
+        (isolation (%bundle-name :property "CANCELLATION-RESPECTS-SESSION-OWNERSHIP"))
+        (unregister 'cl-mcp/src/request-lifecycle:unregister-request)
+        (real-unregister #'cl-mcp/src/request-lifecycle:unregister-request)
         (resets
           (%bundle-name :property "RESETS-ARE-TOLD-EXACTLY-ONCE"))
         (resets-full
@@ -1509,8 +1530,20 @@ the argument as it is after the call cannot see."
      (list :function 'find-request
            :description "finds a request by its id alone, whichever session sent it"
            :replacement #'%find-request-ignoring-the-session
-           :targets (list (list :property requests))
-           :must-fail (list (list :property requests)))
+           :targets (list (list :property requests) (list :property isolation))
+           :must-fail (list (list :property requests) (list :property isolation)))
+     (list :function unregister
+           :description "unregisters the right request and also removes the peer's entry"
+           :replacement
+           (lambda (record)
+             (when (funcall real-unregister record)
+               (bt:with-lock-held (cl-mcp/src/request-lifecycle:*requests-lock*)
+                 (remhash (cl-mcp/src/request-lifecycle:request-key
+                           "peer" (cl-mcp/src/request-lifecycle:request-external-id record))
+                          cl-mcp/src/request-lifecycle:*requests*))
+               t))
+           :targets (list (list :function-spec unregister))
+           :must-fail (list (list :function-spec unregister)))
      ;; Resets.  Each fault is a session told a loss twice, never, or as
      ;; something it was not; and an object id answered with another image's
      ;; object.
@@ -1736,7 +1769,7 @@ the real one, and both runs used definitions with the same digests."
     (when problems
       (format stream "      problems ~A~%" (%render problems))
       (dolist (key '(:counterexample :shrunk-counterexample :shrunk-outcome :failure-phase
-                     :failure-reason :condition :declared-trials))
+                     :failure-reason :state-frame :condition :declared-trials))
         (when (getf entry key)
           (format stream "      ~(~A~) ~A~%" key (%render (getf entry key)))))
       (%replay-lines entry stream))))
@@ -1750,6 +1783,11 @@ the real one, and both runs used definitions with the same digests."
             (getf selection :profile))
     (format stream "  function specs: ~D trials each; deadline ~Ds per target~%"
             (getf selection :trials) (getf selection :timeout-seconds))
+    (let ((requirements (getf report :requirements)))
+      (when requirements
+        (format stream "Requirements for ~A: ~S~%"
+                (%qualified-name (getf requirements :target))
+                (getf requirements :verdict))))
     (dolist (entry (getf report :entries))
       (%print-entry entry stream))
     (format stream "Examples (CHECK-CALL, one call each, not counted as trials):~%")

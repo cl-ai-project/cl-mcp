@@ -70,6 +70,13 @@
   "Fixture target: X."
   x)
 
+(defvar *fixture-frame-state*
+  "Dynamically bound state for the frame-violation test.")
+
+(defun fixture-drop-peer (key)
+  "Remove KEY so a read-only frame around this fixture detects the change."
+  (remhash key *fixture-frame-state*))
+
 (defvar *strays* '()
   "Files FIXTURE-FAILS-AND-CANNOT-CLEAN-UP left for the test to remove.")
 
@@ -79,7 +86,7 @@
     (defproperty fixture-double-is-even ((x (range integer 0 100)))
       "Passes: twice anything is even."
       (:about fixture-double)
-      (:trials (:normal 20 :zero 0))
+      (:trials (:normal 20 :extended 0))
       (evenp (fixture-double x)))
     (defproperty fixture-small ((x (range integer 0 100)))
       "Fails: not every X is below 50."
@@ -160,10 +167,11 @@ fixture did not create, so the cleanup fails while the body unwinds."
     (ok (%same-names-p (contract-names)
                        '(cl-mcp/src/utils/strings:ensure-trailing-newline
                          cl-mcp/src/utils/sanitize:sanitize-for-json
-                         cl-mcp/src/utils/sanitize:sanitize-error-message)))
-    (ok (= 3 (length (contract-names))))
-    (ok (= 54 (length (property-names))))
-    (ok (= 54 (length (remove-duplicates (property-names)))))
+                         cl-mcp/src/utils/sanitize:sanitize-error-message
+                         cl-mcp/src/request-lifecycle:unregister-request)))
+    (ok (= 4 (length (contract-names))))
+    (ok (= 55 (length (property-names))))
+    (ok (= 55 (length (remove-duplicates (property-names)))))
     (ok (%same-names-p (remove-if-not (lambda (name)
                                         (string= "CL-MCP/SPECS/CONCURRENCY"
                                                  (package-name (symbol-package name))))
@@ -294,6 +302,7 @@ fixture did not create, so the cleanup fails while the body unwinds."
                            cl-mcp/src/pool:shutdown-pool
                            cl-mcp/src/proxy:proxy-to-worker
                            cl-mcp/src/proxy:cancel-request
+                           cl-mcp/src/request-lifecycle:unregister-request
                            cl-mcp/src/tools/pool-kill-worker::pool-kill-worker-handler
                            cl-mcp/src/tools/pool-kill-worker::%with-resets
                            cl-mcp/src/proxy:reset-notice
@@ -327,6 +336,33 @@ fixture did not create, so the cleanup fails while the body unwinds."
           "Registered next to the bundle but not in its listing."
           (integerp x)))
       (ok (find :unlisted (bundle-consistency-problems registry) :key #'first)))))
+
+(deftest unregister-request-checks-all-fixture-cases
+  (let ((registry (make-hash-table-registry))
+        (target 'cl-mcp/src/request-lifecycle:unregister-request)
+        (cl-mcp/src/request-lifecycle:*requests* (make-hash-table :test 'equal)))
+    (register-specifications registry)
+    (let ((sentinel (cl-mcp/src/request-lifecycle:register-request "owner" 7)))
+      (dolist (case '(:current :stale :absent))
+        (let ((data (cl-spec:fixture-check-data
+                     (cl-spec:check-fixture target (list case 7) :registry registry))))
+          (ok (eq :passed (getf data :status)))
+          (ok (eq case (getf (getf data :observation) :case)))
+          (ok (eq :released (getf (getf data :lifecycle) :state)))))
+      (ok (eq sentinel (cl-mcp/src/request-lifecycle:find-request "owner" 7)))
+      (ok (= 1 (hash-table-count cl-mcp/src/request-lifecycle:*requests*))))))
+
+(deftest cancellation-has-a-checked-noninterference-requirement
+  (let ((registry (make-hash-table-registry))
+        (target 'cl-mcp/src/proxy:cancel-request))
+    (register-specifications registry)
+    (let* ((report (cl-spec:check-requirements target :registry registry
+                                               :seeds '(42) :profile :smoke))
+           (entries (getf (getf report :suite) :entries)))
+      (ok (eq :satisfied (getf report :verdict)))
+      (ok (= 1 (length entries)))
+      (ok (eq :passed (getf (first entries) :verdict)))
+      (ok (= 12 (getf (getf (first entries) :result) :trials))))))
 
 (deftest reset-and-concurrency-properties-name-what-their-negative-controls-break
   ;; A function whose wrong implementation a property is shown to catch is
@@ -397,6 +433,8 @@ fixture did not create, so the cleanup fails while the body unwinds."
     (ok (= 0 (exit-code report)))
     (dolist (entry (getf report :entries))
       (ok (eq :passed (getf entry :status)))
+      (ok (eq :passed (getf entry :verdict)))
+      (ok (getf entry :assessment))
       (ok (plusp (getf entry :trials))))))
 
 (deftest runner-fails-a-failing-property
@@ -407,6 +445,36 @@ fixture did not create, so the cleanup fails while the body unwinds."
     (ok (eq :failed (getf entry :status)))
     (ok (getf entry :counterexample))
     (ok (equal '((:status :failed)) (judge-entry entry)))))
+
+(deftest runner-keeps-the-frame-violation
+  (let ((cl-spec:*registry* (make-hash-table-registry)))
+    (cl-spec:register-hash-table-state-observer :frame-fixture
+      (lambda () *fixture-frame-state*) :version 1)
+    (defspec-function fixture-drop-peer
+      (:args (key keyword))
+      (:fixture
+       (:isolation :around)
+       (:version 1)
+       (:recipe (key (member :peer)))
+       (:around (trial)
+        (let ((*fixture-frame-state* (make-hash-table :test 'equal)))
+          (funcall trial)))
+       (:setup (context)
+        (declare (ignore context))
+        (setf (gethash key *fixture-frame-state*) 1)
+        (list key))
+       (:cleanup (context) (clrhash context)))
+      (:returns boolean)
+      (:modifies (:frame-fixture)))
+    (let* ((report (run-checks '((:function-spec fixture-drop-peer)) :seeds '(11) :trials 1))
+           (frame (getf (%only-entry report) :state-frame))
+           (text (with-output-to-string (out)
+                   (print-report (list* :mode :check report) out))))
+      (ng (report-ok-p report))
+      (ok (eq :peer (getf frame :key)))
+      (ok (equal '(:present t :value 1) (getf frame :before)))
+      (ok (equal '(:present nil) (getf frame :after)))
+      (ok (search "state-frame" text)))))
 
 (deftest runner-refuses-an-empty-selection
   (let ((report (%run '())))
@@ -421,7 +489,7 @@ fixture did not create, so the cleanup fails while the body unwinds."
 
 (deftest runner-refuses-a-run-with-no-trials
   (testing "a profile whose budget is zero"
-    (let* ((report (%run '((:property fixture-double-is-even)) :profile :zero))
+    (let* ((report (%run '((:property fixture-double-is-even)) :profile :extended))
            (entry (%only-entry report)))
       (ng (report-ok-p report))
       (ok (eql 0 (getf entry :trials)))))
@@ -453,6 +521,7 @@ fixture did not create, so the cleanup fails while the body unwinds."
          (entry (%only-entry report)))
     (ng (report-ok-p report))
     (ok (eq :signalled (getf entry :status)))
+    (ok (stringp (getf (getf entry :condition) :type)))
     (ok (search "fixture generator broke" (getf (getf entry :condition) :report)))))
 
 (deftest runner-refuses-a-timeout
@@ -506,6 +575,9 @@ fixture did not create, so the cleanup fails while the body unwinds."
     (ok (judge-entry '(:kind :function-spec :status :passed :trials 5 :rejected 6))
         "nor is one above the trial count")
     (ok (null (judge-entry '(:kind :property :status :passed :trials 5 :rejected 0)))))
+  (testing "a suite entry needs an affirmative verdict"
+    (dolist (verdict '(nil :insufficient-evidence))
+      (ok (judge-entry (list :status :passed :trials 5 :rejected 0 :verdict verdict)))))
   (testing "a contract with cases needs a measured case report"
     (ok (judge-entry '(:kind :function-spec :status :passed :trials 5 :rejected 0
                        :declared-cases (:a) :case-report :not-collected)))))
@@ -590,6 +662,7 @@ fixture did not create, so the cleanup fails while the body unwinds."
       (let ((report (run-bundle :seeds '(3) :trials 50 :expected-root root)))
         (ok (report-ok-p report) (format nil "~S" (getf report :problems)))
         (ok (= (length (bundle-targets)) (length (getf report :entries))))
+        (ok (eq :satisfied (getf (getf report :requirements) :verdict)))
         (ok (plusp (length (getf report :examples))))))
     (testing "a cl-mcp loaded from another directory fails the run"
       (let ((report (run-bundle :seeds '(3) :trials 5
