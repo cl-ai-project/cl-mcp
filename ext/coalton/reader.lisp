@@ -113,7 +113,9 @@
     (let ((name (symbol-name value)) (indicator (qualifier value)))
       (cond ((stringp indicator)
              (let ((package (canonical-package indicator)))
-               (or (namespace-owner name package) package)))
+               (if (or (gethash package *namespaces*) (trusted-package package))
+                   (namespace-owner name package)
+                   package)))
             ((eq indicator :current) (namespace-owner name *current-package-name*))))))
 
 (defun coalton-head-p (symbol)
@@ -192,7 +194,8 @@
            (dolist (pair args)
              (push (cons (designator (first pair)) (designator (second pair)))
                    (namespace-nicknames state))))
-          ((equal kind "EXPORT") (setf (namespace-exports state) (mapcar #'designator args)))
+          ((equal kind "EXPORT")
+           (dolist (arg args) (pushnew (designator arg) (namespace-exports state) :test #'equal)))
           ((equal kind "NICKNAMES") (setf aliases (mapcar #'designator args))))))
     (unless uses-seen (push "COMMON-LISP" (namespace-uses state)))
     ;; Pending definitions retain the package context of their source position.
@@ -231,6 +234,20 @@
             ((and (consp (second arrow)) (null (cddr arrow))) (second arrow))
             (t (rest arrow))))))
 
+(defun class-parameters-p (params)
+  (flet ((variablep (value) (eq (qualifier value) :keyword)))
+    (let ((dependencies (member-if #'consp params)))
+      (and (variablep (first params))
+           (every #'variablep (ldiff params dependencies))
+           (every (lambda (dependency)
+                    (and (proper-list-p dependency)
+                         (let ((arrow (member-if (lambda (s) (and (symbolp s) (string= s "->")))
+                                                 dependency)))
+                           (and arrow (not (eq dependency arrow)) (rest arrow)
+                                (every #'variablep (ldiff dependency arrow))
+                                (every #'variablep (rest arrow))))))
+                  dependencies)))))
+
 (defun proper-source-list-p (node)
   ;; Dotted notation can produce a proper raw list, e.g. (f . (x)). In that
   ;; case the raw elements differ from the children actually present in source.
@@ -251,10 +268,18 @@
                  (every #'valid-list-tree-p parts))))))
 
 (defun type-source-p (node)
-  (let ((value (node-value node)))
-    (or (and (symbolp value) (qualifier value))
-        (and (consp value) (cdr value) (proper-source-list-p node)
-             (valid-list-tree-p node)))))
+  ;; Compound function and quantified types contain nested groups (including
+  ;; singleton binder lists). Every terminal in those groups is a type token.
+  (labels ((type-tokens-p (node)
+             (let* ((plain (plain-node node)) (value (node-value plain)))
+               (cond ((and (symbolp value) (qualifier value)) t)
+                     ((char/= #\( (char *text* (node-start plain))) nil)
+                     ((null value) t)
+                     (t (and (proper-source-list-p plain)
+                             (every #'type-tokens-p (node-children plain))))))))
+    (let ((value (node-value node)))
+      (and (or (and (symbolp value) value) (and (consp value) (cdr value)))
+           (type-tokens-p node)))))
 
 (defun validate-definition (form kind items)
   (let* ((sig-node (second items))
@@ -282,7 +307,7 @@
                      ((equal kind "DECLARE")
                       (and (atom signature) body (null (rest body)) (type-source-p (first body))))
                      ((equal kind "DEFINE-CLASS")
-                      (and (consp class-head) (rest class-head)
+                      (and (consp class-head) (class-parameters-p (rest class-head))
                            (every #'member-shape-p members)))
                      ((equal kind "DEFINE-STRUCT")
                       (and (every #'keyword-token-p params) (every #'member-shape-p members)))
@@ -312,6 +337,8 @@
   (let* ((items (list-children form))
          (head (node-value (first items)))
          (kind (and (symbolp head) (symbol-name head))))
+    (unless (symbol-token-p (plain-node (first items)))
+      (error "Expected a Coalton operator symbol at character ~D." *diagnostic-offset*))
     (when (member kind '("DEFINE" "DECLARE" "DEFINE-TYPE" "DEFINE-STRUCT" "DEFINE-CLASS")
                   :test #'equal)
       (let ((operator-package (owner head)))
@@ -463,7 +490,7 @@
 
 (defun analyze-source (text &key path)
   "Index direct Coalton definitions in TEXT using character offsets. PATH is informational.
-The isolated caller must load its trusted Coalton compiler before requesting analysis."
+The isolated caller must load the trusted coalton/library system before requesting analysis."
   (declare (ignore path))
   (let ((*diagnostic-offset* nil))
     (with-input-from-string (stream text)

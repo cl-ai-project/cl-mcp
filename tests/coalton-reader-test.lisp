@@ -159,3 +159,25 @@
     (ok (equal '("(cl:defun before () 1)" "(cl:defvar after t)")
                (map 'list (lambda (r) (subseq source (gethash "start" r) (gethash "end" r)))
                     outline)))))
+
+(deftest refuses-invalid-operators-types-and-classes
+  (dolist (child '("((a b))" "(coalton:declare x (1 2))" "(coalton:declare x (T (1 2)))"
+                   "(coalton:define-class (Example 42))" "(coalton:define-class (C :a (:a -> 4)))"))
+    (let* ((source (format nil "(coalton:coalton-toplevel ~A (coalton:define ok 0))" child))
+           (result (analyze-source source)))
+      (ok (equal "invalid" (gethash "status" result)))
+      (ok (zerop (length (gethash "forms" result)))))))
+
+(deftest preserves-source-declared-package-ambiguity
+  (let ((result (analyze-source "(defpackage #:p (:use #:unknown))
+(coalton:coalton-toplevel (coalton:define p::x 1))")))
+    (ok (equal "unsupported" (gethash "status" result))))
+  (let* ((result (analyze-source "(defpackage #:syntax (:use #:coalton)
+  (:export #:coalton-toplevel) (:export #:define))
+(defpackage #:app (:use #:syntax)) (in-package #:app)
+(coalton-toplevel (define x 1))"))
+         (forms (gethash "forms" result)))
+    (ok (equal "ok" (gethash "status" result)))
+    (ok (= 1 (length forms)))
+    (when (plusp (length forms))
+      (ok (equal "APP" (gethash "package" (aref forms 0)))))))
