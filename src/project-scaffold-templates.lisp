@@ -19,6 +19,7 @@
            #:*readme-template*
            #:*gitignore-template*
            #:*main-lisp-template*
+           #:*main-coalton-template*
            #:*main-test-template-rove*
            #:*main-test-template-fiveam*))
 
@@ -33,7 +34,7 @@
   :author \"{{author}}\"
   :license \"{{license}}\"
   :version \"0.1.0\"
-  :depends-on (\"{{name}}/src/main\")
+  {{source-components}}
   :in-order-to ((test-op (test-op \"{{name}}/tests\"))))
 
 (asdf:defsystem \"{{name}}/tests\"
@@ -56,12 +57,9 @@
                         (error \"{{name}}: test suite reported failures\")))))
 "
   "Template for the generated project's .asd when the framework is Rove.
-Unlike the Markdown templates, every placeholder here sits inside a Lisp
-string literal, so the values must be escaped with
-CL-MCP/SRC/PROJECT-SCAFFOLD-CORE:ESCAPE-LISP-STRING before substitution:
-an unescaped double quote would close the literal and turn the rest of
-the value into top-level forms. PLAN-SCAFFOLD does that; keep any new
-placeholder added here inside a string literal, or revisit the escaping.
+PLAN-SCAFFOLD escapes free-text metadata for Lisp string literals.
+The source-components placeholder takes trusted ASDF syntax generated from
+the selected language and the validated project name.
 The same applies to *ASD-TEMPLATE-FIVEAM*.")
 
 (defparameter *asd-template-fiveam*
@@ -73,7 +71,7 @@ The same applies to *ASD-TEMPLATE-FIVEAM*.")
   :author \"{{author}}\"
   :license \"{{license}}\"
   :version \"0.1.0\"
-  :depends-on (\"{{name}}/src/main\")
+  {{source-components}}
   :in-order-to ((test-op (test-op \"{{name}}/tests\"))))
 
 (asdf:defsystem \"{{name}}/tests\"
@@ -177,9 +175,7 @@ lisp-case identifiers, docstrings on public functions.
 (asdf:load-system :{{name}})
 ```
 
-Add your code under `src/`; the scaffolded `src/main.lisp` ships empty
-on purpose so you can define your own package exports without fighting
-SBCL's package-variance checks on reload.
+{{source-guide}}
 
 ## Tests
 
@@ -217,6 +213,20 @@ Intentionally empty past (in-package ...): no stub defun or dangling
 (:export ...) clauses so the first load-system does not pin symbols
 into the worker image. Add your own defuns/defclasses below.")
 
+(defparameter *main-coalton-template*
+  "(cl:defpackage #:{{name}}/src/main
+  (:use #:coalton #:coalton-prelude)
+  (:export #:increment))
+
+(cl:in-package #:{{name}}/src/main)
+
+(coalton-toplevel
+  (declare increment (Integer -> Integer))
+  (define (increment value)
+    (+ value 1)))
+"
+  "Template for the generated Coalton source component.")
+
 (defparameter *main-test-template-rove*
   ";;;; tests/main-test.lisp
 
@@ -226,13 +236,11 @@ into the worker image. Add your own defuns/defclasses below.")
 (in-package #:{{name}}/tests/main-test)
 
 (deftest scaffold-smoke
-  (testing \"scaffold main package loads\"
-    (ok (find-package :{{name}}/src/main))))
+  (testing \"{{smoke-description}}\"
+    (ok {{smoke-check}})))
 "
   "Template for the generated project's tests/main-test.lisp under Rove.
-Exists so `run-tests` has at least one green assertion out of the box;
-holds no reference to any symbol the main package does not define, so
-deleting this file or replacing the test is free of cascading errors.
+The smoke assertion checks the Common Lisp package or the example Coalton function.
 Both test templates use UIOP:DEFINE-PACKAGE to remove the old framework
 from a loaded test package's :USE list before adding the new framework.")
 
@@ -251,8 +259,8 @@ from a loaded test package's :USE list before adding the new framework.")
 (in-suite :{{name}})
 
 (test scaffold-smoke
-  \"scaffold main package loads\"
-  (is (find-package :{{name}}/src/main)))
+  \"{{smoke-description}}\"
+  (is {{smoke-check}}))
 "
   "Template for the generated project's tests/main-test.lisp under FiveAM.
 Serves the same purpose as *MAIN-TEST-TEMPLATE-ROVE*, and additionally

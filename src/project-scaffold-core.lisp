@@ -7,6 +7,8 @@
 
 (defpackage #:cl-mcp/src/project-scaffold-core
   (:use #:cl)
+  (:import-from #:cl-mcp/src/utils/hash #:make-string-hash-table)
+  (:import-from #:cl-mcp/src/utils/sanitize #:encode-json-text)
   (:import-from #:cl-ppcre
                 #:scan
                 #:regex-replace-all)
@@ -18,6 +20,7 @@
                 #:*readme-template*
                 #:*gitignore-template*
                 #:*main-lisp-template*
+                #:*main-coalton-template*
                 #:*main-test-template-rove*
                 #:*main-test-template-fiveam*)
   (:export #:validate-project-name
@@ -60,7 +63,7 @@
 (setf (documentation 'invalid-argument-reason 'function)
       "Return the human-readable reason string from an INVALID-ARGUMENT-ERROR.")
 
-(defparameter *project-name-regex* "^[a-z][a-z0-9-]*$"
+(defparameter *project-name-regex* "^[a-z][a-z0-9-]*\\z"
   "Regular expression that valid project names must fully match.")
 
 (defparameter *project-name-max-length* 64
@@ -255,14 +258,14 @@ own spelling of its name, substituted into the generated Markdown as
         local
         (format nil "~A/~A" parent-prompts name))))
 
-(defun plan-scaffold (&key name description author license destination framework
+(defun plan-scaffold (&key name description author license destination framework coalton-p
                            bundled-prompts)
   "Return an alist of (RELATIVE-PATH . CONTENT) for the scaffold manifest.
+COALTON-P selects the Coalton source component and project profile.
 BUNDLED-PROMPTS holds (relative path . text) entries for guides absent from the project root.
-Applies all template substitutions but performs no I/O. Two binding sets
-are used: the .asd template drops its values inside Lisp string literals,
-so those are escaped with ESCAPE-LISP-STRING, while the Markdown and
-source templates receive the raw values.
+Applies template substitutions without I/O. The ASDF template receives
+escaped strings for user metadata and generated syntax for its components.
+The Markdown and source templates receive the raw values.
 
 FRAMEWORK selects which .asd and tests/main-test.lisp templates are used
 and which name the generated Markdown gives the test framework; it is
@@ -284,8 +287,28 @@ normalized strings."
                              ("expert-prompt" . ,(%prompt-include-path
                                                   "common-lisp-expert.md"
                                                   parent-prompts bundled-prompts))
-                             ("test-framework" . ,framework-label)))
+                             ("test-framework" . ,framework-label)
+                             ("source-guide" .
+                              ,(if coalton-p
+                                   "Edit the typed increment function in `src/main.ct`.
+Set the cl-mcp project root to this directory to use its Coalton source profile."
+                                   "Add your code under `src/`; the scaffolded `src/main.lisp` ships empty
+on purpose so you can define your own package exports without fighting
+SBCL's package-variance checks on reload."))
+                             ("smoke-description" . ,(if coalton-p "increment adds one"
+                                                         "scaffold main package loads"))
+                             ("smoke-check" .
+                              ,(format nil (if coalton-p
+                                               "(= 42 (~A/src/main:increment 41))"
+                                               "(find-package :~A/src/main)")
+                                       name))))
              (asd-bindings `(("name" . ,name)
+                             ("source-components" .
+                              ,(if coalton-p
+                                   ":defsystem-depends-on (\"coalton-asdf\")
+  :depends-on (\"coalton\")
+  :components ((:ct-file \"src/main\"))"
+                                   (format nil ":depends-on (\"~A/src/main\")" name)))
                              ("description" . ,(escape-lisp-string description))
                              ("author" . ,(escape-lisp-string author))
                              ("license" . ,(escape-lisp-string license))
@@ -298,6 +321,14 @@ normalized strings."
          (cons "AGENTS.md"            (funcall render *agents-md-template*))
          (cons "README.md"            (funcall render *readme-template*))
          (cons ".gitignore"           (funcall render *gitignore-template*))
-         (cons "src/main.lisp"        (funcall render *main-lisp-template*))
+         (if coalton-p
+             (cons "src/main.ct" (funcall render *main-coalton-template*))
+             (cons "src/main.lisp" (funcall render *main-lisp-template*)))
          (cons "tests/main-test.lisp" (funcall render main-test-template))
-         bundled-prompts)))))
+         (if coalton-p
+             (acons ".cl-mcp/coalton.json"
+                    (format nil "~A~%"
+                            (encode-json-text
+                             (make-string-hash-table "version" 1 "systems" (vector name))))
+                    bundled-prompts)
+             bundled-prompts))))))

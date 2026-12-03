@@ -52,8 +52,9 @@ Returns a hash table with:
 
 (in-package #:cl-mcp/src/project-scaffold)
 
-(defun write-scaffold (&key name description author license destination overwrite framework)
+(defun write-scaffold (&key name description author license destination overwrite framework language)
   "Generate a scaffold and return its target path, generated files, and framework.
+LANGUAGE may be \"coalton\" when the scaffold and Coalton tool groups are enabled.
 OVERWRITE replaces only a directory whose ownership and unchanged contents
 this server can verify. The old tree is renamed aside and verified again
 before the new one is published. On failure, restore the original directory.
@@ -64,4 +65,4 @@ reports whether its system definition was moved out of ASDF discovery."
     (cl-mcp/src/tools/registry:ensure-tool-group-loaded :scaffold))
   (funcall (symbol-function '%write-scaffold)
            :name name :description description :author author :license license
-           :destination destination :overwrite overwrite :framework framework))
+           :destination destination :overwrite overwrite :framework framework :language language))

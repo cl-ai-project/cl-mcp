@@ -207,6 +207,11 @@ Release the reservation even if loading fails. ASDF and the registry record what
                     :parent-system "cl-mcp/ext/clhs"
                     :tools '("clhs-lookup"))
 
+(register-extension :coalton
+                    :parent-system "cl-mcp/ext/coalton/parent"
+                    :worker-system "cl-mcp/ext/coalton/worker"
+                    :worker-methods '("worker/coalton-metadata"))
+
 (defparameter +cl-spec-worker-system+ "cl-mcp/ext/cl-spec/worker")
 
 (defparameter +cl-spec-worker-timeouts+

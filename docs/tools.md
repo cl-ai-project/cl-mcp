@@ -2077,6 +2077,7 @@ worker loads its provider on the first call to one of that provider's methods.
 | `scaffold` | `cl-mcp/ext/scaffold` | `project-scaffold` |
 | `clhs` | `cl-mcp/ext/clhs` | `clhs-lookup` |
 | `cl-spec` | `cl-mcp/ext/cl-spec` | `spec-list`, `spec-symbol`, `spec-describe`, `spec-check`, `spec-check-input`, `spec-check-batch` |
+| `coalton` | `cl-mcp/ext/coalton/parent` | Coalton support in existing source tools |
 
 ASDF loads the `scaffold` and `clhs` providers as dependencies of `cl-mcp/compat`.
 This profile enables both groups and advertises the same 24 tools as previous releases.
@@ -2153,6 +2154,47 @@ so warm workers and their replacements receive the same catalog. Each tool or wo
 one owner. An identical declaration can be loaded again. To change the declaration of an
 active provider, start a fresh server. The wire tests use a complete example.
 [Manifest](../tests/fixtures/extension-manifest.lisp) · [Parent](../tests/fixtures/extension-parent.lisp) · [Worker](../tests/fixtures/extension-worker.lisp)
+
+### Group `coalton`
+
+Enable `coalton` at server startup. Each project opts in through
+`.cl-mcp/coalton.json` in its project root.
+
+```json
+{
+  "version": 1,
+  "systems": ["my-app/src/main"],
+  "additional_sources": ["src/draft.ct", "src/interop.lisp"]
+}
+```
+
+Use `load-system` to register the listed systems in the current REPL. The source
+tools then recognize their in-project ASDF `:ct-file` components. List individual
+`.ct` and `.lisp` paths in `additional_sources` to include them before loading.
+The isolated reader uses the server installation's Coalton library. The project
+root and the REPL worker determine which registered sources are visible.
+
+Use `clgrep-search` and `lisp-read-file` to find child definitions in a
+`coalton-toplevel` form. Pass the returned form type and name to `lisp-edit-form`
+or `lisp-patch-form`. For a guarded edit, use the child's `edit_guard` from a
+fresh `lisp-read-file` response. In mixed files, qualify `form_type` as
+`coalton:define` when a Common Lisp form has the same type and name. Each
+patch batch targets one language. `code-find` and `code-find-references` accept
+package-qualified Coalton names. Reference results cover direct calls recognized
+by the source reader. `code-describe` can include a `coalton_type` observed in
+the current worker on load. Its freshness is `stale` when that source has
+changed and `unverified` when compiled-source identity cannot be checked.
+
+With both `scaffold` and `coalton` enabled, call `project-scaffold` with
+`language="coalton"` to generate a `:ct-file` system, its test system, and
+the project profile. Set the generated directory as the project root and
+use `load-system`, `repl-eval`, and `run-tests` for that project.
+
+Run the optional `cl-mcp/tests/coalton-reader-test` suite in an image with
+`coalton/library` loaded. The optional `cl-mcp/tests/coalton-edit-test` and
+`cl-mcp/tests/coalton-search-test` suites exercise the separate reader process
+using the server installation's Coalton. Set `CL_MCP_TEST_COALTON=1` to include
+these suites in the full ASDF test tier.
 
 ### Group `cl-spec`
 

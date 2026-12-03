@@ -14,6 +14,7 @@
                 #:*fs-read-max-bytes*
                 #:fs-project-directory-names)
   (:import-from #:cl-mcp/src/project-root)
+  (:import-from #:cl-mcp/src/validate)
   (:import-from #:cl-mcp/src/tools/registry #:*enabled-tool-groups* #:get-tool-handler)
   (:import-from #:cl-mcp/src/test-runner
                 #:detect-test-framework)
@@ -425,6 +426,11 @@ callers do not need to reference it."
                   (uiop:subdirectories scaffolds)))))
           (ok (null remnants)))))))
 
+(defmacro with-nested-rove-run (&body body)
+  "Keep the enclosing test's reporter while BODY loads or runs another Rove suite."
+  `(let ((rove/core/stats:*stats* rove/core/stats:*stats*))
+     ,@body))
+
 (deftest scaffold-e2e-load-and-test
   (with-temp-project-root (root)
     ;; The scaffold's CLAUDE.md uses ../../prompts/... which, relative to
@@ -455,7 +461,7 @@ callers do not need to reference it."
              (testing "system loads cleanly"
                (ok (asdf:load-system system-name)))
              (testing "bundled test system loads"
-               (ok (asdf:load-system test-system-name)))
+               (ok (with-nested-rove-run (asdf:load-system test-system-name))))
              (testing "generated main package exists with no dangling exports"
                (let ((pkg (find-package "FOO-LIB-E2E/SRC/MAIN")))
                  (ok pkg)
@@ -578,7 +584,7 @@ callers do not need to reference it."
       (asdf:load-asd asd-path)
       (unwind-protect
            (progn
-             (asdf:load-system "test-op-demo/tests")
+             (with-nested-rove-run (asdf:load-system "test-op-demo/tests"))
              (let* ((system (asdf:find-system "test-op-demo/tests"))
                     (deps (asdf:system-depends-on system))
                     (test-packages
@@ -1102,7 +1108,7 @@ path, and signals rather than silently doing nothing when the call is absent."
                             ;; A tool request runs outside the umbrella TEST-OP's ASDF session.
                             (let ((report (build-run-tests-response
                                            (let ((asdf/session:*asdf-session* nil))
-                                             (cl-mcp/src/test-runner:run-tests system)))))
+                                             (with-nested-rove-run (cl-mcp/src/test-runner:run-tests system))))))
                               (ok (equal "pass" (gethash "verdict" report))
                                   (gethash "text" (elt (gethash "content" report) 0)))
                               (ok (equal framework (gethash "framework" report)))
@@ -1152,7 +1158,7 @@ path, and signals rather than silently doing nothing when the call is absent."
                          ;; tallied into the whole suite's closing summary as
                          ;; "caught N fatal ERROR conditions".
                          (with-compilation-unit (:override t)
-                           (asdf:test-system "rove-red"))
+                           (with-nested-rove-run (asdf:test-system "rove-red")))
                          nil)
                      (error () t)))))
         (ignore-errors (asdf:clear-system "rove-red/tests/main-test"))
@@ -1223,6 +1229,88 @@ path, and signals rather than silently doing nothing when the call is absent."
         (testing "and nothing is written for the rejected call"
           (ok (null (uiop:directory-exists-p
                      (uiop:merge-pathnames* "scaffolds/bad-fw/" root)))))))))
+
+(defun scaffold-request (name language &optional (framework "rove"))
+  (let ((args (make-hash-table :test #'equal)))
+    (setf (gethash "name" args) name
+          (gethash "language" args) language
+          (gethash "framework" args) framework)
+    (gethash "result" (funcall (get-tool-handler "project-scaffold") nil 1 args))))
+
+(deftest scaffold-coalton-language-gates
+  (with-temp-project-root (root)
+    (let ((cl-mcp/src/tools/registry::*default-tool-groups* nil))
+      (dolist (case '((("SCAFFOLD") "coalton") (("SCAFFOLD" "COALTON") "unknown")))
+        (let ((*enabled-tool-groups* (first case)))
+          (let ((result (scaffold-request "unavailable" (second case))))
+            (ok (null (gethash "created" result)))
+            (ok (search "language" (or (gethash "error" result) "")))
+            (ok (null (uiop:directory-exists-p (merge-pathnames "scaffolds/" root))))))))))
+
+(deftest scaffold-rejects-invalid-coalton-project-names-before-creating-files
+  (let ((*enabled-tool-groups* '("SCAFFOLD" "COALTON")))
+    (dolist (case (list '("coalton" "rove") '("coalton-asdf" "fiveam")
+                        '("coalton-compiler" "rove") '("rove" "rove") '("fiveam" "fiveam")
+                        (list (format nil "demo~%") "rove")))
+      (with-temp-project-root (root)
+        (let ((result (scaffold-request (first case) "coalton" (second case))))
+          (ok (null (gethash "created" result)))
+          (ok (search "name" (or (gethash "error" result) "")))
+          (ok (null (uiop:directory-exists-p (merge-pathnames "scaffolds/" root)))))))
+    (with-temp-project-root (root)
+      (ok (cl-mcp/src/project-scaffold:write-scaffold :name "coalton" :destination "scaffolds")
+          "Common Lisp scaffolds keep their original naming rules"))))
+
+(deftest scaffold-coalton-language-discovery
+  (let ((cl-mcp/src/tools/registry::*default-tool-groups* nil))
+    (dolist (groups '(("SCAFFOLD") ("SCAFFOLD" "COALTON") ("SCAFFOLD")))
+      (let* ((*enabled-tool-groups* groups)
+             (descriptor (find "project-scaffold"
+                               (cl-mcp/src/tools/registry:get-all-tool-descriptors)
+                               :test #'equal :key (lambda (tool) (gethash "name" tool))))
+             (schema (gethash "inputSchema" descriptor))
+             (language (gethash "language" (gethash "properties" schema))))
+        (if (member "COALTON" groups :test #'equal)
+            (ok (and language (equalp #("coalton") (gethash "enum" language))))
+            (ok (null language)))))))
+
+(deftest scaffold-coalton-project
+  (with-temp-project-root (root)
+    (let ((*enabled-tool-groups* '("SCAFFOLD" "COALTON")))
+      (dolist (framework '("rove" "fiveam"))
+        (let* ((name (format nil "coalton-scaffold-~A" framework))
+               (result (scaffold-request name "coalton" framework))
+               (target (merge-pathnames (format nil "scaffolds/~A/" name) root))
+               (manifest (merge-pathnames ".cl-mcp/coalton.json" target)))
+          (ok (gethash "created" result))
+          (ok (find "src/main.ct" (gethash "files" result) :test #'equal))
+          (ok (probe-file manifest))
+          (when (probe-file manifest)
+            (let ((profile (yason:parse (uiop:read-file-string manifest))))
+              (ok (eql 1 (gethash "version" profile)))
+              (ok (equal (list name) (coerce (gethash "systems" profile) 'list))))
+            (ok (%scaffold-owned-p target))
+            (if (and (asdf:find-system "coalton" nil) (asdf:find-system framework nil))
+                (unwind-protect
+                     (progn
+                       (asdf:load-asd (merge-pathnames (format nil "~A.asd" name) target))
+                       (ok (asdf:load-system name))
+                       (ok (= 42 (uiop:symbol-call (string-upcase (format nil "~A/src/main" name))
+                                                   '#:increment 41)))
+                       (let* ((asdf/session:*asdf-session* nil)
+                              (system (concatenate 'string name "/tests"))
+                              (report
+                               (with-nested-rove-run
+                                 (build-run-tests-response
+                                  (cl-mcp/src/test-runner:run-tests system)))))
+                         (ok (equal "pass" (gethash "verdict" report)))
+                         (ok (equal framework (gethash "framework" report)))
+                         (ok (eql 1 (gethash "passed" report)))))
+                  (when (equal framework "fiveam")
+                    (forget-fiveam-toplevel-suite :coalton-scaffold-fiveam))
+                  (dolist (suffix '("/tests/main-test" "/tests" ""))
+                    (asdf:clear-system (concatenate 'string name suffix))))
+                (skip "Install Coalton and the test framework to run the generated suite."))))))))
 
 (deftest scaffold-works-under-a-destination-whose-name-holds-brackets
   (testing "the scaffold lands on disk and reports a path a caller can reuse"

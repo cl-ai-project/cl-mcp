@@ -10,6 +10,7 @@
   (:import-from #:cl-mcp/extension-api)
   (:import-from #:cl-mcp/src/tools/define-tool
                 #:define-tool)
+  (:import-from #:cl-mcp/src/tools/registry #:tool-group-enabled-p)
   (:import-from #:cl-mcp/src/tools/helpers
                 #:make-ht
                 #:result
@@ -191,7 +192,7 @@ INVALID-ARGUMENT-ERROR."
       (sb-posix:rename (native-path-namestring source) (native-path-namestring archive))
       t)))
 
-(defun %write-scaffold (&key name description author license destination overwrite framework)
+(defun %write-scaffold (&key name description author license destination overwrite framework language)
   "Generate or replace the scaffold under the current project root."
   (ensure-project-root)
   (validate-project-name name)
@@ -200,6 +201,18 @@ INVALID-ARGUMENT-ERROR."
   (validate-text-field "author" (or author ""))
   (validate-text-field "license" (or license ""))
   (setf framework (validate-framework framework))
+  (when language
+    (unless (equal language "coalton")
+      (error 'invalid-argument-error :field "language" :value language
+             :reason "use coalton or omit language for Common Lisp"))
+    (unless (and (tool-group-enabled-p :coalton) (tool-group-enabled-p :scaffold))
+      (error 'invalid-argument-error :field "language" :value language
+             :reason "the coalton and scaffold tool groups must both be enabled"))
+    ;; Shadowing any of these systems would make the generated project depend on itself.
+    (when (or (member name '("coalton" "coalton-asdf" "coalton-compiler") :test #'string=)
+              (string-equal name framework))
+      (error 'invalid-argument-error :field "name" :value name
+             :reason "would shadow a dependency of the generated Coalton project")))
   (with-lock-held (*scaffold-lock*)
     (let ((target (%absolute-scaffold-target *project-root* destination name)))
       (%assert-within-project-root target)
@@ -217,6 +230,7 @@ INVALID-ARGUMENT-ERROR."
                                     :license (or license "")
                                     :destination (%prompt-destination target)
                                     :framework framework
+                                    :coalton-p (equal language "coalton")
                                     :bundled-prompts (%missing-prompt-files *project-root*)))
                (scratch (%make-scaffold-scratch target))
                (temp (merge-pathnames "new/" scratch))
@@ -299,6 +313,8 @@ no leading /, no .. segment. Default: scaffolds.")
 'fiveam'. Selects the .asd :depends-on entry, the test-op hook and the
 tests/main-test.lisp template, so run-tests picks the framework up from the
 generated project without further configuration.")
+   (language :type :string :when-group :coalton :enum ("coalton")
+             :description "Generate a Coalton project with language='coalton'. Omit for Common Lisp.")
    (overwrite :type :boolean :description
               "Replace an unchanged scaffold that this server process generated. Its signed
 .cl-mcp-scaffold manifest and every directory entry must be verified."))
@@ -307,11 +323,15 @@ generated project without further configuration.")
       (let* ((result-plist
               (write-scaffold
                :name name
-               :description (or description "A Common Lisp project scaffolded by cl-mcp.")
+               :description (or description
+                                (if (equal language "coalton")
+                                    "A Coalton project scaffolded by cl-mcp."
+                                    "A Common Lisp project scaffolded by cl-mcp."))
                :author (or author "Unknown")
                :license (or license "MIT")
                :destination (or destination "scaffolds")
                :framework framework
+               :language language
                :overwrite overwrite))
              (target-dir (getf result-plist :target-dir))
              (relative (getf result-plist :relative-path))
@@ -347,6 +367,11 @@ generated project without further configuration.")
                (format nil
                        "To edit: use lisp-edit-form with paths under ~A"
                        relative))))
+        (when (equal language "coalton")
+          (setf (aref next-steps 0)
+                (format nil "Set fs-set-project-root to ~A for the generated Coalton profile."
+                        (native-path-namestring target-dir))
+                (aref next-steps 3) "To edit: use lisp-edit-form on src/main.ct."))
         ;; The generated .asd is deliberately NOT loaded here: this tool runs
         ;; in the cl-mcp parent process, and load-asd evaluates the file, so
         ;; loading it would execute freshly generated code outside the worker

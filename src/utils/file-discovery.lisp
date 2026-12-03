@@ -252,22 +252,25 @@ the directories above PATH, for a walk that has made it on the way down."
     (and type
          (member type '("lisp" "asd" "ros") :test #'string-equal))))
 
-(defun %searchable-file-p (pathname)
+(defun %searchable-file-p (pathname additional-file-p)
   "True when PATHNAME is a target file (TARGET-FILE-P) that is a regular file,
 symbolic links followed.  A FIFO or a device named like a Lisp file -- pipe.lisp,
 a link to /dev/zero -- would block the read in open, or never end it, and the
 search reads with interrupts disabled, so no deadline could stop it there."
-  (and (target-file-p pathname)
+  (and (or (target-file-p pathname)
+           (and additional-file-p (funcall additional-file-p pathname)))
        (eq :file (ignore-errors
                   (sb-impl::native-file-kind (sb-ext:native-namestring pathname) t)))))
 
-(defun collect-target-files (root-directory &key (recursive t))
+(defun collect-target-files (root-directory &key (recursive t) additional-file-p)
   "Collect regular Lisp source files under ROOT-DIRECTORY, or the named file.
-Apply each directory's ignore rules relative to it. Prune excluded directories."
+Also accept files selected by ADDITIONAL-FILE-P. Apply each directory's ignore rules
+relative to it. Prune excluded directories."
   (let ((root (truename root-directory))
         (result nil))
     (when (uiop:file-pathname-p root)
-      (return-from collect-target-files (when (%searchable-file-p root) (list root))))
+      (return-from collect-target-files
+        (when (%searchable-file-p root additional-file-p) (list root))))
     (labels ((ignored-p (entry scopes)
                (loop for (dir . patterns) in scopes
                      do (multiple-value-bind (ignored matched)
@@ -278,7 +281,8 @@ Apply each directory's ignore rules relative to it. Prune excluded directories."
                                  (%local-ignore-patterns (merge-pathnames ".gitignore" dir) root)))
                       (scopes (if patterns (acons dir patterns inherited) inherited)))
                  (dolist (entry (uiop:directory* (merge-pathnames uiop:*wild-file* dir)))
-                   (when (and (%searchable-file-p entry) (not (ignored-p entry scopes)))
+                   (when (and (%searchable-file-p entry additional-file-p)
+                               (not (ignored-p entry scopes)))
                      (push entry result)))
                  (when recursive
                    (dolist (child (uiop:subdirectories dir))
