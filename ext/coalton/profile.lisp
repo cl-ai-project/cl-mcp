@@ -169,7 +169,7 @@
     ((null profile) (values nil nil))
     ((profile-problem profile) (values nil (profile-problem profile)))
     (t
-     (let* ((data (%published-data state profile))
+     (let ((data (%published-data state profile))
             (paths (%additional-sources profile)))
        (when data
          (loop for entry across (gethash "sources" data #())

@@ -162,7 +162,7 @@
 (defun %validate-splice (before after proposal-text target start end length min max)
   (unless (equal (gethash "status" after) "ok")
     (error "~A" (analysis-message after)))
-  (let* ((delta (- length (- end start)))
+  (let ((delta (- length (- end start)))
          (new-end (+ start length))
          (added (coerce (gethash "forms" after) 'list)))
     (loop for old across (gethash "forms" before)

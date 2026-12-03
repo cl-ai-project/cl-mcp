@@ -58,7 +58,7 @@
                "{\"version\":1,\"additional_sources\":[\"broken.ct\"]}")
     (%put-file root "broken.ct" "(coalton:coalton-toplevel (")
     (%put-file root "ordinary.lisp" "(defun needle () 1)")
-    (let* ((partial (search-source "needle"))
+    (let ((partial (search-source "needle"))
            (timed (search-source "needle" "path" "broken.ct" "timeout_seconds" 0.001)))
       (ok (equal '("needle") (matched-names partial)))
       (ok (search "broken.ct" (gethash "text" (aref (gethash "content" partial) 0))))

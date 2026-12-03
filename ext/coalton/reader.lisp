@@ -501,7 +501,7 @@ The isolated caller must load the trusted coalton/library system before requesti
             (unless (and installer (fboundp installer) metadata (boundp metadata))
               (unsupported "The installed Coalton compiler reader lacks [] and ƒ syntax."))
             (multiple-value-bind (ordinary coalton) (source-readtables installer)
-              (let* ((eclector.readtable:*readtable* ordinary) (*coalton-table* coalton)
+              (let ((eclector.readtable:*readtable* ordinary) (*coalton-table* coalton)
                      (*text* text) (*read-eval* nil) (*list-depth* 0) (*await-head* nil)
                      (*newlines* (coerce (loop for ch across text for i from 0
                                                 when (char= ch #\Newline) collect i) 'vector))

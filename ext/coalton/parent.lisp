@@ -2,7 +2,7 @@
   (:use #:cl)
   (:import-from #:cl-mcp/ext/coalton/profile
                 #:read-profile #:profile-problem #:profile-root
-                #:profile-request #:publish-metadata #:metadata-for
+                #:profile-request #:publish-metadata
                 #:source-target #:project-sources)
   (:import-from #:cl-mcp/ext/coalton/process #:deadline-after #:*source-deadline*)
   (:import-from #:cl-mcp/ext/coalton/source
@@ -23,8 +23,8 @@
                 #:build-package-map)
   (:import-from #:cl-mcp/src/utils/paths #:native-path-namestring)
   (:import-from #:cl-mcp/src/tools/helpers
-                #:make-ht #:result #:rpc-error #:tool-error #:text-content #:json-bool
-                #:extract-arg #:extract-array-arg #:extract-boolean-arg
+                #:make-ht #:result #:rpc-error #:tool-error #:text-content
+                #:extract-arg #:extract-boolean-arg
                 #:arg-validation-error #:validation-message)
   (:import-from #:cl-mcp/src/utils/sanitize #:sanitize-error-message)
   (:import-from #:cl-ppcre #:create-scanner #:scan #:split)

@@ -1241,11 +1241,11 @@ path, and signals rather than silently doing nothing when the call is absent."
   (with-temp-project-root (root)
     (let ((cl-mcp/src/tools/registry::*default-tool-groups* nil))
       (dolist (case '((("SCAFFOLD") "coalton") (("SCAFFOLD" "COALTON") "unknown")))
-        (let* ((*enabled-tool-groups* (first case))
-               (result (scaffold-request "unavailable" (second case))))
-          (ok (null (gethash "created" result)))
-          (ok (search "language" (or (gethash "error" result) "")))
-          (ok (null (uiop:directory-exists-p (merge-pathnames "scaffolds/" root)))))))))
+        (let ((*enabled-tool-groups* (first case)))
+          (let ((result (scaffold-request "unavailable" (second case))))
+            (ok (null (gethash "created" result)))
+            (ok (search "language" (or (gethash "error" result) "")))
+            (ok (null (uiop:directory-exists-p (merge-pathnames "scaffolds/" root))))))))))
 
 (deftest scaffold-rejects-invalid-coalton-project-names-before-creating-files
   (let ((*enabled-tool-groups* '("SCAFFOLD" "COALTON")))

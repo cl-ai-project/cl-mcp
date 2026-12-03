@@ -77,7 +77,7 @@
 (deftest coalton-publication-obeys-case-sensitive-profile-paths
   (asdf:load-system "cl-mcp/ext/coalton/profile")
   (with-project (root)
-    (let* ((state (make-state))
+    (let ((state (make-state))
            (former (%put-file root "src/Demo.ct" ""))
            (current (%put-file root "src/demo.ct" ""))
            (settings ".cl-mcp/coalton.json"))
