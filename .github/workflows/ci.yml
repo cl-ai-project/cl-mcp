@@ -68,7 +68,7 @@ jobs:
       # cl-spec is not in Quicklisp.  Pin the commit the bundle was written and
       # checked against; bump it deliberately, in its own commit.
       CL_SPEC_REPOSITORY: https://github.com/masatoi/cl-spec.git
-      CL_SPEC_REVISION: 2538477fb35a877e7e6c92945370801ee78ed13f
+      CL_SPEC_REVISION: bcce5d5c0fd8c138e2b278b1eb4e07a37a4c7325 # v1.1.1
     steps:
       - name: Checkout
         uses: actions/checkout@v4

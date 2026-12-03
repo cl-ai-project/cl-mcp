@@ -79,7 +79,7 @@
     (defproperty fixture-double-is-even ((x (range integer 0 100)))
       "Passes: twice anything is even."
       (:about fixture-double)
-      (:trials (:normal 20 :zero 0))
+      (:trials (:normal 20 :extended 0))
       (evenp (fixture-double x)))
     (defproperty fixture-small ((x (range integer 0 100)))
       "Fails: not every X is below 50."
@@ -421,7 +421,7 @@ fixture did not create, so the cleanup fails while the body unwinds."
 
 (deftest runner-refuses-a-run-with-no-trials
   (testing "a profile whose budget is zero"
-    (let* ((report (%run '((:property fixture-double-is-even)) :profile :zero))
+    (let* ((report (%run '((:property fixture-double-is-even)) :profile :extended))
            (entry (%only-entry report)))
       (ng (report-ok-p report))
       (ok (eql 0 (getf entry :trials)))))
