@@ -22,6 +22,22 @@
 
 (in-package #:cl-mcp/tests/cst-test)
 
+(defclass foreign-parse-client (eclector.parse-result:parse-result-client)
+  ()
+  (:documentation "An Eclector client with no cl-mcp parsing behavior."))
+
+(defmethod eclector.parse-result:make-expression-result ((client foreign-parse-client)
+                                                       result children source)
+  (declare (ignore children source))
+  result)
+
+(deftest foreign-clients-do-not-receive-cl-mcp-comment-nodes
+  (with-input-from-string (stream (format nil "; comment~%42"))
+    (multiple-value-bind (result orphans)
+        (eclector.parse-result:read (make-instance 'foreign-parse-client) stream)
+      (ok (eql result 42))
+      (ok (null orphans)))))
+
 (deftest parse-top-level-forms-captures-comments-and-lines
   (testing "comment nodes are preserved with accurate line numbers"
     (let* ((text (format nil ";; heading~%~%(defun sample ()~%  :ok)~%"))
