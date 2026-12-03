@@ -27,7 +27,7 @@
                 #:extract-arg #:extract-boolean-arg
                 #:arg-validation-error #:validation-message)
   (:import-from #:cl-mcp/src/utils/sanitize #:sanitize-error-message)
-  (:import-from #:cl-ppcre #:create-scanner #:scan #:split)
+  (:import-from #:cl-ppcre #:create-scanner #:do-matches #:scan)
   (:export #:dispatch-tool))
 
 (in-package #:cl-mcp/ext/coalton/parent)
@@ -40,9 +40,6 @@
 
 (defun %result-payload (response)
   (and (hash-table-p response) (gethash "result" response)))
-
-(defun %lines (text)
-  (split (string #\Newline) text))
 
 (defun %source-outline (index source name-pattern content-pattern)
   (let ((name-test (and name-pattern (create-scanner name-pattern :case-insensitive-mode t)))
@@ -110,21 +107,37 @@
 (defun %relative-name (path profile)
   (native-path-namestring (uiop:enough-pathname path (profile-root profile))))
 
-(defun %search-form (file form scanner kinds include-form collect)
+(defun %search-form (file source form previous-end next-start scanner kinds include-form collect)
   (let ((type (gethash "type" form))
         (text (gethash "text" form))
-        (first-line (gethash "line" form)))
+        (first-line (gethash "line" form))
+        (start (gethash "start" form))
+        (end (gethash "end" form)))
     (when (or (null kinds) (member type kinds :test #'string-equal))
       (let ((end-line (+ first-line (count #\Newline text))))
-        (loop for line in (%lines text) for row from first-line
-              when (sb-sys:with-interrupts (scan scanner line))
+        (loop for row from first-line to end-line
+              for from = (1+ (or (position #\Newline source :end start :from-end t) -1))
+                then (min (length source) (1+ to))
+              for to = (or (position #\Newline source :start from) (length source))
+              for line = (subseq source from to)
+              ;; Keep anchors and trailing comments in the original line. When
+              ;; children share a line, attribute a match by its start column.
+              for left = (if (and previous-end (> previous-end from)) (- start from) 0)
+              for right = (if (and next-start (<= next-start to))
+                              (- next-start from)
+                              (1+ (length line)))
+              when (sb-sys:with-interrupts
+                     (block matched
+                       (do-matches (match-start match-end scanner line)
+                         (declare (ignore match-end))
+                         (when (<= left match-start (1- right))
+                           (return-from matched t)))))
                 do (funcall collect
                             (list* (cons :file file) (cons :line row) (cons :match line)
                                    (cons :package (gethash "package" form))
                                    (cons :form-type type) (cons :form-name (gethash "name" form))
                                    (cons :form-start-line first-line) (cons :form-end-line end-line)
-                                   (cons :form-start-byte (gethash "start" form))
-                                   (cons :form-end-byte (gethash "end" form))
+                                   (cons :form-start-byte start) (cons :form-end-byte end)
                                    (when include-form (list (cons :form text))))))))))
 
 (defun %search-snapshot (file source forms pattern case-insensitive kinds include-form collect)
@@ -141,14 +154,20 @@
                                :line-offset line-offset :package-map packages))))
       ;; Direct children are returned in source order. Search the Common Lisp
       ;; spans between their containers using the same verified snapshot.
-      (loop for form across forms
+      (loop with previous-end = nil
+            for form across forms
+            for child-index from 0
+            for next = (when (< (1+ child-index) (length forms))
+                         (gethash "start" (aref forms (1+ child-index))))
             for start = (gethash "container_start" form)
             for end = (gethash "container_end" form)
             when (<= cursor start)
               do (ordinary-span start)
                  (incf line-offset (count #\Newline source :start cursor :end end))
                  (setf cursor end)
-            do (%search-form file form scanner kinds include-form collect))
+            do (%search-form file source form previous-end next
+                             scanner kinds include-form collect)
+               (setf previous-end (gethash "end" form)))
       (ordinary-span (length source)))))
 
 (defun %search-selected-file (file pattern case-insensitive kinds include-form collect note)
@@ -246,7 +265,7 @@
        (cond
          (note (%diagnostic state id note))
          ((and path (coalton-edit-request-p name args))
-          (edit-source name path id args))
+          (or (edit-source name path id args) (funcall handler state id args)))
          (t (funcall handler state id args)))))
     ((member name '("code-find" "code-find-references" "code-describe") :test #'equal)
      (let ((payload (navigation-result state profile name id args)))

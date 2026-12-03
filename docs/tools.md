@@ -2177,7 +2177,9 @@ root and the REPL worker determine which registered sources are visible.
 Use `clgrep-search` and `lisp-read-file` to find child definitions in a
 `coalton-toplevel` form. Pass the returned form type and name to `lisp-edit-form`
 or `lisp-patch-form`. For a guarded edit, use the child's `edit_guard` from a
-fresh `lisp-read-file` response. `code-find` and `code-find-references` accept
+fresh `lisp-read-file` response. In mixed files, qualify `form_type` as
+`coalton:define` when a Common Lisp form has the same type and name. Each
+patch batch targets one language. `code-find` and `code-find-references` accept
 package-qualified Coalton names. Reference results cover direct calls recognized
 by the source reader. `code-describe` can include a `coalton_type` observed in
 the current worker on load. Its freshness is `stale` when that source has

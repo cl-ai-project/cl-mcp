@@ -43,6 +43,8 @@
     (if colon (subseq designator (1+ colon)) designator)))
 
 (defun %target (snapshot index type name)
+  (unless (coalton-form-type-p type)
+    (error "A Coalton edit batch accepts Coalton child form types only."))
   (unless (equal (gethash "status" index) "ok")
     (error "~A" (analysis-message index)))
   (multiple-value-bind (match groups)
@@ -50,16 +52,35 @@
     (let ((ordinal (and match (parse-integer (aref groups 1)))))
       (multiple-value-bind (simple feature)
           (%split-feature-qualified-name (if match (aref groups 0) name))
-        (let ((matches
-                (loop for form across (gethash "forms" index)
-                      when (and (string-equal (%suffix type) (gethash "type" form))
-                                (string-equal (%strip-name-prefix simple) (gethash "name" form))
-                                (or (null feature)
-                                    (equal feature
-                                           (feature-key (getf snapshot :text)
-                                                        (gethash "start" form)))))
-                        collect form)))
+        (let* ((name-key (%strip-name-prefix simple))
+               (matches
+                 (loop for form across (gethash "forms" index)
+                       when (and (string-equal (%suffix type) (gethash "type" form))
+                                 (string-equal name-key (gethash "name" form))
+                                 (or (null feature)
+                                     (equal feature
+                                            (feature-key (getf snapshot :text)
+                                                         (gethash "start" form)))))
+                         collect form))
+               (ordinary
+                 (and (not (find #\: type))
+                      (string-equal "lisp" (pathname-type
+                                            (uiop:parse-native-namestring
+                                             (getf snapshot :abs-path))))
+                      (find-if (lambda (form)
+                                 (and (string-equal type (gethash "type" form))
+                                      (or (null (gethash "name" form))
+                                          (string-equal name-key (gethash "name" form)))
+                                      (or (null feature)
+                                          (equal feature
+                                                 (feature-key (getf snapshot :text)
+                                                              (gethash "start" form))))))
+                               (gethash "common_lisp_forms" index)))))
           (cond
+            ((and ordinary matches)
+             (error "Ambiguous ~A ~A in a mixed source file. Qualify form_type for the intended language."
+                    type name))
+            (ordinary nil)
             (ordinal (or (nth ordinal matches)
                          (error "No Coalton definition at index ~D for ~A ~A." ordinal type name)))
             ((null matches) (error "No Coalton definition matches ~A ~A." type name))
@@ -219,6 +240,7 @@
          (content (extract-arg args "content" :type :string
                                :required (not (string= operation "delete"))))
          (target (%target snapshot index type name)))
+    (unless target (return-from %edit-one nil))
     (%check-target guard snapshot target)
     (multiple-value-bind (start end replacement min max)
         (%edit-splice (getf snapshot :text) target operation content)
@@ -241,7 +263,8 @@
     patches))
 
 (defun %patch-all (args snapshot index id)
-  (let ((count 0)
+  (let ((patches (%patch-sequence args))
+        (count 0)
         (originals nil)
         (previews nil))
     (map nil
@@ -253,6 +276,9 @@
                       (old (%required-string patch "old_text"))
                       (new (%required-string patch "new_text"))
                       (target (%target snapshot index type name)))
+                 (unless target
+                   (when (= (length patches) 1) (return-from %patch-all nil))
+                   (error "Use separate patch requests for Common Lisp and Coalton forms."))
                  (multiple-value-bind (start end replacement min max)
                      (%patch-splice (getf snapshot :text) target old new)
                    (multiple-value-setq (snapshot index)
@@ -262,14 +288,15 @@
              (inline-request-cancelled (condition) (error condition))
              (error (condition)
                (error "Patch ~D failed: ~A" count condition))))
-         (%patch-sequence args))
+         patches)
     (values snapshot "patch" nil
             (format nil "~{~A~^~%~}" (nreverse originals))
             (format nil "~{~A~^~%~}" (nreverse previews))
             count)))
 
 (defun edit-source (tool path id args)
-  "Execute TOOL against the Coalton children of authorized PATH."
+  "Execute TOOL against the Coalton children of authorized PATH.
+Return NIL when the selector identifies an ordinary Common Lisp form."
   (when (gethash "readtable" args)
     (error "Coalton child forms use the isolated source reader. Omit readtable."))
   (when (extract-boolean-arg args "normalize_blank_lines")
@@ -288,6 +315,7 @@
       (multiple-value-bind (new operation line original preview-form count)
           (if edit-p (%edit-one args snapshot index guard id)
               (%patch-all args snapshot index id))
+        (unless new (return-from edit-source nil))
         (let* ((updated (getf new :text))
                (changed (not (equal updated (getf snapshot :text))))
                (name (gethash "file_path" args))

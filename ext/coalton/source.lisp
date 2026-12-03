@@ -14,14 +14,17 @@
   (or (gethash "message" result) "The Coalton source could not be analyzed."))
 
 (defun coalton-form-type-p (name)
-  "Return true for a supported Coalton child form type NAME."
-  (and (stringp name)
-       (member (subseq name (if (position #\: name :from-end t)
-                                (1+ (position #\: name :from-end t))
-                                0))
-               '("define" "declare" "define-type" "define-struct"
-                 "define-class" "define-instance")
-               :test #'string-equal)))
+  "Return true for an unqualified or explicitly Coalton child form type."
+  (when (stringp name)
+    (let ((colon (position #\: name))
+          (last-colon (position #\: name :from-end t)))
+      (and (or (null colon)
+               (and (<= (- last-colon colon) 1)
+                    (string-equal name "coalton" :end1 colon)))
+           (member (if last-colon (subseq name (1+ last-colon)) name)
+                   '("define" "declare" "define-type" "define-struct"
+                     "define-class" "define-instance")
+                   :test #'string-equal)))))
 
 (defun checked-snapshot (path)
   "Read one bounded, authorized snapshot for PATH."

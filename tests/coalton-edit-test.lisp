@@ -2,7 +2,9 @@
   (:use #:cl #:rove)
   (:import-from #:cl-mcp/ext/coalton/edit #:edit-source #:%commit)
   (:import-from #:cl-mcp/ext/coalton/process #:analyze-snapshot #:*source-deadline* #:deadline-after)
-  (:import-from #:cl-mcp/src/state #:*current-session-id*)
+  (:import-from #:cl-mcp/ext/coalton/parent #:dispatch-tool)
+  (:import-from #:cl-mcp/src/tools/registry #:get-tool-handler)
+  (:import-from #:cl-mcp/src/state #:*current-session-id* #:make-state)
   (:import-from #:cl-mcp/src/inline-cancel #:cancel-inline-request #:inline-request-cancelled)
   (:import-from #:cl-mcp/src/lisp-edit-form-core #:edit-guard-conflict-error)
   (:import-from #:cl-mcp/src/source-snapshot #:read-source-snapshot)
@@ -137,7 +139,51 @@
                        (*source-deadline* (deadline-after 3)))
                    (handler-case (analyze-snapshot snapshot id)
                      (inline-request-cancelled () :cancelled)))))))
-       (ok (loop repeat 100
-                 when (cancel-inline-request session id) return t
-                 do (sleep 0.01)))
-       (ok (eq :cancelled (sb-thread:join-thread request :timeout 4 :default :timed-out)))))))
+       (unwind-protect
+            (progn
+              (ok (loop repeat 100
+                        when (cancel-inline-request session id) return t
+                        do (sleep 0.01)))
+              (ok (eq :cancelled (sb-thread:join-thread request :timeout 4 :default :timed-out))))
+         (when (sb-thread:thread-alive-p request)
+           (cancel-inline-request session id)
+           (sb-thread:join-thread request :default :aborted)))))))
+
+(deftest mixed-edits-keep-common-lisp-and-coalton-targets-distinct
+  (%example
+   (lambda (path source)
+     (declare (ignore path source))
+     (let ((mixed (merge-pathnames "mixed.lisp" *project-root*))
+            (config (merge-pathnames ".cl-mcp/coalton.json" *project-root*))
+            (original
+              (format nil "(defpackage #:mixed (:use #:cl))~%(in-package #:mixed)~%~
+                           (mixed::define value 11)~%~
+                           (coalton:coalton-toplevel (coalton:define value 22))~%"))
+            (state (make-state)))
+       (ensure-directories-exist config)
+       (with-open-file (stream config :direction :output)
+         (write-string "{\"version\":1,\"additional_sources\":[\"mixed.lisp\"]}" stream))
+       (with-open-file (stream mixed :direction :output)
+         (write-string original stream))
+       (flet ((edit (type content)
+                (dispatch-tool (get-tool-handler "lisp-edit-form") state 109 "lisp-edit-form"
+                               (make-ht "file_path" "mixed.lisp" "form_type" type
+                                        "form_name" "value" "operation" "replace"
+                                        "content" content))))
+         (ok (gethash "error" (edit "define" "(coalton:define value 33)")))
+         (ok (equal original (uiop:read-file-string mixed)))
+         (ok (gethash "result" (edit "mixed::define" "(mixed::define value 44)")))
+         (ok (search "(mixed::define value 44)" (uiop:read-file-string mixed)))
+         (ok (search "(coalton:define value 22)" (uiop:read-file-string mixed)))
+         (ok (gethash "result" (edit "coalton:define" "(coalton:define value 55)"))))
+       (let* ((before (uiop:read-file-string mixed))
+              (patches
+                (vector (make-ht "form_type" "coalton:define" "form_name" "value"
+                                 "old_text" "55" "new_text" "66")
+                        (make-ht "form_type" "mixed::define" "form_name" "value"
+                                 "old_text" "66" "new_text" "77")))
+              (response
+                (dispatch-tool (get-tool-handler "lisp-patch-form") state 110 "lisp-patch-form"
+                               (make-ht "file_path" "mixed.lisp" "patches" patches))))
+         (ok (gethash "error" response))
+         (ok (equal before (uiop:read-file-string mixed))))))))

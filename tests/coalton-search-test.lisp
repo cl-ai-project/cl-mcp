@@ -63,3 +63,21 @@
       (ok (equal '("needle") (matched-names partial)))
       (ok (search "broken.ct" (gethash "text" (aref (gethash "content" partial) 0))))
       (ok (eq t (gethash "timed_out" timed))))))
+
+(deftest coalton-search-matches-complete-source-lines
+  (with-project (root)
+    (%put-file root ".cl-mcp/coalton.json"
+               "{\"version\":1,\"additional_sources\":[\"sample.ct\"]}")
+    (%put-file root "sample.ct"
+               "(coalton:coalton-toplevel
+  (coalton:define alpha 1) ; marker
+  (coalton:define beta 2) (coalton:define gamma 3))")
+    (let ((indented (search-source "^  \\(coalton:define alpha 1\\) ; marker$"))
+          (unindented (search-source "^\\(coalton:define alpha"))
+          (neighbor (search-source "gamma")))
+      (ok (equal '("alpha") (matched-names indented)))
+      (when (plusp (gethash "count" indented))
+        (ok (equal "  (coalton:define alpha 1) ; marker"
+                   (gethash "match" (aref (gethash "matches" indented) 0)))))
+      (ok (null (matched-names unindented)))
+      (ok (equal '("gamma") (matched-names neighbor))))))
