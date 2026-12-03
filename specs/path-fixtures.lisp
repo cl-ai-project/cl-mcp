@@ -1,7 +1,7 @@
 ;;;; specs/path-fixtures.lisp
 ;;;;
 ;;;; Scratch filesystems and read-policy checks for the read-path properties
-;;;; (specs/paths.lisp) and their fixed cases (tests/path-specs-test.lisp).
+;;;; (specs/utils/paths.lisp) and their fixed cases (tests/utils/paths-specs-test.lisp).
 ;;;; Needs no cl-spec, so the fixed cases run in the default suite as well.
 ;;;;
 ;;;; Descriptors are plain, printable data -- regions, name parts, spellings,

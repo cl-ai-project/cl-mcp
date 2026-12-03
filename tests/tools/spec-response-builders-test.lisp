@@ -1,4 +1,4 @@
-;;;; tests/spec-response-builders-test.lisp
+;;;; tests/tools/spec-response-builders-test.lisp
 ;;;;
 ;;;; The cl-spec tool responses, checked for the two things that actually
 ;;;; reach a client: the structured fields, and the content text.  An MCP
@@ -6,7 +6,7 @@
 ;;;; a zero-property selection, a timeout, a definition mismatch -- has to be
 ;;;; in the text as well as in the payload.
 
-(defpackage #:cl-mcp/tests/spec-response-builders-test
+(defpackage #:cl-mcp/tests/tools/spec-response-builders-test
   (:use #:cl)
   (:import-from #:rove
                 #:deftest #:testing #:ok)
@@ -21,7 +21,7 @@
                 #:build-spec-check-response
                 #:%projection-issue-ht))
 
-(in-package #:cl-mcp/tests/spec-response-builders-test)
+(in-package #:cl-mcp/tests/tools/spec-response-builders-test)
 
 (deftest core-schema-is-distinct-from-mcp-schema
   (let* ((metadata '(:schema-version 1 :record-kind :definition :entity-kind :spec

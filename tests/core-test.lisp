@@ -44,8 +44,8 @@
           (ok (typep failure 'error))
           (ok (search "1 should equal 2" (get-output-stream-string report)))))
       (testing "A passing Rove suite lets ASDF finish normally"
-        (ok (null (test-fixture "cl-mcp/tests/utils-strings-test")))
-        (ok (search "CL-MCP/TESTS/UTILS-STRINGS-TEST"
+        (ok (null (test-fixture "cl-mcp/tests/utils/strings-test")))
+        (ok (search "CL-MCP/TESTS/UTILS/STRINGS-TEST"
                     (get-output-stream-string report) :test #'char-equal))))))
 
 (deftest run-skeleton

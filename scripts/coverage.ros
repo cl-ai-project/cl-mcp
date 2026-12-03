@@ -119,8 +119,8 @@ HTML レポートの数字と必ず一致する。"
   (proclaim '(optimize sb-cover:store-coverage-data))
   (asdf:load-system :cl-mcp/src/utils/strings :force t)
   (proclaim '(optimize (sb-cover:store-coverage-data 0)))
-  (asdf:load-system :cl-mcp/tests/utils-strings-test)
-  (rove:run :cl-mcp/tests/utils-strings-test)
+  (asdf:load-system :cl-mcp/tests/utils/strings-test)
+  (rove:run :cl-mcp/tests/utils/strings-test)
   ;; report がカバレッジ記録を最新化するので、集計より先に呼ぶ必要がある。
   (sb-cover:report (merge-pathnames "coverage/smoke/" root))
   (let* ((file (namestring (truename (merge-pathnames "src/utils/strings.lisp" root))))

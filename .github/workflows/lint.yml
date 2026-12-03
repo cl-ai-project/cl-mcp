@@ -27,7 +27,8 @@ jobs:
       - name: Run mallet lint
         run: |
           OUTPUT=$(mallet *.lisp ext/*.lisp ext/*/*.lisp src/*.lisp src/*/*.lisp \
-            tests/*.lisp tests/fixtures/*.lisp specs/*.lisp scripts/*.lisp 2>&1) || true
+            tests/*.lisp tests/{fixtures,tools,utils}/*.lisp \
+            specs/*.lisp specs/{tools,utils}/*.lisp scripts/*.lisp 2>&1) || true
           echo "$OUTPUT"
           if ! echo "$OUTPUT" | grep -q "No problems found"; then
             echo "::error::Mallet found problems"

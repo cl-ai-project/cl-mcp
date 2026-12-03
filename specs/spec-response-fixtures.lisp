@@ -1,8 +1,8 @@
 ;;;; specs/spec-response-fixtures.lisp
 ;;;;
 ;;;; Scenario descriptors and a JSON layer for the response properties
-;;;; (specs/spec-responses.lisp) and their fixed cases
-;;;; (tests/spec-responses-test.lisp).  Needs no cl-spec, so the fixed cases
+;;;; (specs/tools/spec-response-builders.lisp) and their fixed cases
+;;;; (tests/tools/spec-response-builders-scenarios-test.lisp).  Needs no cl-spec, so the fixed cases
 ;;;; run in the default suite.
 ;;;;
 ;;;; What the response layer decides is not what a report says but what
@@ -26,7 +26,7 @@
   (:import-from #:yason)
   ;; The evidence a failure carries is built as cl-spec hands it over and put
   ;; through the record layer's own projection (checked in
-  ;; specs/core-records.lisp), so the payload these fixtures feed the builder
+  ;; specs/spec-core-record.lisp), so the payload these fixtures feed the builder
   ;; has the shape a real report has -- not one written here to match the
   ;; checks that read it.
   (:import-from #:cl-mcp/src/spec-core-record

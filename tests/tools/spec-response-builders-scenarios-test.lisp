@@ -1,16 +1,16 @@
-;;;; tests/spec-responses-test.lisp
+;;;; tests/tools/spec-response-builders-scenarios-test.lisp
 ;;;;
 ;;;; Fixed cases for the four cl-spec response builders, checked through the
 ;;;; JSON a client receives and the text an MCP client renders.  They sit
-;;;; beside the generated properties of specs/spec-responses.lisp, need no
+;;;; beside the generated properties of specs/tools/spec-response-builders.lisp, need no
 ;;;; cl-spec, and run in the default suite.
 ;;;;
-;;;; tests/spec-response-builders-test.lisp reads the builders' hash-tables.
+;;;; tests/tools/spec-response-builders-test.lisp reads the builders' hash-tables.
 ;;;; This file reads the document: in a hash-table YASON:FALSE and NIL are
 ;;;; both objects, and only after encoding is one of them false and the other
 ;;;; null.
 
-(defpackage #:cl-mcp/tests/spec-responses-test
+(defpackage #:cl-mcp/tests/tools/spec-response-builders-scenarios-test
   (:use #:cl)
   (:import-from #:rove
                 #:deftest #:testing #:ok)
@@ -52,7 +52,7 @@
                 #:describe-scenario
                 #:check-scenario))
 
-(in-package #:cl-mcp/tests/spec-responses-test)
+(in-package #:cl-mcp/tests/tools/spec-response-builders-scenarios-test)
 
 (defun %document (response)
   "Return RESPONSE as a client reads it."

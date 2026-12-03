@@ -12,7 +12,7 @@
 ;;;;                        demand that the bundle catches them (this process
 ;;;;                        only -- it replaces production functions);
 ;;;;                      self-test: run cl-mcp/tests/specs-runner-test,
-;;;;                        cl-mcp/tests/path-specs-test,
+;;;;                        cl-mcp/tests/utils/paths-specs-test,
 ;;;;                        cl-mcp/tests/write-path-specs-test and
 ;;;;                        cl-mcp/tests/core-record-specs-test;
 ;;;;                      integration: run the real-cl-spec suite
@@ -80,7 +80,7 @@ missing dependencies are fetched."
                                             (uiop:parse-native-namestring report)))))
 
 (defparameter *self-test-systems*
-  '("cl-mcp/tests/specs-runner-test" "cl-mcp/tests/path-specs-test"
+  '("cl-mcp/tests/specs-runner-test" "cl-mcp/tests/utils/paths-specs-test"
     "cl-mcp/tests/write-path-specs-test" "cl-mcp/tests/core-record-specs-test")
   "The test systems self-test runs: the runner's own verdicts, the read
 fixtures with the read policy's fixed cases, the write fixtures with the write

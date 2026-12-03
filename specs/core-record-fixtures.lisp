@@ -1,7 +1,7 @@
 ;;;; specs/core-record-fixtures.lisp
 ;;;;
 ;;;; Small cl-spec v1 result records, built fresh from descriptors, for the
-;;;; record-fidelity properties (specs/core-records.lisp) and their fixed cases
+;;;; record-fidelity properties (specs/spec-core-record.lisp) and their fixed cases
 ;;;; (tests/spec-core-record-test.lisp).  Needs no cl-spec, so the fixed cases
 ;;;; run in the default suite.
 ;;;;

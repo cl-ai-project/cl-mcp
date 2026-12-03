@@ -1,4 +1,4 @@
-;;;; tests/utils-paths-test.lisp
+;;;; tests/utils/paths-test.lisp
 ;;;;
 ;;;; Tests for cl-mcp/src/utils/paths — the project-root access control layer.
 ;;;; These functions are the security boundary for every file-touching tool, so
@@ -7,7 +7,7 @@
 ;;;;   - rejecting symlink-based traversal
 ;;;;   - rejecting overly-broad project roots (/, /tmp/, /home/)
 
-(defpackage #:cl-mcp/tests/utils-paths-test
+(defpackage #:cl-mcp/tests/utils/paths-test
   (:use #:cl)
   (:import-from #:rove
                 #:deftest #:testing #:ok)
@@ -24,7 +24,7 @@
                 #:native-path-namestring
                 #:normalize-path-for-display))
 
-(in-package #:cl-mcp/tests/utils-paths-test)
+(in-package #:cl-mcp/tests/utils/paths-test)
 
 (defun call-with-temp-project-root (thunk)
   "Bind *project-root* to a fresh temp directory for the duration of THUNK."

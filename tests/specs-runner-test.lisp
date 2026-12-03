@@ -189,7 +189,7 @@ fixture did not create, so the cleanup fails while the body unwinds."
                                                  (package-name (symbol-package name))))
                                       (property-names))
                        (cl-mcp/specs/paths:property-names))
-        "the read-path properties are the four of specs/paths.lisp")
+        "the read-path properties are the four of specs/utils/paths.lisp")
     (ok (%same-names-p (remove-if-not (lambda (name)
                                         (string= "CL-MCP/SPECS/WRITE-PATHS"
                                                  (package-name (symbol-package name))))
@@ -213,7 +213,7 @@ fixture did not create, so the cleanup fails while the body unwinds."
                            "CORE-RECORD-REPORTS-EVERY-CUT"
                            "CORE-RECORD-VALIDATION-SEPARATES-OK-UNSUPPORTED-MALFORMED")
                      #'string<))
-        "the record properties are exactly the six of specs/core-records.lisp")
+        "the record properties are exactly the six of specs/spec-core-record.lisp")
     (ok (equal (sort (mapcar #'symbol-name
                              (remove-if-not (lambda (name)
                                               (string= "CL-MCP/SPECS/CHECK-VERDICTS"

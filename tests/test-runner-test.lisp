@@ -481,10 +481,10 @@
 (deftest run-tests-single-test-loads-target-system-package
   (testing "run-tests loads the target test system before selective execution"
     (let ((result (run-tests
-                   "cl-mcp/tests/utils-strings-test"
+                   "cl-mcp/tests/utils/strings-test"
                    :framework "rove"
                    :test
-                   "cl-mcp/tests/utils-strings-test::ensure-trailing-newline-adds-newline")))
+                   "cl-mcp/tests/utils/strings-test::ensure-trailing-newline-adds-newline")))
       (ok (= 1 (gethash "passed" result)))
       (ok (= 0 (gethash "failed" result))))))
 

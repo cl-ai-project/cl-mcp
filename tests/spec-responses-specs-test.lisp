@@ -5,7 +5,7 @@
 ;;;; CI runs it as its own step, in a process of its own
 ;;;; (CL_MCP_SPECS_MODE=integration, see docs/specs.md).
 ;;;;
-;;;; specs/spec-responses.lisp checks the line against scenario descriptors:
+;;;; specs/tools/spec-response-builders.lisp checks the line against scenario descriptors:
 ;;;; that it names the result it reports, with that result's own seed and
 ;;;; digest.  What a descriptor cannot say is whether the line, handed back to
 ;;;; the tool it names, runs the same thing again.  That is this file: a real

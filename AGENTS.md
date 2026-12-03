@@ -7,6 +7,11 @@
 ## Project Structure & Module Organization
 The core system lives under `src/`, grouped by responsibility (`protocol`, transports, tools, the worker pool; see the Architecture table in `CLAUDE.md`). `cl-mcp.asd` is a `package-inferred-system`: each file defines package `cl-mcp/src/<path>` and is loaded because another loaded file `:import-from`s it, so the `.asd` needs no edit. Core tool modules are registered in `src/tools/all.lisp` and core worker methods in `register-all-handlers` in `src/worker/handlers.lisp`. Optional tools have a catalog declaration in `cl-mcp/extensions` and separate parent and worker provider systems. See `docs/tools.md#registering-an-extension`. The public Lisp API is re-exported from `main.lisp`. Tests reside in `tests/` with mirrored filenames (`*-test.lisp`) for Rove. Helper clients and bridges are in `scripts/`. Keep assets such as sample transcripts or captures under `tests/fixtures/` if introduced.
 
+For a module under `src/`, use the same relative path under `specs/` for its
+contracts and properties, and under `tests/` with a `-test.lisp` suffix for its
+Rove tests. Name specs and tests covering several modules after the behavior
+they check. [The specification index](docs/specs.md#file-layout) links examples.
+
 ## Build, Test, and Development Commands
 Use cl-mcp REPL, invoke individual suites with `run-tests` so tests run inside the agent without shelling out.
 

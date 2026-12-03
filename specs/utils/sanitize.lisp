@@ -1,4 +1,4 @@
-;;;; specs/sanitize.lisp
+;;;; specs/utils/sanitize.lisp
 ;;;;
 ;;;; Contracts and properties for CL-MCP/SRC/UTILS/SANITIZE:SANITIZE-FOR-JSON and
 ;;;; CL-MCP/SRC/UTILS/SANITIZE:SANITIZE-ERROR-MESSAGE.

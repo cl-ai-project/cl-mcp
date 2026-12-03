@@ -1,4 +1,4 @@
-;;;; specs/core-records.lisp
+;;;; specs/spec-core-record.lisp
 ;;;;
 ;;;; Properties of the record layer: how cl-mcp carries one cl-spec versioned
 ;;;; result record without changing what it says.  The functions checked are

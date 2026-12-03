@@ -31,3 +31,28 @@
   :description "Public Lisp symbols for optional cl-mcp tools"
   :depends-on ("cl-mcp/src/tools/registry")
   :components ((:file "src/extension-api")))
+
+;; Keep published property names and existing per-file load-system calls
+;; working while package inference finds declarations at their new paths.
+(progn
+  (asdf:register-system-packages "cl-mcp/specs/utils/strings"
+                                 '(:cl-mcp/specs/strings))
+  (asdf:register-system-packages "cl-mcp/specs/utils/sanitize"
+                                 '(:cl-mcp/specs/sanitize))
+  (asdf:register-system-packages "cl-mcp/specs/utils/paths"
+                                 '(:cl-mcp/specs/paths))
+  (asdf:register-system-packages "cl-mcp/specs/spec-core-record"
+                                 '(:cl-mcp/specs/core-records))
+  (asdf:register-system-packages "cl-mcp/specs/tools/spec-response-builders"
+                                 '(:cl-mcp/specs/spec-responses))
+
+  (asdf:defsystem "cl-mcp/specs/strings"
+    :depends-on ("cl-mcp/specs/utils/strings"))
+  (asdf:defsystem "cl-mcp/specs/sanitize"
+    :depends-on ("cl-mcp/specs/utils/sanitize"))
+  (asdf:defsystem "cl-mcp/specs/paths"
+    :depends-on ("cl-mcp/specs/utils/paths"))
+  (asdf:defsystem "cl-mcp/specs/core-records"
+    :depends-on ("cl-mcp/specs/spec-core-record"))
+  (asdf:defsystem "cl-mcp/specs/spec-responses"
+    :depends-on ("cl-mcp/specs/tools/spec-response-builders")))
