@@ -20,6 +20,10 @@
            #:root-ignore-patterns
            #:glob-to-regex
            #:semantic-grep
+           #:*file-search-provider*
+           #:*search-deadline*
+           #:search-in-file
+           #:build-package-map
            #:scan-toplevel-forms
            #:toplevel-form-start-pos
            #:toplevel-form-end-pos
@@ -258,9 +262,10 @@ lines it swallowed still belong to a form."
   "Test whether PATHNAME has a Lisp source extension."
   (cl-mcp/src/utils/file-discovery:target-file-p pathname))
 
-(defun collect-target-files (root-directory &key (recursive t))
-  "Collect regular Lisp source files below ROOT-DIRECTORY, respecting ignore rules."
-  (cl-mcp/src/utils/file-discovery:collect-target-files root-directory :recursive recursive))
+(defun collect-target-files (root-directory &key (recursive t) additional-file-p)
+  "Collect regular source files below ROOT-DIRECTORY, respecting its ignore rules."
+  (cl-mcp/src/utils/file-discovery:collect-target-files
+   root-directory :recursive recursive :additional-file-p additional-file-p))
 
 (defparameter *known-form-types*
   '("defun" "defmethod" "defgeneric" "defmacro" "define-compiler-macro"
@@ -551,7 +556,7 @@ scanned once."
                (incf current-line)))
     current-package))
 
-(defun %build-package-map (content)
+(defun build-package-map (content)
   "Build a sorted alist of (line-number . package-name) from in-package forms.
 Pre-computes the package context for the entire file in a single pass."
   (let ((map nil)
@@ -604,7 +609,9 @@ Returns an alist like extract-toplevel-form, or NIL."
   nil)
 
 (defun search-in-file
-       (filepath pattern &key case-insensitive form-types (include-form t) collect)
+       (filepath pattern &key case-insensitive form-types (include-form t) collect
+                              content (character-offset 0) (line-offset 0)
+                              (package-map nil package-map-p))
   "Search for PATTERN in FILEPATH and return a list of match results.
    If CASE-INSENSITIVE is true, perform case-insensitive matching.
    If FORM-TYPES is a list of strings (e.g., '(\"defun\" \"defmethod\")),
@@ -624,11 +631,14 @@ Returns an alist like extract-toplevel-form, or NIL."
    NIL is returned: a search stopped mid-file by a deadline keeps the file's
    results found until then, which a list returned at the end would lose.
 
+   CONTENT, when supplied, is a snapshot or a disjoint span of it. CHARACTER-OFFSET
+   and LINE-OFFSET locate its start in the file. PACKAGE-MAP may cover the entire snapshot.
+
    Pre-computes toplevel form map and package map once per file for O(n)
    performance instead of O(n*m) where m is the number of matches."
   (let ((results nil))
     (handler-case
-     (let ((content (uiop/stream:read-file-string filepath))
+     (let ((content (or content (uiop/stream:read-file-string filepath)))
            (scanner
             (if case-insensitive
                 (cl-ppcre:create-scanner pattern :case-insensitive-mode t)
@@ -636,7 +646,7 @@ Returns an alist like extract-toplevel-form, or NIL."
        ;; Pre-compute caches once per file (avoids O(n*m) re-scanning)
        (let ((forms-cache (scan-toplevel-forms content))
              (wrapper-cache (make-hash-table))
-             (package-map (%build-package-map content)))
+             (package-map (if package-map-p package-map (build-package-map content))))
          (with-input-from-string (stream content)
            (loop for line = (read-line stream nil nil)
                  for line-number from 1
@@ -645,7 +655,7 @@ Returns an alist like extract-toplevel-form, or NIL."
                  ;; a match can backtrack for minutes, and it holds no lock and
                  ;; no foreign resource.
                  when (sb-sys:with-interrupts (scan scanner line))
-                 do (let ((package (%find-package-for-line package-map line-number))
+                 do (let ((package (%find-package-for-line package-map (+ line-number line-offset)))
                           (form-info (let ((top (%find-form-for-line
                                                  forms-cache content line-number)))
                                        ;; Inside a wrapper, the definition
@@ -674,23 +684,23 @@ Returns an alist like extract-toplevel-form, or NIL."
                                           #'string-equal))
                             (let ((result
                                    (list (cons :file filepath)
-                                         (cons :line line-number)
+                                         (cons :line (+ line-number line-offset))
                                          (cons :match line)
                                          (cons :package (or package "UNKNOWN"))
                                          (cons :form-type form-type)
                                          (cons :form-name form-name)
                                          (cons :signature signature)
                                          (cons :form-start-line
-                                               (cdr
-                                                (assoc :start-line form-info)))
+                                               (+ line-offset
+                                                  (cdr (assoc :start-line form-info))))
                                          (cons :form-end-line
-                                               (cdr (assoc :end-line form-info)))
+                                               (+ line-offset (cdr (assoc :end-line form-info))))
                                          (cons :form-start-byte
-                                               (cdr
-                                                (assoc :start-byte form-info)))
+                                               (+ character-offset
+                                                  (cdr (assoc :start-byte form-info))))
                                          (cons :form-end-byte
-                                               (cdr
-                                                (assoc :end-byte form-info))))))
+                                               (+ character-offset
+                                                  (cdr (assoc :end-byte form-info)))))))
                               (when include-form
                                 (setf result
                                         (append result
@@ -712,6 +722,14 @@ Returns an alist like extract-toplevel-form, or NIL."
             (format *error-output* "Warning: Could not read ~A: ~A~%" filepath
                     condition)))
     (nreverse results)))
+
+(defvar *file-search-provider* nil
+  "When bound, a function of a pathname returning its additional file searcher or NIL.
+The searcher takes SEARCH-IN-FILE's standard search keywords and streams hits to COLLECT.
+It runs inside the request's cancellable search and shares its result limit and timer.")
+
+(defvar *search-deadline* nil
+  "Absolute INTERNAL-REAL-TIME deadline of the current search, or NIL for no timeout.")
 
 (defun semantic-grep (root-directory pattern &key (recursive t) case-insensitive form-types
                                                   (include-form t) limit timeout-seconds)
@@ -746,8 +764,8 @@ Returns an alist like extract-toplevel-form, or NIL."
      :signature       - Signature of the form (e.g., \"(foo x y &key z)\")
      :form-start-line - Start line of the containing form
      :form-end-line   - End line of the containing form
-     :form-start-byte - Start byte offset of the containing form
-     :form-end-byte   - End byte offset of the containing form
+     :form-start-byte - Start character offset of the containing form
+     :form-end-byte   - End character offset of the containing form
      :form            - The top-level form (only if :include-form is true)
 
    Example usage:
@@ -761,23 +779,27 @@ Returns an alist like extract-toplevel-form, or NIL."
   (handler-case (cl-ppcre:create-scanner pattern)
     (cl-ppcre:ppcre-syntax-error (e)
       (error "Invalid regex pattern ~S: ~A" pattern e)))
-  (let ((all-results nil)
+  (let ((*search-deadline* (when timeout-seconds
+                             (+ (get-internal-real-time)
+                                (ceiling (* timeout-seconds internal-time-units-per-second)))))
+        (all-results nil)
         (count 0)
         (timed-out nil))
     (flet ((search-files ()
-             (dolist (file (collect-target-files root-directory :recursive recursive))
+             (dolist (file (collect-target-files root-directory :recursive recursive
+                                                 :additional-file-p *file-search-provider*))
                (when (and limit (>= count limit))
                  (return))
-               ;; Each hit is kept as it is found, so one the deadline
-               ;; overtakes mid-file is not lost with the rest of that file.
-               (search-in-file file pattern
-                               :case-insensitive case-insensitive
-                               :form-types form-types
-                               :include-form include-form
-                               :collect (lambda (result)
-                                          (when (or (null limit) (< count limit))
-                                            (push result all-results)
-                                            (incf count)))))))
+               (let ((searcher (and *file-search-provider* (funcall *file-search-provider* file))))
+                 (funcall (or searcher #'search-in-file) file pattern
+                          :case-insensitive case-insensitive :form-types form-types
+                          :include-form include-form
+                          :collect (lambda (result)
+                                     (when (or (null limit) (< count limit))
+                                       (push result all-results)
+                                       (incf count)
+                                       (when (and searcher limit (= count limit))
+                                         (return-from search-files)))))))))
       ;; One match of a regex can backtrack for minutes on a single line, so a
       ;; check between lines would not stop it: the timer interrupts the match
       ;; itself.  Only the match: the search runs with interrupts disabled and

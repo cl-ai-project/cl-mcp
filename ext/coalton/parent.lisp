@@ -6,7 +6,7 @@
                 #:source-target #:project-sources)
   (:import-from #:cl-mcp/ext/coalton/process #:deadline-after #:*source-deadline*)
   (:import-from #:cl-mcp/ext/coalton/source
-                #:checked-snapshot #:index-snapshot #:source-index #:analysis-message)
+                #:checked-snapshot #:index-snapshot #:analysis-message)
   (:import-from #:cl-mcp/src/source-snapshot #:snapshot-range-digest)
   (:import-from #:cl-mcp/ext/coalton/edit #:coalton-edit-request-p #:edit-source)
   (:import-from #:cl-mcp/ext/coalton/navigation #:navigation-result)
@@ -15,12 +15,12 @@
   (:import-from #:cl-mcp/src/fs-read #:fs-resolve-read-path)
   (:import-from #:cl-mcp/src/proxy #:*use-worker-pool*)
   (:import-from #:cl-mcp/src/system-loader #:*coalton-load-profile*)
-  (:import-from #:cl-mcp/src/state
-                #:protocol-version #:*transport-session-id* #:*current-session-id*)
-  (:import-from #:cl-mcp/src/inline-cancel #:inline-request-cancelled #:call-cancellable)
-  (:import-from #:cl-mcp/src/clgrep #:%parse-form-types)
+  (:import-from #:cl-mcp/src/state #:protocol-version)
+  (:import-from #:cl-mcp/src/inline-cancel #:inline-request-cancelled)
+  (:import-from #:cl-mcp/src/clgrep)
+  (:import-from #:cl-mcp/src/utils/clgrep #:*file-search-provider* #:*search-deadline* #:search-in-file
+                #:build-package-map)
   (:import-from #:cl-mcp/src/utils/paths #:native-path-namestring)
-  (:import-from #:cl-mcp/src/utils/project-files #:project-file-predicate)
   (:import-from #:cl-mcp/src/tools/helpers
                 #:make-ht #:result #:rpc-error #:tool-error #:text-content #:json-bool
                 #:extract-arg #:extract-array-arg #:extract-boolean-arg
@@ -106,140 +106,102 @@
     (when (and resolved (uiop:subpathp resolved (profile-root profile)))
       (values resolved directory))))
 
-(defun %selected-for-search (state profile scope directory recursive)
-  (multiple-value-bind (paths note) (project-sources state profile)
-    (let ((accepted (project-file-predicate (profile-root profile))))
-      (values (remove-if-not
-               (lambda (path)
-                 (and (funcall accepted path)
-                      (cond
-                        ((not directory) (equal path scope))
-                        (recursive (uiop:subpathp path scope))
-                        (t (equal (uiop:pathname-directory-pathname path) scope)))))
-               paths)
-              (and directory note)))))
-
 (defun %relative-name (path profile)
   (native-path-namestring (uiop:enough-pathname path (profile-root profile))))
 
-(defun %search-forms (path profile scanner kinds include-form remaining id)
-  (let ((index (source-index path id))
-        (found nil)
-        (name (%relative-name path profile)))
-    (unless (equal "ok" (gethash "status" index))
-      (return-from %search-forms (values nil remaining (analysis-message index))))
-    (let ((seconds (/ (- *source-deadline* (get-internal-real-time))
-                      internal-time-units-per-second)))
-      (when (plusp seconds)
-        (handler-case
-            (call-cancellable
-             (or *transport-session-id* *current-session-id*) id
-             (lambda ()
-               (sb-ext:with-timeout seconds
-                 (loop for form across (gethash "forms" index)
-                       while (plusp remaining)
-                       for type = (gethash "type" form)
-                       when (or (null kinds) (find type kinds :test #'string-equal))
-                         do (let ((lines
-                                    (loop for line in (%lines (gethash "text" form))
-                                          for row from (gethash "line" form)
-                                          while (plusp remaining)
-                                          when (sb-sys:with-interrupts (scan scanner line))
-                                            collect (make-ht "line" row "match" line)
-                                            and do (decf remaining))))
-                              (when lines
-                                (let ((match
-                                        (make-ht "file" name
-                                                 "line" (gethash "line" (first lines))
-                                                 "match" (gethash "match" (first lines))
-                                                 "package" (gethash "package" form)
-                                                 "form-type" type
-                                                 "form-name" (gethash "name" form)
-                                                 "form-start-line" (gethash "line" form)
-                                                 "form-end-line"
-                                                 (+ (gethash "line" form)
-                                                    (count #\Newline (gethash "text" form)))
-                                                 "match_lines" (coerce lines 'vector))))
-                                  (when include-form
-                                    (setf (gethash "form" match) (gethash "text" form)))
-                                  (push match found))))))))
-          (sb-ext:timeout ()
-            (return-from %search-forms
-              (values (nreverse found) remaining "Coalton search reached its time limit."))))))
-    (values (nreverse found) remaining nil)))
+(defun %search-form (file form scanner kinds include-form collect)
+  (let ((type (gethash "type" form))
+        (text (gethash "text" form))
+        (first-line (gethash "line" form)))
+    (when (or (null kinds) (member type kinds :test #'string-equal))
+      (let ((end-line (+ first-line (count #\Newline text))))
+        (loop for line in (%lines text) for row from first-line
+              when (sb-sys:with-interrupts (scan scanner line))
+                do (funcall collect
+                            (list* (cons :file file) (cons :line row) (cons :match line)
+                                   (cons :package (gethash "package" form))
+                                   (cons :form-type type) (cons :form-name (gethash "name" form))
+                                   (cons :form-start-line first-line) (cons :form-end-line end-line)
+                                   (cons :form-start-byte (gethash "start" form))
+                                   (cons :form-end-byte (gethash "end" form))
+                                   (when include-form (list (cons :form text))))))))))
+
+(defun %search-snapshot (file source forms pattern case-insensitive kinds include-form collect)
+  (let* ((mixed (string-equal "lisp" (pathname-type file)))
+         (scanner (create-scanner pattern :case-insensitive-mode case-insensitive))
+         (packages (and mixed (build-package-map source)))
+         (cursor 0)
+         (line-offset 0))
+    (flet ((ordinary-span (end)
+             (when (and mixed (< cursor end))
+               (search-in-file file pattern :case-insensitive case-insensitive
+                               :form-types kinds :include-form include-form :collect collect
+                               :content (subseq source cursor end) :character-offset cursor
+                               :line-offset line-offset :package-map packages))))
+      ;; Direct children are returned in source order. Search the Common Lisp
+      ;; spans between their containers using the same verified snapshot.
+      (loop for form across forms
+            for start = (gethash "container_start" form)
+            for end = (gethash "container_end" form)
+            when (<= cursor start)
+              do (ordinary-span start)
+                 (incf line-offset (count #\Newline source :start cursor :end end))
+                 (setf cursor end)
+            do (%search-form file form scanner kinds include-form collect))
+      (ordinary-span (length source)))))
+
+(defun %search-selected-file (file pattern case-insensitive kinds include-form collect note)
+  (let* ((*source-deadline* *search-deadline*)
+         (snapshot (checked-snapshot file))
+         ;; The core search already owns the cancellable region for this request.
+         (index (index-snapshot snapshot nil)))
+    (when (and *search-deadline* (>= (get-internal-real-time) *search-deadline*))
+      (error 'sb-ext:timeout))
+    (cond
+      ((equal "ok" (gethash "status" index))
+       (%search-snapshot file (getf snapshot :text) (gethash "forms" index)
+                         pattern case-insensitive kinds include-form collect))
+      (t
+       (funcall note file (analysis-message index))
+       (when (string-equal "lisp" (pathname-type file))
+         (search-in-file file pattern :case-insensitive case-insensitive :form-types kinds
+                         :include-form include-form :collect collect
+                         :content (getf snapshot :text)))))))
 
 (defun %search-coalton (handler state id args profile)
-  (let ((pattern (gethash "pattern" args))
-        (path (gethash "path" args)))
-    ;; Let the ordinary handler validate args or report an unauthorized search path.
-    (unless (and (stringp pattern) (or (null path) (stringp path)))
-      (return-from %search-coalton (funcall handler state id args)))
+  (let ((path (gethash "path" args)))
     (multiple-value-bind (scope directory)
-        (handler-case (%search-scope profile path) (error () nil))
+        (ignore-errors (%search-scope profile path))
       (unless scope (return-from %search-coalton (funcall handler state id args)))
       (multiple-value-bind (paths note)
-          (%selected-for-search state profile scope directory
-                                (extract-boolean-arg args "recursive" :default t))
-        (when (and (not directory) (null paths))
-          (setf note (nth-value 1 (source-target state profile path))))
+          (if directory
+              (project-sources state profile)
+              (multiple-value-bind (target problem) (source-target state profile path)
+                (values (when target (list target)) problem)))
         (when (and (null paths) (null note))
           (return-from %search-coalton (funcall handler state id args)))
-        (let* ((seconds (extract-arg args "timeout_seconds" :type :number))
-               (*source-deadline* (deadline-after (if (and seconds (plusp seconds))
-                                                    seconds 15)))
-               (response (funcall handler state id args))
-               (data (%result-payload response))
-               (base (and data (gethash "matches" data))))
-          (unless (and data (vectorp base) (not (member (gethash "isError" data)
-                                                      (list t yason:true))))
-            (return-from %search-coalton response))
-          (%append-note data note)
-          (when (and paths
-                     (not (member (gethash "limited" data) (list t yason:true)))
-                     (not (member (gethash "timed_out" data) (list t yason:true))))
-            (let* ((scanner (create-scanner pattern :case-insensitive-mode
-                                            (extract-boolean-arg args "case_insensitive")))
-                   (limit (or (extract-arg args "limit" :type :integer) 200))
-                   (remaining (max 0 (- limit
-                                        (reduce #'+ base
-                                                :key (lambda (match)
-                                                       (length (gethash "match_lines" match)))
-                                                :initial-value 0))))
-                   (kinds (%parse-form-types (gethash "form_types" args)))
-                   (include-form (extract-boolean-arg args "include_form"))
-                   (new nil))
-              (dolist (file paths)
-                (when (zerop remaining) (return))
-                (let ((seconds-left (/ (- *source-deadline* (get-internal-real-time))
-                                       internal-time-units-per-second)))
-                  (when (plusp seconds-left)
-                    (multiple-value-bind (matches rest failure)
-                        (handler-case
-                            (%search-forms file profile scanner kinds include-form remaining id)
-                          (inline-request-cancelled (condition) (error condition))
-                          (error (condition)
-                            (values nil remaining (sanitize-error-message condition))))
-                      (setf new (nconc new matches) remaining rest)
-                      (when failure
-                        (%append-note data (format nil "Skipped ~A (~A)."
-                                                   (%relative-name file profile) failure)))))
-                  (when (>= (get-internal-real-time) *source-deadline*)
-                    (setf (gethash "timed_out" data) yason:true)
-                    (%append-note data "Coalton search reached its time limit.")
-                    (return))))
-              (when new
-                (setf (gethash "matches" data) (concatenate 'vector base new)
-                      (gethash "count" data) (+ (length base) (length new)))
-                (%append-note data
-                              (with-output-to-string (stream)
-                                (format stream "Coalton matches (~D)" (length new))
-                                (dolist (match new)
-                                  (format stream "~%  ~A:~D (~A ~A)"
-                                          (gethash "file" match) (gethash "line" match)
-                                          (gethash "form-type" match)
-                                          (gethash "form-name" match))))))
-              (when (zerop remaining) (setf (gethash "limited" data) yason:true))))
-          response)))))
+        (let ((approved (make-hash-table :test #'equal))
+              (diagnostics nil))
+          (dolist (file paths) (setf (gethash file approved) t))
+          (labels ((record-problem (file message)
+                     (push (format nil "Skipped Coalton analysis for ~A (~A)."
+                                   (%relative-name file profile) message)
+                           diagnostics))
+                   (search-selected (file pattern &key case-insensitive form-types include-form
+                                                       collect)
+                     (handler-case
+                         (%search-selected-file file pattern case-insensitive form-types
+                                                include-form collect #'record-problem)
+                       (inline-request-cancelled (condition) (error condition))
+                       (error (condition) (record-problem file (sanitize-error-message condition)))))
+                   (searcher (file) (when (gethash file approved) #'search-selected)))
+            (let* ((*file-search-provider* (when paths #'searcher))
+                   (response (funcall handler state id args))
+                   (payload (%result-payload response)))
+              (when (and payload (gethash "matches" payload))
+                (%append-note payload note)
+                (dolist (message (nreverse diagnostics)) (%append-note payload message)))
+              response)))))))
 
 (defun %metadata-after-load (handler state id args profile)
   (let* ((*coalton-load-profile* (profile-request profile))
