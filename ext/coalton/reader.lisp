@@ -371,13 +371,15 @@
 
 (defun unresolved-import-package (symbol)
   "Return the declared source of an import whose package is outside this snapshot."
-  (when (eq (qualifier symbol) :current)
-    (let* ((state (cdr (package-state)))
-           (package (and state
-                         (cdr (assoc (symbol-name symbol) (namespace-imports state)
-                                     :test #'equal)))))
-      (when (and package (not (gethash package *namespaces*)) (not (trusted-package package)))
-        package))))
+  (let* ((indicator (qualifier symbol))
+         (namespace (cond ((eq indicator :current) *current-package-name*)
+                          ((stringp indicator) (canonical-package indicator))))
+         (state (cdr (gethash namespace *namespaces*)))
+         (package (and state
+                       (cdr (assoc (symbol-name symbol) (namespace-imports state)
+                                   :test #'equal)))))
+    (when (and package (not (gethash package *namespaces*)) (not (trusted-package package)))
+      package)))
 
 (defun trusted-coalton-function-p (package name)
   "Whether PACKAGE and NAME identify a function exported by the loaded Coalton or prelude."

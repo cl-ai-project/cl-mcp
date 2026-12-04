@@ -110,9 +110,11 @@
 (coalton-toplevel
   (define (checkout amount) (quote-total amount))
   (define (checkout-with-fee amount) (+ 2 (quote-total amount)))
+  (define (checkout-qualified-import amount) (checkout::quote-total amount))
   (define (shadowed quote-total) (+ 2 (quote-total 1)))
   (define (shadowed-with-qualified-call quote-total) (+ 2 (pricing:quote-total 1)))
-  (define (shadowed-with-qualified-argument pricing:quote-total) (+ 2 (quote-total 1))))")
+  (define (shadowed-with-qualified-argument pricing:quote-total) (+ 2 (quote-total 1)))
+  (define (shadowed-with-qualified-import checkout::quote-total) (pricing:quote-total 1)))")
     (let* ((reply (dispatch-tool (lambda (&rest ignored)
                                    (declare (ignore ignored))
                                    (error "The Coalton definition was missed."))
@@ -120,8 +122,8 @@
                                  (make-ht "symbol" "pricing:quote-total")))
            (payload (gethash "result" reply))
            (references (gethash "refs" payload)))
-      (ok (eql 2 (gethash "count" payload)))
-      (ok (equal '("checkout" "checkout-with-fee")
+      (ok (eql 3 (gethash "count" payload)))
+      (ok (equal '("checkout" "checkout-with-fee" "checkout-qualified-import")
                  (map 'list (lambda (ref) (gethash "form_name" ref)) references))))))
 
 (deftest expanded-coalton-source-publishes-a-usable-guard-token
