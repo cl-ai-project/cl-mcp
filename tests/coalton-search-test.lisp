@@ -94,3 +94,70 @@
     (ok (equal '("after") (matched-names (search-source "last-marker"))))
     (ok (equal '("beside") (matched-names (search-source "beside-marker"))))
     (ok (equal '("next") (matched-names (search-source "next" "form_types" #("define")))))))
+
+(deftest coalton-references-find-an-explicit-cross-file-import
+  (with-project (root)
+    (%put-file root ".cl-mcp/coalton.json"
+               "{\"version\":1,\"additional_sources\":[\"pricing.ct\",\"checkout.ct\"]}")
+    (%put-file root "pricing.ct"
+               "(cl:defpackage #:pricing (:use #:coalton) (:export #:quote-total))
+(cl:in-package #:pricing)
+(coalton-toplevel (define (quote-total amount) amount))")
+    (%put-file root "checkout.ct"
+               "(cl:defpackage #:checkout (:use #:coalton #:coalton-prelude)
+  (:import-from #:pricing #:quote-total))
+(cl:in-package #:checkout)
+(coalton-toplevel
+  (define (checkout amount) (quote-total amount))
+  (define (checkout-with-fee amount) (+ 2 (quote-total amount)))
+  (define (shadowed quote-total) (+ 2 (quote-total 1)))
+  (define (shadowed-with-qualified-call quote-total) (+ 2 (pricing:quote-total 1)))
+  (define (shadowed-with-qualified-argument pricing:quote-total) (+ 2 (quote-total 1))))")
+    (let* ((reply (dispatch-tool (lambda (&rest ignored)
+                                   (declare (ignore ignored))
+                                   (error "The Coalton definition was missed."))
+                                 (make-state) 82 "code-find-references"
+                                 (make-ht "symbol" "pricing:quote-total")))
+           (payload (gethash "result" reply))
+           (references (gethash "refs" payload)))
+      (ok (eql 2 (gethash "count" payload)))
+      (ok (equal '("checkout" "checkout-with-fee")
+                 (map 'list (lambda (ref) (gethash "form_name" ref)) references))))))
+
+(deftest expanded-coalton-source-publishes-a-usable-guard-token
+  (with-project (root)
+    (%put-file root ".cl-mcp/coalton.json"
+               "{\"version\":1,\"additional_sources\":[\"mixed.lisp\"]}")
+    (%put-file root "mixed.lisp"
+               "(cl:defun ordinary () 1)
+(coalton:coalton-toplevel
+  (coalton:declare probe (Integer -> Integer))
+  (coalton:define (probe value) value))")
+    (flet ((dispatch (tool args)
+             (dispatch-tool (lambda (&rest ignored)
+                              (declare (ignore ignored))
+                              (error "The Coalton profile did not handle the request."))
+                            (make-state) 83 tool args)))
+      (let* ((ordinary (dispatch "lisp-read-file"
+                                 (make-ht "path" "mixed.lisp" "name_pattern" "^ordinary$")))
+             (selected (dispatch "lisp-read-file"
+                                 (make-ht "path" "mixed.lisp" "name_pattern" "^probe$")))
+             (result (gethash "result" selected))
+             (text (gethash "text" result))
+             (marker "define probe [guard: ")
+             (start (search marker text))
+             (end (and start (position #\] text :start start))))
+        (ok (not (search "[guard: " (gethash "text" (gethash "result" ordinary)))))
+        (ok (search "declare probe [guard: " text))
+        (ok (gethash "edit_guard" (aref (gethash "forms" result) 0)))
+        (ok (and start end))
+        (when (and start end)
+          (let ((edited (dispatch "lisp-edit-form"
+                                  (make-ht "file_path" "mixed.lisp" "form_type" "define"
+                                           "form_name" "probe" "operation" "replace"
+                                           "content" "(coalton:define (probe value) (+ value 1))"
+                                           "guard_token" (subseq text (+ start (length marker))
+                                                                 end)))))
+            (ok (gethash "would_change" (gethash "result" edited)))
+            (ok (search "(+ value 1)"
+                        (uiop:read-file-string (merge-pathnames "mixed.lisp" root))))))))))

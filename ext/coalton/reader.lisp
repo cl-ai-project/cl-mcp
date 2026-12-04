@@ -359,12 +359,39 @@
              "text" (subseq *text* (node-start form) (node-end form)))))))))
 
 (defun symbol-key (symbol)
-  (cons (owner symbol) (symbol-name symbol)))
+  (let* ((package (owner symbol))
+         (import (unless package (unresolved-import-package symbol))))
+    ;; A qualified spelling of an explicitly imported name denotes the same binding.
+    (values (cons (or package import) (symbol-name symbol)) import)))
 
 (defun pattern-names (pattern)
   (typecase pattern
     (symbol (list (symbol-key pattern)))
     (cons (mapcan #'pattern-names (rest pattern)))))
+
+(defun unresolved-import-package (symbol)
+  "Return the declared source of an import whose package is outside this snapshot."
+  (when (eq (qualifier symbol) :current)
+    (let* ((state (cdr (package-state)))
+           (package (and state
+                         (cdr (assoc (symbol-name symbol) (namespace-imports state)
+                                     :test #'equal)))))
+      (when (and package (not (gethash package *namespaces*)) (not (trusted-package package)))
+        package))))
+
+(defun trusted-coalton-function-p (package name)
+  "Whether PACKAGE and NAME identify a function exported by the loaded Coalton or prelude."
+  (and package
+       (not (gethash package *namespaces*))
+       (loop for library in '("COALTON" "COALTON-PRELUDE")
+             for trusted = (trusted-package library)
+             thereis (when trusted
+                       (multiple-value-bind (symbol visibility) (find-symbol name trusted)
+                         (and (eq visibility :external)
+                              (equal package (package-name (symbol-package symbol)))
+                              (fboundp symbol)
+                              (not (macro-function symbol))
+                              (not (special-operator-p symbol))))))))
 
 (defun direct-calls (form caller known-functions)
   ;; Traverse ordinary applications and IF/PROGN. Bind parameters of DEFINE
@@ -410,16 +437,21 @@
                                  "WHILE" "WHILE-LET" "IF-LET" "WHEN-LET" "<-" "=")
                           :test #'equal))
                  (t
-                  (let* ((key (symbol-key op)) (lexical (member key scope :test #'equal)))
-                    (when (and (car key) (string= name (string-upcase name)) (not lexical))
-                      (push (make-string-hash-table
-                             "name" (string-downcase name) "package" (car key)
-                             "start" (node-start token) "end" (node-end token)
-                             "line" (source-line (node-start token)) "form_name" caller)
-                            calls))
-                    ;; An unknown callee may be a macro that introduces bindings.
-                    (when (or lexical (gethash key known-functions))
-                      (body (rest parts) scope)))))))))
+                  (multiple-value-bind (key import) (symbol-key op)
+                    (let ((lexical (member key scope :test #'equal))
+                          (package (car key)))
+                      (when (and package (string= name (string-upcase name)) (not lexical))
+                        (let ((reference (make-string-hash-table
+                                          "name" (string-downcase name) "package" package
+                                          "start" (node-start token) "end" (node-end token)
+                                          "line" (source-line (node-start token))
+                                          "form_name" caller)))
+                          (when import (setf (gethash "unresolved_import" reference) t))
+                          (push reference calls)))
+                      ;; An unknown callee may be a macro that introduces bindings.
+                      (when (or lexical (gethash key known-functions)
+                                (trusted-coalton-function-p package name))
+                        (body (rest parts) scope))))))))))
       (body (cddr items) bound))
     (nreverse calls)))
 

@@ -209,8 +209,10 @@ Release the reservation even if loading fails. ASDF and the registry record what
 
 (register-extension :coalton
                     :parent-system "cl-mcp/ext/coalton/parent"
+                    :tools '("coalton-list-instances")
                     :worker-system "cl-mcp/ext/coalton/worker"
-                    :worker-methods '("worker/coalton-metadata"))
+                    :worker-methods '("worker/coalton-metadata"
+                                      "worker/coalton-list-instances"))
 
 (defparameter +cl-spec-worker-system+ "cl-mcp/ext/cl-spec/worker")
 

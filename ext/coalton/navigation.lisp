@@ -84,15 +84,18 @@
              "context" (string-right-trim '(#\Return) (subseq text line-start line-end))
              "start" start "end" (gethash "end" reference))))
 
-(defun %reference-report (args limit profile indexes name package notes)
-  (let ((refs nil))
+(defun %reference-report (args limit profile indexes name package definition notes)
+  ;; The caller supplies the one indexed definition of this name in PACKAGE.
+  (let ((refs nil)
+        (accept-imports (equal "define" (gethash "type" definition))))
     (dolist (entry indexes)
       (destructuring-bind (path snapshot index) entry
         (let ((by-form (make-hash-table))
               (relative (%relative-path path profile)))
           (loop for ref across (gethash "references" index #())
                 for start = (gethash "start" ref)
-                when (%same-name-p ref name package)
+                when (and (%same-name-p ref name package)
+                          (or accept-imports (not (gethash "unresolved_import" ref))))
                   do (let ((form (find-if
                                   (lambda (form)
                                     (<= (gethash "start" form) start
@@ -195,4 +198,4 @@
                    payload))
                 ((equal tool "code-describe")
                  (%describe state profile path snapshot form (gethash "symbol" args)))
-                (t (%reference-report args limit profile indexes name package notes))))))))))
+                (t (%reference-report args limit profile indexes name package form notes))))))))))

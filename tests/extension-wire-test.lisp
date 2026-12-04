@@ -15,12 +15,34 @@
   (with-wire-server (port :worker-pool nil :tool-groups nil)
     (with-session (client port)
       (dolist (entry '(("clhs-lookup" "MCP_ENABLE_TOOL_GROUPS=clhs")
-                       ("project-scaffold" "MCP_ENABLE_TOOL_GROUPS=scaffold")))
+                       ("project-scaffold" "MCP_ENABLE_TOOL_GROUPS=scaffold")
+                       ("coalton-list-instances" "MCP_ENABLE_TOOL_GROUPS=coalton")))
         (let* ((response (%request client "tools/call"
                                    (make-ht "name" (first entry) "arguments" (make-ht))))
                (problem (json-at response "error")))
           (ok (eql -32601 (json-at problem "code")))
           (ok (search (second entry) (or (json-at problem "message") ""))))))))
+
+(deftest coalton-instances-are-discoverable-before-coalton-loads
+  (with-wire-server (port :worker-pool t :tool-groups '(:coalton))
+    (with-session (client port)
+      (ok (= 1 (count "coalton-list-instances" (%tool-names client) :test #'equal)))
+      (let* ((reply (%tool client "coalton-list-instances" "class" "COALTON/CLASSES:EQ"))
+             (report (json-at reply "structuredContent")))
+        (ok (equal "coalton-not-loaded" (json-at report "status")))
+        (ok (typep (json-at report "instances") 'vector))
+        (ok (eql 0 (length (json-at report "instances")))))
+      (dolist (arguments '(("class" "EQ") ("class" "APP::") ("class" "")
+                           ("class" ":EQ") ("class" "::EQ")
+                           ("class" "COALTON/CLASSES:EQ extra")
+                           ("class" "COALTON/CLASSES:EQ" "limit" 0)
+                           ("class" "COALTON/CLASSES:EQ" "limit" 101)
+                           ("class" "COALTON/CLASSES:EQ" "limit" "1")
+                           ("class" "COALTON/CLASSES:EQ" "offset" -1)))
+        (let ((reply (%request client "tools/call"
+                               (make-ht "name" "coalton-list-instances"
+                                        "arguments" (apply #'make-ht arguments)))))
+          (ok (eql -32602 (json-at reply "error" "code"))))))))
 
 (defun worker-greeting (client)
   (nth-value 1 (%tool client "fixture-greet")))

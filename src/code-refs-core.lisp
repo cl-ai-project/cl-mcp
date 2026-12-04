@@ -40,7 +40,7 @@ after it crosses the worker's JSON parser; everything that walks scan data
 goes through this so the two paths cannot diverge."
   (coerce (or sequence '()) 'list))
 
-(defun parse-symbol-text (text)
+(defun parse-symbol-text (text &key require-package)
   "Split TEXT, a symbol as it would be written in source, without reading it.
 
 Returns (values NAME PACKAGE-PART PROBLEM).  NAME and PACKAGE-PART follow the
@@ -50,7 +50,8 @@ other characters inside |...| are kept as written; and one or two colons
 separate the package from the name, unless escaped either way.
 PACKAGE-PART is NIL for an unqualified symbol and
 \"KEYWORD\" for :NAME.  When TEXT is not a symbol name, NAME and PACKAGE-PART
-are NIL and PROBLEM is a sentence saying why."
+are NIL and PROBLEM is a sentence saying why.
+REQUIRE-PACKAGE requires one qualified token with an explicit package name."
   (let* ((text (string-trim '(#\Space #\Tab #\Newline #\Return) (or text "")))
          (length (length text))
          (buffer (make-string-output-stream))
@@ -81,6 +82,11 @@ are NIL and PROBLEM is a sentence saying why."
                     (setf in-bars (not in-bars)))
                    (in-bars
                     (write-char ch buffer))
+                   ((and require-package
+                         (or (find ch '(#\Space #\Tab #\Newline #\Return #\Page
+                                        #\( #\) #\" #\' #\` #\, #\;))
+                             (and (zerop i) (char= ch #\#))))
+                    (fail "~A is not a single symbol token" text))
                    ((char= ch #\:)
                     (cond
                       ((null package-part)
@@ -96,6 +102,8 @@ are NIL and PROBLEM is a sentence saying why."
                (incf i))
       (when in-bars
         (fail "~A has an unterminated |" text))
+      (when (and require-package (or (null package-part) (zerop (length package-part))))
+        (fail "symbol must be package-qualified"))
       (let ((name (get-output-stream-string buffer)))
         (when (zerop (length name))
           (fail "~A has no symbol name" text))
