@@ -74,7 +74,8 @@ behavior's checks cover.
 | `cl-mcp/src/pool:kill-session-worker` | none | the same two |
 | `cl-mcp/src/pool:shutdown-pool` | none | the same two |
 | `cl-mcp/src/proxy:proxy-to-worker` | none (see *Request lifecycle*, *Reset events*) | `request-lifecycle-keeps-its-promises`, `resets-are-told-exactly-once`, `resets-are-told-exactly-once-when-the-pool-is-full` |
-| `cl-mcp/src/proxy:cancel-request` | none | `request-lifecycle-keeps-its-promises` |
+| `cl-mcp/src/proxy:cancel-request` | none | `request-lifecycle-keeps-its-promises`, `cancellation-respects-session-ownership` |
+| `cl-mcp/src/request-lifecycle:unregister-request` | the current record can remove only its own key. Stale and absent records leave the observed registry intact (see *Request lifecycle*) | none |
 | `cl-mcp/src/pool:kill-session-worker`, `release-session`, `shutdown-pool` (resets) | none (see *Reset events*) | `resets-are-told-exactly-once`, `…-when-the-pool-is-full` |
 | `cl-mcp/src/pool::%expire-idle-dedicated-workers` (internal) | none (see *Reset events*, *Concurrency and shutdown*) | the same two, plus `pool-holds-while-operations-overlap` |
 | `cl-mcp/src/tools/pool-kill-worker::pool-kill-worker-handler` (internal; the tool) | none | the same two |
@@ -2356,16 +2357,19 @@ The `specs` job in `.github/workflows/ci.yml` does the following:
 3. Checks that no other copy of cl-mcp is installed. The job does not run
    `ros install cl-ai-project/cl-mcp`, and the runner also fails when cl-mcp
    comes from anywhere but the checkout.
-4. Runs `self-test`, `check`, `negative-control` and `integration` for each of
-   the five real-cl-spec suites (`spec-integration-test`,
+4. Runs `self-test`, `check` and `negative-control`. It also runs `integration` for
+   the six real-cl-spec suites (`spec-integration-test`,
    `check-routing-specs-test`, `spec-inspection-specs-test`,
-   `spec-responses-specs-test`, `spec-wire-test`) and for the API resolution suite, as separate
-   processes, each under `timeout 900` inside a 30-minute job.
+   `spec-responses-specs-test`, `spec-wire-test`, `spec-workflow-wire-test`) and
+   for the synthetic API resolution suite. Each invocation runs in its own process,
+   under `timeout 900` inside the 30-minute job.
 5. Checks out the self-specification bundle at `SELF_SPEC_REVISION` and runs
    `spec-discovery-views-test`, `spec-input-test`, `spec-batch-test` and
    `spec-workflow-wire-test` in fresh processes and a fresh FASL cache. The last
    suite exercises the public tools over TCP in a worker with unrelated registrations.
-   The job uploads the bundle and negative-control reports.
+6. Checks out `AROUND_SPEC_REVISION` and runs `spec-around-test` in a fresh
+   process with a separate FASL cache. The job uploads the bundle and
+   negative-control reports.
 
 check-it and cl-mcp's other dependencies come from the current Quicklisp dist;
 the report records which one. The job uses no shared cache. The default `test` job

@@ -32,7 +32,7 @@ This project is developed using its own MCP tools. When working on cl-mcp:
 
 **Fallback** (stale image / package conflicts): `rove cl-mcp.asd` from shell for a clean process.
 
-**Test tiers**: `rove cl-mcp.asd` and `run-tests` on `cl-mcp/tests` run the **quick tier** — every suite except those that start worker processes or servers or wait out real deadlines (`*process-tier-suites*` in `tests.lisp`, about 12 of a full run's 14 minutes; they are kept out of `cl-mcp/tests`' `:import-from` list, which `run-tests` follows). `CL_MCP_TEST_TIER=full rove cl-mcp.asd` runs everything (same as CI). A process-tier suite run by name (`run-tests`, or `rove:run` on it) always runs whole.
+**Test tiers**: `rove cl-mcp.asd` and `run-tests` on `cl-mcp/tests` run the **quick tier** — every suite except those that start worker processes or servers or wait out real deadlines (`*process-tier-suites*` in `tests.lisp`, about 12 of a full run's 14 minutes; they are kept out of `cl-mcp/tests`' `:import-from` list, which `run-tests` follows). CI uses `CL_MCP_TEST_TIER=full rove cl-mcp.asd` for the standard full tier. Set `CL_MCP_TEST_COALTON=1` alongside it to include the optional Coalton reader, edit and search suites. CI runs the opt-in cl-spec suites in a separate job. A process-tier suite run by name (`run-tests`, or `rove:run` on it) always runs whole.
 A change to the pool, workers, transports, timeouts, or cancellation needs the full tier before it is called green; a new suite that spawns workers or servers belongs in `*process-tier-suites*`.
 
 **Pre-PR**: `(asdf:compile-system :cl-mcp :force :all)` to catch warnings, then run the full tier (`CL_MCP_TEST_TIER=full rove cl-mcp.asd`).

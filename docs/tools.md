@@ -1353,7 +1353,8 @@ Input — exactly one of two ways to name what to expand:
     `macrolet`, `symbol-macrolet`, `flet` or `labels` is skipped with a note, and a call below
     such a binding of the same name is expanded with the global definition but labelled as
     shadowed.
-- **Code mode**: `code` (the source of one form) and `package`.
+- **Code mode**: `code` (the source of one form). The optional `package` defaults to
+  `CL-USER`.
 
 Other inputs:
 - `level` (`once` | `full` | `all`, default `once`): one `macroexpand-1` step; repeat until the
@@ -2066,9 +2067,9 @@ Continue and Zed ignore it. It is a summary; the full guides are in `prompts/`.
 
 ## Optional tool groups
 
-The standard `cl-mcp` server starts with 22 tools. Each optional group ships as a separate
-ASDF system in this repository. Loading `cl-mcp` in a fresh image leaves these providers
-unloaded. During MCP initialization, the server loads the parent providers for its selected
+Each built-in optional group ships as a separate ASDF system in this repository.
+Loading `cl-mcp` in a fresh image leaves these providers unloaded. During MCP
+initialization, the server loads the parent providers for its selected
 groups, making their tools available through `tools/list` and `tools/call`. A managed
 worker loads its provider on the first call to one of that provider's methods.
 
@@ -2080,9 +2081,14 @@ worker loads its provider on the first call to one of that provider's methods.
 | `coalton` | `cl-mcp/ext/coalton/parent` | Coalton support in existing source tools |
 
 ASDF loads the `scaffold` and `clhs` providers as dependencies of `cl-mcp/compat`.
-This profile enables both groups and advertises the same 24 tools as previous releases.
-Enabling `cl-spec` gives 30 tools in this profile or 28 with `cl-mcp`. Both profiles
-use the `cl-mcp` Lisp package.
+Both profiles use the `cl-mcp` Lisp package. The counts below include the compatibility
+profile's two default groups. Inline mode omits `repl-close`, `pool-kill-worker` and
+`pool-status` from discovery. Enabling `cl-spec` adds six tools to either profile.
+
+| Profile | Worker pool enabled | Inline mode |
+| --- | ---: | ---: |
+| `cl-mcp` | 22 | 19 |
+| `cl-mcp/compat` | 24 | 21 |
 
 Quicklisp installs Ironclad along with the compatibility profile when you run
 `(ql:quickload "cl-mcp/compat")`. To install the standard server with scaffolding,

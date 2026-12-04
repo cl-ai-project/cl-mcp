@@ -36,9 +36,11 @@ This project is developed using its own MCP tools. When working on cl-mcp:
 every suite except the ones that start worker processes or servers or wait out real deadlines
 (`*process-tier-suites*` in `tests.lisp`, about 12 of a full run's 14 minutes; they are kept
 out of `cl-mcp/tests`' `:import-from` list, which is what `run-tests` follows). `rove` says so
-at the start and the end of its output. `CL_MCP_TEST_TIER=full rove cl-mcp.asd` runs
-everything; CI does. A process-tier suite run by name (`run-tests`, or `rove:run` on it) always
-runs whole.
+at the start and the end of its output. CI uses `CL_MCP_TEST_TIER=full rove cl-mcp.asd`
+for the standard full tier. Set `CL_MCP_TEST_COALTON=1` alongside it to include the
+optional Coalton reader, edit and search suites. CI runs the opt-in cl-spec suites
+in a separate job. A process-tier suite run by name (`run-tests`, or `rove:run` on it)
+always runs whole.
 A change to the pool, workers, transports, timeouts or cancellation needs the full tier before
 it is called green; a new suite that spawns workers or servers belongs in that list.
 
@@ -145,8 +147,9 @@ Elsewhere the bundle is not required.
 | Tool plumbing | `src/tools/define-tool.lisp`, `src/tools/registry.lisp`, `src/tools/all.lisp`, `src/tools/response-builders.lisp`, `src/server-instructions.lisp` | Tool definition and registration, optional groups, response text, the `initialize` instructions |
 | cl-spec (opt-in) | `src/spec-adapter-core.lisp`, `src/spec-adapter-report.lisp`, `src/tools/spec-*.lisp` | Registry discovery, contract inspection, single-input and generated checks, and batch selection. **Optional tool group `cl-spec`, off by default** |
 
-**Optional tool groups:** the `cl-mcp` default has 22 tools. `cl-mcp/compat` includes
-`scaffold` and `clhs` for the previous 24-tool catalog. A tool declared with `define-tool`'s `:group` stays
+**Optional tool groups:** with the worker pool enabled, `cl-mcp` advertises 22 tools
+and `cl-mcp/compat` includes `scaffold` and `clhs` for the previous 24-tool catalog.
+Inline mode advertises 19 and 21 tools, respectively. A tool declared with `define-tool`'s `:group` stays
 out of `tools/list` and refuses calls until its group is enabled, via
 `MCP_ENABLE_TOOL_GROUPS=cl-spec` in the server's environment or the
 `:tool-groups` argument of any server entry point (`run`, `start-http-server`,
