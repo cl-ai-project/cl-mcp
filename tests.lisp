@@ -136,8 +136,8 @@ A new suite that spawns workers or servers goes here instead of into the
 (defun test-tier ()
   "Return :FULL when CL_MCP_TEST_TIER is \"full\" (any case), else :QUICK.
 
-Quick is the default because it is what a developer runs between edits; CI
-sets the variable to run everything."
+Quick is the default for development. CI runs the standard full tier.
+In the full tier, CL_MCP_TEST_COALTON=1 adds the optional Coalton process suites."
   (let ((value (uiop:getenv "CL_MCP_TEST_TIER")))
     (if (and value (string-equal value "full")) :full :quick)))
 
@@ -165,8 +165,9 @@ sets the variable to run everything."
                  ;; discards *STANDARD-OUTPUT* while tests run.
                  (flet ((notice ()
                           (format *error-output* "~&;; Quick tier: ~D of ~D suites; the ~D that ~
-                                     start worker processes or servers were skipped.~%;; Run ~
-                                     them all with CL_MCP_TEST_TIER=full (as CI does).~%"
+                                     start worker processes or servers were skipped.~%;; CI uses ~
+                                     CL_MCP_TEST_TIER=full for the standard full tier.~%;; Add ~
+                                     CL_MCP_TEST_COALTON=1 to include the Coalton process suites.~%"
                                   (length quick)
                                   (+ (length quick) (length *process-tier-suites*))
                                   (length *process-tier-suites*))))

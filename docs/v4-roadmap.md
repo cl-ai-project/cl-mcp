@@ -23,9 +23,10 @@ reader, `cl-mcp/worker` for a managed worker, `cl-mcp/server` for stdio and TCP,
 `cl-mcp/http` for HTTP. Existing Lisp integrations can continue loading `cl-mcp` for its
 transport entry points. The unified CST and source document are scheduled for Phase 3.
 
-The three extracted extensions ship in this repository. The default server exposes 22 tools,
-including the standalone file and structural editing tools. Load `cl-mcp/compat` to keep the
-previous 24-tool catalog, or select the `scaffold`, `clhs`, and `cl-spec` groups individually.
+The three extracted extensions ship in this repository. With the worker pool enabled,
+the standard server exposes 22 tools, including the standalone file and structural editing
+tools. Load `cl-mcp/compat` for the previous 24-tool pooled catalog, or select the
+`scaffold`, `clhs`, and `cl-spec` groups individually.
 The six contract tools use `cl-mcp/ext/cl-spec` and its worker provider. The separate
 `cl-mcp/specs` system checks cl-mcp's own contracts.
 [Phase 1 tracker](https://github.com/cl-ai-project/cl-mcp/issues/488) · [Startup profiles and tool groups](tools.md#optional-tool-groups) · [Contract bundle](specs.md)

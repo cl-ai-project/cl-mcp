@@ -276,9 +276,11 @@ Preserve not only the case of this bug but every other input, state and branch t
 After saving, reload the systems that define the implementation and the contracts with `load-system`.
 
 Plain `force=true` recompiles the files of the project whose source is newer than their FASL, or written in the same second as it; a changed file in another project, such as a dependency, can still be missed.
-For the acceptance check after a fix, use `clear_fasls=true`, which deletes every FASL under the source directory of the system you name.
-A package-inferred subsystem such as `my-app/src/contracts` has no source directory of its own, so its **primary** system's (the one the `.asd` defines) is cleared instead, which holds every FASL in the tree.
-Read `fasls_deleted` in the response: `0` means nothing was forced to recompile.
+For the acceptance check after a fix, use `clear_fasls=true` to delete cached outputs for the
+project's registered components and project sources reached by this load. A package-inferred
+subsystem such as `my-app/src/contracts` uses its **primary** system, `my-app`, to select
+those outputs. Vendored dependencies such as those under `.qlot/` keep their FASLs.
+A `fasls_deleted` value of `0` means the operation deleted no cached output.
 Then load the contract system, which the application does not depend on, to recompile and re-register the contracts.
 If the contracts or another changed dependency live in a different project, clear that project's primary system too.
 

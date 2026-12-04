@@ -21,7 +21,7 @@
   :description "Model Context Protocol server for Common Lisp"
   :author "cxxxr, Satoshi Imai"
   :license "MIT"
-  :version "3.3.0"
+  :version "4.0.0"
   :depends-on ("cl-mcp/main")
   :in-order-to ((test-op (test-op "cl-mcp/tests"))))
 

@@ -7,7 +7,7 @@
 (in-package #:cl-mcp/src/core)
 
 (defparameter +server-version+
-  "3.3.0"
+  "4.0.0"
   "Semantic version of cl-mcp.")
 
 (declaim (ftype (function () simple-string) version))

@@ -85,10 +85,12 @@ sbcl --eval '(require :asdf)' \
      --eval '(cl-mcp:run :transport :stdio)'
 ```
 
-The standard `cl-mcp` system leaves optional providers unloaded in a fresh image and
-advertises 22 tools by default. For the previous 24-tool catalog, load `cl-mcp/compat`.
-ASDF loads the `scaffold` and `clhs` providers with this profile, which enables
-`project-scaffold` and `clhs-lookup` by default. Both profiles use `cl-mcp:run`.
+The standard `cl-mcp` system leaves optional providers unloaded in a fresh image.
+With the default worker pool enabled, it advertises 22 tools. Load `cl-mcp/compat`
+for the previous 24-tool pooled catalog. ASDF loads and enables the `scaffold`
+and `clhs` providers with this profile, adding `project-scaffold` and `clhs-lookup`.
+In inline mode the two profiles advertise 19 and 21 tools, respectively.
+Both profiles use `cl-mcp:run`.
 To enable individual groups, set `MCP_ENABLE_TOOL_GROUPS` or supply `:tool-groups` at startup.
 
 On a fresh Quicklisp installation, run `(ql:quickload "cl-mcp/compat")` to install the
@@ -97,10 +99,10 @@ install the server and provider with `(ql:quickload '("cl-mcp" "cl-mcp/ext/scaff
 then start the server with `MCP_ENABLE_TOOL_GROUPS=scaffold`.
 
 ```bash
-# Previous standalone catalog (24 tools)
+# Previous pooled catalog (24 tools)
 ros run -s cl-mcp/compat -e '(cl-mcp:run :transport :stdio)'
 
-# Default catalog plus the six contract tools (28 tools)
+# Standard pooled catalog plus the six contract tools (28 tools)
 MCP_ENABLE_TOOL_GROUPS=cl-spec ros run -s cl-mcp -e '(cl-mcp:run :transport :stdio)'
 ```
 
@@ -161,8 +163,8 @@ Start the HTTP server from your REPL and keep using it alongside Claude Code:
 ```lisp
 (asdf:load-system :cl-mcp)  ; or (ql:quickload :cl-mcp)
 
-;; Start HTTP server on port 3000 (default)
-(cl-mcp:start-http-server :port 3000)
+;; Serve MCP from the current Lisp image on port 3000
+(cl-mcp:start-http-server :port 3000 :worker-pool nil)
 
 ;; Server is now running at http://127.0.0.1:3000/mcp
 ;; You can continue using your REPL normally
@@ -192,8 +194,8 @@ or write the entry yourself, in the project's `.mcp.json` (or `~/.claude.json` f
 ```
 
 `start-http-server` also takes `:token :generate` (or a token string) to require an
-`Authorization: Bearer <token>` header on every request; the generated token is printed
-to `*error-output*`.
+`Authorization: Bearer <token>` header on requests other than `OPTIONS` preflights.
+The generated token is printed to `*error-output*`.
 
 A successful HTTP initialization supplies `Mcp-Session-Id` and returns the negotiated
 `protocolVersion` in the JSON result. Send that session ID and the negotiated version
@@ -210,8 +212,10 @@ Across transports, an unknown requested version negotiates the server’s prefer
 version. A session using 2025-03-26 accepts JSON-RPC batches after initialization. The
 other supported revisions use individual messages.
 
-This approach lets both you and Claude Code share the same Lisp runtime.
-You can inspect state from SLIME/Sly while Claude Code works through MCP.
+With `:worker-pool nil`, Claude Code uses the Lisp image that started the HTTP server.
+You can inspect that state from SLIME/Sly while Claude Code works through MCP.
+Omitting `:worker-pool` uses the server's configured mode, which defaults to isolated
+per-session workers.
 
 #### Stdio transport
 
@@ -325,7 +329,7 @@ Disable the worker pool with `MCP_NO_WORKER_POOL=1` or the `:worker-pool` keywor
 | `MCP_LOG_LEVEL` | Log level: `debug`, `info`, `warn` (or `warning`), `error`; an unrecognized value is ignored | `debug` |
 | `MCP_LOG_FILE` | Also log to a file, named `<stem>-<timestamp>-<pid>.<ext>` beside the given path; workers do not inherit it | (stderr only) |
 | `MCP_NO_WORKER_POOL` | Any non-empty value (even `0`) disables worker pool isolation | (not set = pool enabled) |
-| `MCP_ENABLE_TOOL_GROUPS` | Optional tool groups to enable, separated by commas or spaces, case-insensitive (`cl-spec`, `scaffold`, `clhs`); read when the system loads. The `:tool-groups` argument of `run`, `start-http-server`, `serve-tcp`, `start-tcp-server-thread` and `ensure-tcp-server-thread` overrides it | empty (the compatibility profile includes `scaffold` and `clhs`) |
+| `MCP_ENABLE_TOOL_GROUPS` | Optional tool groups to enable, separated by commas or spaces and matched case-insensitively. Built-in groups are `cl-spec`, `scaffold`, `clhs` and `coalton`. Read when the system loads. The `:tool-groups` argument of `run`, `start-http-server`, `serve-tcp`, `start-tcp-server-thread` and `ensure-tcp-server-thread` overrides it | empty (the compatibility profile includes `scaffold` and `clhs`) |
 | `MCP_WORKER_SWANK` | Any non-empty value makes each worker `(ql:quickload :swank)` and start a Swank server on a free port, reported in the `worker.swank.started` log event (needs Quicklisp in the worker; without it the worker runs without Swank) | (off) |
 | `CL_MCP_WORKER_POOL_WARMUP` | Number of standby workers to maintain (non-negative integer) | `1` |
 | `CL_MCP_MAX_POOL_SIZE` | Maximum total workers, bound + standby (positive integer) | `16` |
@@ -459,8 +463,8 @@ service.
 ## Security Model
 
 **cl-mcp is a trusted, localhost-only development tool.** `repl-eval` executes
-arbitrary Common Lisp code in the host image, so any client with MCP access has
-full system privileges. Do not expose the endpoint beyond localhost. File
+arbitrary Common Lisp code under the server's operating-system account, giving MCP
+clients that account's privileges. Do not expose the endpoint beyond localhost. File
 operation restrictions (project root enforcement) are convenience guardrails
 to prevent accidental mistakes, not security boundaries.
 
