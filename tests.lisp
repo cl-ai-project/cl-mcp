@@ -109,7 +109,8 @@
     "cl-mcp/tests/worker-fasl-cache-test"
     "cl-mcp/tests/coalton-reader-test"
     "cl-mcp/tests/coalton-edit-test"
-    "cl-mcp/tests/coalton-search-test")
+    "cl-mcp/tests/coalton-search-test"
+    "cl-mcp/tests/coalton-instances-test")
   "Suites that start worker processes or network servers, or wait out real
 deadlines.  Together they take most of a full run (about twelve of fourteen
 minutes, measured 2026-10-03), so the quick tier leaves them out.

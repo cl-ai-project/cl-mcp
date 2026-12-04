@@ -72,6 +72,17 @@
       (ok (stringp (problem "foo\\")))
       (ok (null (nth-value 0 (parse-symbol-text "a:b:c")))))))
 
+(deftest parse-symbol-text-can-require-a-qualified-token
+  (dolist (text '("eq" ":eq" "::eq" "pkg:eq extra" "pkg:(eq)" "pkg:eq;comment" "#:pkg:eq"))
+    (multiple-value-bind (name package problem) (parse-symbol-text text :require-package t)
+      (ok (null name))
+      (ok (null package))
+      (ok (stringp problem))))
+  (flet ((parts (text) (multiple-value-list (parse-symbol-text text :require-package t))))
+    (ok (equal '("EQ" "PKG" nil) (parts "pkg:eq")))
+    (ok (equal '("a b" "PKG" nil) (parts "pkg::|a b|")))
+    (ok (equal '("A B" "P:KG" nil) (parts "|P:KG|:a\\ b")))))
+
 (deftest parse-symbol-text-applies-single-escapes-inside-bars
   (testing "a backslash quotes the next character inside |...| too (CLHS 2.4.8.1)"
     ;; Every expectation below is the name and package SBCL's own reader

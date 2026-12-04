@@ -1,6 +1,6 @@
 ---
 name: dogfooding-cl-mcp
-description: Use when you want to stress-test cl-mcp tools against a realistic Common Lisp development workflow and collect concrete improvement feedback by building a throwaway medium-size project end-to-end.
+description: Use when dogfooding cl-mcp and collecting concrete feedback by building a disposable Common Lisp or Coalton project end to end.
 ---
 
 # Dogfooding cl-mcp
@@ -18,6 +18,12 @@ Build a real mid-size Common Lisp project with cl-mcp's own tools, watching for 
 - You are looking for P1/P2/P3-level improvement candidates to feed into the next PR cycle
 
 **Do NOT use** for: scaffolding a project the user actually wants to keep, or for unrelated CL work.
+
+## Choose the language
+
+Use the Common Lisp workflow below for a general dogfooding request. When the user
+requests Coalton, read [Coalton mode](coalton.md) for startup, scaffold, project-root,
+and tool exercise instructions. Both modes use the feedback ledger and cleanup below.
 
 ## Workflow
 

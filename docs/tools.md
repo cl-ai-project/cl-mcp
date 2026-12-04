@@ -2078,7 +2078,7 @@ worker loads its provider on the first call to one of that provider's methods.
 | `scaffold` | `cl-mcp/ext/scaffold` | `project-scaffold` |
 | `clhs` | `cl-mcp/ext/clhs` | `clhs-lookup` |
 | `cl-spec` | `cl-mcp/ext/cl-spec` | `spec-list`, `spec-symbol`, `spec-describe`, `spec-check`, `spec-check-input`, `spec-check-batch` |
-| `coalton` | `cl-mcp/ext/coalton/parent` | Coalton support in existing source tools |
+| `coalton` | `cl-mcp/ext/coalton/parent` | `coalton-list-instances` and Coalton source support |
 
 ASDF loads the `scaffold` and `clhs` providers as dependencies of `cl-mcp/compat`.
 Both profiles use the `cl-mcp` Lisp package. The counts below include the compatibility
@@ -2163,8 +2163,8 @@ active provider, start a fresh server. The wire tests use a complete example.
 
 ### Group `coalton`
 
-Enable `coalton` at server startup. Each project opts in through
-`.cl-mcp/coalton.json` in its project root.
+Enable `coalton` at server startup. To enable Coalton source support for a project,
+add `.cl-mcp/coalton.json` to its project root.
 
 ```json
 {
@@ -2182,13 +2182,17 @@ root and the REPL worker determine which registered sources are visible.
 
 Use `clgrep-search` and `lisp-read-file` to find child definitions in a
 `coalton-toplevel` form. Pass the returned form type and name to `lisp-edit-form`
-or `lisp-patch-form`. For a guarded edit, use the child's `edit_guard` from a
-fresh `lisp-read-file` response. In mixed files, qualify `form_type` as
+or `lisp-patch-form`. For a guarded `lisp-edit-form` call, expand the Coalton
+child with `name_pattern` and pass its printed `[guard: ...]` token as
+`guard_token`, or pass the child's `edit_guard` object as `guard`. Each guard line
+identifies the form type and name. In mixed files, qualify `form_type` as
 `coalton:define` when a Common Lisp form has the same type and name. Each
 patch batch targets one language. `code-find` and `code-find-references` accept
 package-qualified Coalton names. Reference results cover direct calls recognized
-by the source reader. `code-describe` can include a `coalton_type` observed in
-the current worker on load. Its freshness is `stale` when that source has
+by the source reader, including calls to functions explicitly imported from their
+defining package by its primary name when the project index contains a unique
+definition. `code-describe` can include a `coalton_type` observed in the current
+worker on load. Its freshness is `stale` when that source has
 changed and `unverified` when compiled-source identity cannot be checked.
 
 With both `scaffold` and `coalton` enabled, call `project-scaffold` with
@@ -2200,7 +2204,34 @@ Run the optional `cl-mcp/tests/coalton-reader-test` suite in an image with
 `coalton/library` loaded. The optional `cl-mcp/tests/coalton-edit-test` and
 `cl-mcp/tests/coalton-search-test` suites exercise the separate reader process
 using the server installation's Coalton. Set `CL_MCP_TEST_COALTON=1` to include
-these suites in the full ASDF test tier.
+these suites and `cl-mcp/tests/coalton-instances-test` in the full ASDF test tier.
+
+#### `coalton-list-instances`
+
+List the registered instances of one type class in the current Coalton REPL.
+Load `coalton/library` or your application with `load-system` in the same session
+and `agent_id` before querying. The tool reads the loaded type environment,
+including libraries and REPL definitions. The source profile is optional for this tool.
+
+```json
+{"class": "COALTON/CLASSES:Functor", "limit": 20, "offset": 0}
+```
+
+- `class` (required) is a package-qualified class name.
+- `limit` is an integer from 1 to 100 and defaults to 20.
+- `offset` is a non-negative integer and defaults to 0.
+
+Each `instances` entry contains a `head` and a `constraints` array. Type variables
+use the same names in a head and its constraints. The report includes `total_count`,
+`limit`, `offset`, and `has_more`. For the next page, add `limit` to `offset`.
+Pages follow the compiler's instance order for the current loaded environment.
+The report is in `structuredContent` on MCP 2025-06-18 and later, and in the text
+content as JSON on every revision.
+
+`status` is `ok` for a registered class, including one with an empty instance list.
+`class-not-found` means the loaded environment has no such class.
+`coalton-not-loaded` means the selected REPL has yet to load Coalton.
+`unsupported` means its Coalton version lacks the instance inspection API.
 
 ### Group `cl-spec`
 

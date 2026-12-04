@@ -11,10 +11,14 @@
   (:import-from #:cl-mcp/ext/coalton/edit #:coalton-edit-request-p #:edit-source)
   (:import-from #:cl-mcp/ext/coalton/navigation #:navigation-result)
   (:import-from #:cl-mcp/src/lisp-edit-form-core
-                #:+edit-guard-version+ #:edit-guard-conflict-error #:edit-guard-conflict)
+                #:+edit-guard-version+ #:edit-guard-conflict-error #:edit-guard-conflict
+                #:format-edit-guard-token)
   (:import-from #:cl-mcp/src/fs-read #:fs-resolve-read-path)
   (:import-from #:cl-mcp/src/log #:log-event)
-  (:import-from #:cl-mcp/src/proxy #:*use-worker-pool*)
+  (:import-from #:cl-mcp/ext/coalton/instances #:list-instances-response)
+  (:import-from #:cl-mcp/src/code-refs-core #:parse-symbol-text)
+  (:import-from #:cl-mcp/src/tools/define-tool #:define-tool)
+  (:import-from #:cl-mcp/src/proxy #:*use-worker-pool* #:with-proxy-dispatch)
   (:import-from #:cl-mcp/src/system-loader #:*coalton-load-profile*)
   (:import-from #:cl-mcp/src/state #:protocol-version)
   (:import-from #:cl-mcp/src/inline-cancel #:inline-request-cancelled)
@@ -61,7 +65,12 @@
           (when text
             (if (or (and name name-test (scan name-test name))
                     (and body-test (scan body-test text)))
-                (format stream "~D: ~A~%" (gethash "line" form) text)
+                (progn
+                  (format stream "~D: ~A~%" (gethash "line" form) text)
+                  (let ((guard (gethash "edit_guard" form)))
+                    (when guard
+                      (format stream "  ~A ~A [guard: ~A]~%"
+                              type name (format-edit-guard-token guard)))))
                 (format stream "~D: (~A~@[ ~A~] ...)~%" (gethash "line" form) type name))))))))
 
 (defun %add-edit-guards (index snapshot)
@@ -84,8 +93,9 @@
         (if (equal (gethash "status" index) "ok")
             (let* ((name (extract-arg args "name_pattern" :type :string))
                    (content (extract-arg args "content_pattern" :type :string))
-                   (text (%source-outline index (getf snapshot :text) name content)))
-              (%add-edit-guards index snapshot)
+                   (text (progn
+                           (%add-edit-guards index snapshot)
+                           (%source-outline index (getf snapshot :text) name content))))
               (%response id text "text" text "path" (gethash "path" args)
                          "mode" "collapsed" "meta" (make-ht "language" "coalton")
                          "forms" (gethash "forms" index)))
@@ -310,3 +320,29 @@
           (error (condition)
             (%diagnostic state id (sanitize-error-message condition))))
         (funcall handler state id args))))
+
+(define-tool "coalton-list-instances"
+  :group :coalton
+  :description "List registered instances of a Coalton type class in this REPL.
+Use a package-qualified class name. Results include instance heads and constraints.
+Load Coalton or your application in the same REPL before querying it."
+  :args ((designator :json-name "class" :type :string :required t
+         :description "Package-qualified class, such as COALTON/CLASSES:Functor")
+         (limit :type :integer :description "Page size from 1 to 100. Defaults to 20.")
+         (offset :type :integer :description "Instances to skip. Defaults to 0."))
+  :body
+  (multiple-value-bind (name package problem) (parse-symbol-text designator :require-package t)
+    (unless (and name package)
+      (error 'arg-validation-error :arg-name "class"
+             :message (or problem "class must be package-qualified")))
+    (let ((limit (or limit 20))
+          (offset (or offset 0)))
+      (unless (<= 1 limit 100)
+        (error 'arg-validation-error :arg-name "limit" :message "limit must be from 1 to 100"))
+      (when (minusp offset)
+        (error 'arg-validation-error :arg-name "offset" :message "offset must be non-negative"))
+      (let ((params (make-ht "class" designator "class_name" name "class_package" package
+                             "limit" limit "offset" offset
+                             "protocol_version" (protocol-version state))))
+        (with-proxy-dispatch (id "worker/coalton-list-instances" params)
+          (result id (list-instances-response params)))))))

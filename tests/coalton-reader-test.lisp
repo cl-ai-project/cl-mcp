@@ -96,6 +96,23 @@
     (ok (equal '(("P" "walk") ("P" "unknown-binding-macro"))
                (map 'list (lambda (r) (list (gethash "package" r) (gethash "name" r))) refs)))))
 
+(deftest prelude-functions-have-traversable-arguments
+  (let* ((source "(defpackage #:demo (:use #:coalton #:coalton-prelude))
+(in-package #:demo)
+(coalton-toplevel (define (outer x)
+  (+ 1 (walk x))
+  (coalton/classes:+ 2 (walk x))
+  (coalton:assert (opaque x))
+  (foreign:+ 2 (opaque x))))
+(defpackage #:other (:use #:coalton) (:import-from #:coalton/classes #:+))
+(in-package #:other)
+(coalton-toplevel (define (outer x) (+ 3 (walk x))))")
+         (result (analyze-source source))
+         (refs (gethash "references" result)))
+    (ok (equal "ok" (gethash "status" result)))
+    (ok (= 3 (count "walk" refs :test #'equal :key (lambda (r) (gethash "name" r)))))
+    (ok (not (find "opaque" refs :test #'equal :key (lambda (r) (gethash "name" r)))))))
+
 (deftest malformed-child-shapes-have-original-offsets
   (dolist (child '("(coalton:define f . 4)" "(coalton:declare f Integer extra)"
                    "(coalton:define (f . bad) 1)" "(coalton:define-class Thing)"

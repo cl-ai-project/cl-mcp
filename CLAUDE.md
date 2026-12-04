@@ -38,7 +38,7 @@ every suite except the ones that start worker processes or servers or wait out r
 out of `cl-mcp/tests`' `:import-from` list, which is what `run-tests` follows). `rove` says so
 at the start and the end of its output. CI uses `CL_MCP_TEST_TIER=full rove cl-mcp.asd`
 for the standard full tier. Set `CL_MCP_TEST_COALTON=1` alongside it to include the
-optional Coalton reader, edit and search suites. CI runs the opt-in cl-spec suites
+optional Coalton reader, edit, search and instance-query suites. CI runs the opt-in cl-spec suites
 in a separate job. A process-tier suite run by name (`run-tests`, or `rove:run` on it)
 always runs whole.
 A change to the pool, workers, transports, timeouts or cancellation needs the full tier before
