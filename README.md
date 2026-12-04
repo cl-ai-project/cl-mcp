@@ -44,6 +44,12 @@ system loading, file operations, code introspection, and structure-aware editing
 
 For every tool's input/output schema, see [docs/tools.md](docs/tools.md).
 
+With the standard `#.` and `#S` reader macros, source reading, editing, and patching
+preserve the expressions and literals without evaluating the expressions or invoking
+structure constructors. Named readtables that redefine either macro run their own
+reader code during parsing. The [source reading details](docs/tools.md#lisp-read-file)
+describe how the forms are displayed.
+
 ## Requirements
 - SBCL 2.x (developed with SBCL 2.5.x)
 - Quicklisp (optional; pure ASDF also works)
