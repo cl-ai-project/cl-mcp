@@ -28,7 +28,6 @@
   (:import-from #:cl-mcp/src/test-runner-core
                 #:run-tests
                 #:call-with-test-run-deadline
-                #:coerce-timeout-seconds
                 #:make-timeout-result
                 #:*load-lock-wrapper*)
   (:import-from #:cl-mcp/src/inspect-core
@@ -46,7 +45,8 @@
   (:import-from #:cl-mcp/src/log
                 #:log-event)
   (:import-from #:cl-mcp/src/utils/deadline
-                #:call-with-deadline-thread)
+                #:call-with-deadline-thread
+                #:coerce-timeout-seconds)
   (:import-from #:cl-mcp/src/utils/paths
                 #:broad-root-p
                 #:native-path-namestring)

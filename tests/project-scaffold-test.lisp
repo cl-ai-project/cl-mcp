@@ -1075,7 +1075,7 @@ path, and signals rather than silently doing nothing when the call is absent."
                  ;; A suite it cannot see means a run of zero tests, and zero
                  ;; tests render as a pass -- the failure mode a scaffold must
                  ;; never ship with.
-                 (ok (cl-mcp/src/test-runner-core::%find-fiveam-suites-for-system
+                 (ok (cl-mcp/src/test-runner/fiveam::%find-fiveam-suites-for-system
                       "fiveam-e2e-demo/tests")))
                (testing "the generated smoke test runs and passes"
                  (let ((results (fiveam-run-suite :fiveam-e2e-demo)))

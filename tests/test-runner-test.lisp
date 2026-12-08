@@ -535,7 +535,7 @@
   (testing "a string value stays distinguishable from a number printing the same"
     ;; PRINC-TO-STRING stood here once and reported the failing (equal "6" 6)
     ;; as the visibly true (EQUAL 6 6), with "6" and 6 as the same Got: entry.
-    (let ((detail (cl-mcp/src/test-runner-core::make-failure-detail
+    (let ((detail (cl-mcp/src/test-runner/result::make-failure-detail
                    :test-name "t"
                    :form '(equal "6" 6)
                    :values (list "6" 6))))
@@ -544,7 +544,7 @@
       (ok (equal '("\"6\"" "6") (coerce (gethash "values" detail) 'list))
           "and the two values no longer print as one and the same")))
   (testing "a keyword keeps its colon"
-    (let ((detail (cl-mcp/src/test-runner-core::make-failure-detail
+    (let ((detail (cl-mcp/src/test-runner/result::make-failure-detail
                    :test-name "t"
                    :form '(make-instance 'rect :width 2))))
       (ok (search ":WIDTH" (gethash "form" detail))
@@ -554,7 +554,7 @@
     ;; string itself.  Passing a string through as already-rendered text would
     ;; print it as the bare, symbol-looking truthy -- the very confusion this
     ;; function exists to avoid.
-    (let ((detail (cl-mcp/src/test-runner-core::make-failure-detail
+    (let ((detail (cl-mcp/src/test-runner/result::make-failure-detail
                    :test-name "t" :form "truthy")))
       (ok (equal "\"truthy\"" (gethash "form" detail)))))
   ;; The next three run from CL-USER, as the runner does, so that a pass
@@ -562,20 +562,20 @@
   (testing "symbols print as the test's own package reads them"
     ;; Printed from CL-USER, a test's local came out as PKG::NAME.
     (let ((*package* (find-package '#:cl-user)))
-      (let ((detail (cl-mcp/src/test-runner-core::make-failure-detail
+      (let ((detail (cl-mcp/src/test-runner/result::make-failure-detail
                      :test-name "t" :form '(= 1 probe-local) :values '(probe-local)
                      :package (find-package '#:cl-mcp/tests/test-runner-test))))
         (ok (equal "(= 1 PROBE-LOCAL)" (gethash "form" detail)))
         (ok (equal '("PROBE-LOCAL") (coerce (gethash "values" detail) 'list))))))
   (testing "without a package the form keeps qualifying what CL-USER cannot read"
     (let ((*package* (find-package '#:cl-user)))
-      (let ((detail (cl-mcp/src/test-runner-core::make-failure-detail
+      (let ((detail (cl-mcp/src/test-runner/result::make-failure-detail
                      :test-name "t" :form '(= 1 probe-local))))
         (ok (equal "(= 1 CL-MCP/TESTS/TEST-RUNNER-TEST::PROBE-LOCAL)"
                    (gethash "form" detail))))))
   (testing "a reason that is a condition is printed relative to the same package"
     (let ((*package* (find-package '#:cl-user)))
-      (let ((detail (cl-mcp/src/test-runner-core::make-failure-detail
+      (let ((detail (cl-mcp/src/test-runner/result::make-failure-detail
                      :test-name "t"
                      :reason (make-condition 'simple-error
                                              :format-control "~S is unbound"
@@ -583,7 +583,7 @@
                      :package (find-package '#:cl-mcp/tests/test-runner-test))))
         ;; With its class in front: the report alone hides what was signalled.
         (ok (equal "SIMPLE-ERROR: PROBE-LOCAL is unbound" (gethash "reason" detail)))))
-    (let ((detail (cl-mcp/src/test-runner-core::make-failure-detail
+    (let ((detail (cl-mcp/src/test-runner/result::make-failure-detail
                    :test-name "t"
                    :reason (make-condition 'division-by-zero :operation '/ :operands '(1 0)))))
       (let ((reason (gethash "reason" detail)))
@@ -593,11 +593,11 @@
             (format nil "the class is not written twice: ~A" reason)))))
   (testing "a keyword test name does not make every symbol print qualified"
     (let ((*package* (find-package '#:cl-user)))
-      (ok (null (cl-mcp/src/test-runner-core::%test-name-package :some-test)))
+      (ok (null (cl-mcp/src/test-runner/result::%test-name-package :some-test)))
       (ok (eq (find-package '#:cl-mcp/tests/test-runner-test)
-              (cl-mcp/src/test-runner-core::%test-name-package 'some-test)))
-      (ok (null (cl-mcp/src/test-runner-core::%test-name-package "some-test")))
-      (ok (null (cl-mcp/src/test-runner-core::%test-name-package
+              (cl-mcp/src/test-runner/result::%test-name-package 'some-test)))
+      (ok (null (cl-mcp/src/test-runner/result::%test-name-package "some-test")))
+      (ok (null (cl-mcp/src/test-runner/result::%test-name-package
                  (make-symbol "SOME-TEST")))))))
 
 (defun %within-seconds (seconds thunk)
@@ -646,7 +646,7 @@ is stopped and waited for."
   (dolist (pretty '(nil t))
     (let ((form (gethash "form"
                          (let ((*print-pretty* pretty))
-                           (cl-mcp/src/test-runner-core::make-failure-detail
+                           (cl-mcp/src/test-runner/result::make-failure-detail
                             :test-name "t"
                             :form (list 1 "two" (make-instance '%unprintable) 4))))))
       (ok (and (stringp form)
@@ -659,7 +659,7 @@ is stopped and waited for."
   ;; value keeps no text before the marker, as the docs say.
   (let* ((cycle (list 1 (make-instance '%unprintable)))
          (form (progn (setf (cdr (last cycle)) cycle)
-                      (gethash "form" (cl-mcp/src/test-runner-core::make-failure-detail
+                      (gethash "form" (cl-mcp/src/test-runner/result::make-failure-detail
                                        :test-name "t" :form cycle)))))
     (ok (equal " … [printing stopped: UNBOUND-SLOT signalled]" form)
         (format nil "a cyclic value is the marker alone: ~S" form))))
@@ -673,7 +673,7 @@ is stopped and waited for."
   (let ((circular (let ((list (list 1 2 3))) (setf (cdr (last list)) list) list))
         (car-circular (let ((list (list 1 2))) (setf (car list) list) list))
         (detail (lambda (&rest arguments)
-                  (apply #'cl-mcp/src/test-runner-core::make-failure-detail
+                  (apply #'cl-mcp/src/test-runner/result::make-failure-detail
                          :test-name "t" arguments))))
     (let ((result (%within-seconds
                    10 (lambda ()
@@ -692,7 +692,7 @@ is stopped and waited for."
     ;; Circular through its CAR, the value recurses instead of running on, and
     ;; ran out of stack under *PRINT-CIRCLE* NIL; a second exhaustion in one
     ;; process ends it.  The walk finds the cycle without recursing.
-    (ok (nth-value 1 (cl-mcp/src/test-runner-core::%nesting car-circular))
+    (ok (nth-value 1 (cl-mcp/src/test-runner/printing::%nesting car-circular))
         "the walk finds a cycle through a car")
     ;; Both printer settings on one thread: a regression exhausts its stack
     ;; once, which SBCL survives, rather than twice, which it does not.
@@ -726,8 +726,8 @@ is stopped and waited for."
           "a value inside the level prints whole and unmarked"))
     ;; The stack left is counted from the stack's size, whichever way it grows:
     ;; counted from the wrong end, every field was cut.
-    (ok (< cl-mcp/src/test-runner-core::*print-stack-reserve*
-           (%within-seconds 10 #'cl-mcp/src/test-runner-core::%stack-room))
+    (ok (< cl-mcp/src/test-runner/printing::*print-stack-reserve*
+           (%within-seconds 10 #'cl-mcp/src/test-runner/printing::%stack-room))
         "a fresh thread has more stack left than a print must keep")
     ;; A PRINT-OBJECT that prints its slot with FORMAT ~S adds no level of its
     ;; own; the stream stops a chain of them before the stack runs out.
@@ -766,7 +766,7 @@ is stopped and waited for."
                  (null (search "cut there" reason)))
             "and as a reason its report is printed, unmarked")))
     ;; A cycle past the walk's limit overflows, and is printed again with labels.
-    (let ((cl-mcp/src/test-runner-core::*failure-print-walk-limit* 3)
+    (let ((cl-mcp/src/test-runner/printing::*failure-print-walk-limit* 3)
           (long (loop for i below 50 collect i)))
       (setf (cdr (last long)) long)
       (ok (eql 0 (search "#1=(0 1 2" (gethash "form" (funcall detail :form long))))
@@ -775,12 +775,12 @@ is stopped and waited for."
     ;; printed as #<HASH-TABLE ...>, is not entered.
     (let ((node (make-%walk-node)))
       (setf (%walk-node-next node) node)
-      (ok (nth-value 1 (cl-mcp/src/test-runner-core::%nesting node))
+      (ok (nth-value 1 (cl-mcp/src/test-runner/printing::%nesting node))
           "a structure pointing at itself is a cycle"))
     (let ((table (make-hash-table)))
       (setf (gethash :self table) table)
       (ok (equal '(0 nil nil) (multiple-value-list
-                           (cl-mcp/src/test-runner-core::%nesting table)))
+                           (cl-mcp/src/test-runner/printing::%nesting table)))
           "a hash table is not entered"))
     (let ((d (let ((*print-length* 2) (*print-level* 1) (*print-lines* 1)
                    (*print-base* 16) (*print-radix* t) (*print-case* :downcase)
@@ -798,7 +798,7 @@ is stopped and waited for."
       (ok (equal "(EQUAL \"a\" \"a\")"
                  (gethash "form" (funcall detail :form (list 'equal same same))))
           "one string met twice prints as source does, without #1= labels"))
-    (let ((cl-mcp/src/test-runner-core::*failure-print-max-chars* 20))
+    (let ((cl-mcp/src/test-runner/printing::*failure-print-max-chars* 20))
       (ok (equal "(0 1 2 3 4 5 6 7 8 9 … [printing stopped at 20 characters]"
                  (gethash "form" (funcall detail :form (loop for i below 100 collect i))))
           "a value too long to print stops at the limit and says so"))))
@@ -869,7 +869,7 @@ is stopped and waited for."
       ;; Ensure the system is loaded first
       (asdf:load-system system-name)
       ;; Call the function under test — it should clear+load without error
-      (cl-mcp/src/test-runner-core::%ensure-system-loaded system-name)
+      (cl-mcp/src/test-runner/reload::%ensure-system-loaded system-name)
       ;; System should still be findable after the clear+load cycle
       (ok (asdf:find-system system-name nil)
           "System is loaded after %%ensure-system-loaded"))))
@@ -927,7 +927,7 @@ is stopped and waited for."
            ;; load again, and a loaded system it was not told to reload is not.
            (asdf/system-registry:clear-system system-name)
            (asdf/find-system:load-asd asd-path)
-           (cl-mcp/src/test-runner-core::%rove-purge-ghost-suites system-name)
+           (cl-mcp/src/test-runner/rove::%rove-purge-ghost-suites system-name)
            (let ((fasl (compile-file src-path :verbose nil :print nil)))
              (when fasl (load fasl :verbose nil :print nil)))
            (let* ((suite-after (funcall suite-fn test-pkg-name))
@@ -1155,7 +1155,7 @@ suites, and the directory."
          (exact (make-string limit :initial-element #\e))
          (debug "debug: a line written for the reader")
          (report (build-run-tests-response
-                  (let ((result (cl-mcp/src/test-runner-core::make-test-result
+                  (let ((result (cl-mcp/src/test-runner/result::make-test-result
                                  :passed 2 :failed 0 :pending 0 :framework :rove
                                  :duration 1)))
                     (setf (gethash "stdout" result) long
@@ -1239,7 +1239,7 @@ Rove's suite for PACKAGE-NAME, or :NO-SUITE when Rove holds no suite for it."
          "the shared file's suite holds both of its tests")
      ;; Outside any ASDF session, as run-tests runs in a worker (see below).
      (let ((asdf/session:*asdf-session* nil))
-       (cl-mcp/src/test-runner-core::%ensure-system-loaded "clmcp-sib-other"))
+       (cl-mcp/src/test-runner/reload::%ensure-system-loaded "clmcp-sib-other"))
      (ok (equal '("KEPT" "DOOMED") (%rove-suite-test-names "CLMCP-SIB/TESTS/A"))
          "a run of the other system leaves the suite of a file it does not reload")
      (ok (equal '("ITS-OWN") (%rove-suite-test-names "CLMCP-SIB-OTHER"))
@@ -1270,7 +1270,7 @@ Rove's suite for PACKAGE-NAME, or :NO-SUITE when Rove holds no suite for it."
      ;; the file stamps it read before the edit, so neither the plan nor the
      ;; load would see the file change.
      (let ((asdf/session:*asdf-session* nil))
-       (cl-mcp/src/test-runner-core::%ensure-system-loaded "clmcp-sib-other"))
+       (cl-mcp/src/test-runner/reload::%ensure-system-loaded "clmcp-sib-other"))
      (ok (equal '("KEPT") (%rove-suite-test-names "CLMCP-SIB/TESTS/A"))
          "the test deleted from the reloaded dependency is gone from its suite")
      (let ((result (run-tests "clmcp-sib-other" :test "clmcp-sib/tests/a::doomed")))
@@ -1293,7 +1293,7 @@ Rove's suite for PACKAGE-NAME, or :NO-SUITE when Rove holds no suite for it."
      (asdf:load-asd (uiop:merge-pathnames* "clmcp-sib-other.asd" dir))
      (ok (handler-case
              (let ((asdf/session:*asdf-session* nil))
-               (cl-mcp/src/test-runner-core::%rove-purge-ghost-suites "clmcp-sib-other")
+               (cl-mcp/src/test-runner/rove::%rove-purge-ghost-suites "clmcp-sib-other")
                t)
            (error () nil))
          "the purge returns normally when the plan cannot be made")
@@ -1360,7 +1360,7 @@ Rove's suite for PACKAGE-NAME, or :NO-SUITE when Rove holds no suite for it."
                (mapc #'uiop:delete-file-if-exists fasls))
              ;; Outside any ASDF session, as run-tests runs in a worker.
              (let ((asdf/session:*asdf-session* nil))
-               (cl-mcp/src/test-runner-core::%ensure-system-loaded "clmcp-shared-user"))
+               (cl-mcp/src/test-runner/reload::%ensure-system-loaded "clmcp-shared-user"))
              (ok (equal '("TWO-KEPT" "ONE-KEPT") (%rove-suite-test-names "CLMCP-SHARED-CASES"))
                  "the test deleted from the reloaded file is gone, the other file's stays")
              (ok (null (%rove-suite-slot "CLMCP-SHARED-CASES" "SETUP"))
@@ -1401,7 +1401,7 @@ Rove's suite for PACKAGE-NAME, or :NO-SUITE when Rove holds no suite for it."
              (ok (null (find-symbol marker :cl-user))
                  "marker symbol is absent from CL-USER before the scan")
              (let ((names
-                     (cl-mcp/src/test-runner-core::%extract-defpackage-names-from-file
+                     (cl-mcp/src/test-runner/reload::%extract-defpackage-names-from-file
                       src-path)))
                (ok (member pkg-name names :test #'string-equal)
                    "the defpackage name is still extracted"))
@@ -1412,7 +1412,7 @@ Rove's suite for PACKAGE-NAME, or :NO-SUITE when Rove holds no suite for it."
 
 (deftest format-load-error-includes-compiler-output
   (testing "no compiler output: message is just the base error"
-    (let ((msg (cl-mcp/src/test-runner-core::%format-load-error
+    (let ((msg (cl-mcp/src/test-runner/result::%format-load-error
                 "my-system"
                 (make-condition 'simple-error
                                 :format-control "base error"
@@ -1425,7 +1425,7 @@ Rove's suite for PACKAGE-NAME, or :NO-SUITE when Rove holds no suite for it."
     (let* ((stderr (with-output-to-string (s)
                      (dotimes (i 60)
                        (format s "line ~D of compiler output~%" i))))
-           (msg (cl-mcp/src/test-runner-core::%format-load-error
+           (msg (cl-mcp/src/test-runner/result::%format-load-error
                  "my-system"
                  (make-condition 'simple-error
                                  :format-control "compile-file-error"
@@ -1621,7 +1621,7 @@ everything again."
   ;; The one warning a fresh worker cures: the file is as its author wants it,
   ;; and the worker still exports what the file no longer declares.
   (let* ((condition (make-condition
-                     'cl-mcp/src/test-runner-core::test-system-compile-failed
+                     'cl-mcp/src/test-runner/result::test-system-compile-failed
                      :format-control "COMPILE-FILE-ERROR while compiling"
                      :format-arguments nil
                      :records (list (let ((record (make-hash-table :test #'equal)))
@@ -1641,7 +1641,7 @@ everything again."
 (deftest build-run-tests-response-uses-load-failed-banner
   (testing "load-error framework renders as ✗ LOAD FAILED in summary"
     (let* ((result
-            (cl-mcp/src/test-runner-core::make-load-failure-result
+            (cl-mcp/src/test-runner/result::make-load-failure-result
              "some-system"
              (make-condition 'simple-error
                              :format-control "boom"
@@ -1670,7 +1670,7 @@ everything again."
                       (aref (gethash
                              "content"
                              (build-run-tests-response
-                              (cl-mcp/src/test-runner-core::make-test-result
+                              (cl-mcp/src/test-runner/result::make-test-result
                                :passed passed :failed failed :pending pending
                                :failed-tests failed-tests
                                :framework framework :duration 1)))
@@ -1694,7 +1694,7 @@ everything again."
       ;; Likewise, entries in failed_tests prove something ran.
       (ok (not (search "NO TESTS RAN"
                        (banner 0 0 0 :failed-tests
-                               (list (cl-mcp/src/test-runner-core::make-failure-detail
+                               (list (cl-mcp/src/test-runner/result::make-failure-detail
                                       :test-name "x" :reason "y")))))
           "a non-empty failure list contradicts an empty run"))))
 
@@ -1703,7 +1703,7 @@ everything again."
   ;; structuredContent in place of the text) must read the same judgement the
   ;; headline gives, so each headline has a verdict, decided with it.
   (flet ((response (passed failed pending &key (framework :rove) failed-tests unreached outside)
-           (let ((result (cl-mcp/src/test-runner-core::make-test-result
+           (let ((result (cl-mcp/src/test-runner/result::make-test-result
                           :passed passed :failed failed :pending pending
                           :failed-tests failed-tests :framework framework :duration 1)))
              (when unreached
@@ -1711,7 +1711,7 @@ everything again."
              (when outside
                (setf (gethash "suites_outside_root" result) (coerce outside 'vector)))
              (build-run-tests-response result))))
-    (let ((failure (list (cl-mcp/src/test-runner-core::make-failure-detail
+    (let ((failure (list (cl-mcp/src/test-runner/result::make-failure-detail
                           :test-name "x" :reason "y"))))
       (loop for (expected headline response)
               in (list (list "pass" "✓ PASS" (response 3 0 0))
@@ -1768,7 +1768,7 @@ everything again."
          (cl-mcp/src/object-registry::*object-registry*
            (cl-mcp/src/object-registry::make-object-registry)))
     (labels ((detail (name &rest fields)
-               (let ((ht (cl-mcp/src/test-runner-core::make-failure-detail
+               (let ((ht (cl-mcp/src/test-runner/result::make-failure-detail
                           :test-name name :description "Expect (= 1 2) to be true."
                           :form '(= 1 2) :values '(1 2))))
                  ;; Printed fields as the runner records them, without the
@@ -1778,7 +1778,7 @@ everything again."
                  ht))
              (response (failures &key (framework :rove))
                (build-run-tests-response
-                (cl-mcp/src/test-runner-core::make-test-result
+                (cl-mcp/src/test-runner/result::make-test-result
                  :passed 1 :failed (length failures) :pending 0 :failed-tests failures
                  :passed-tests (list "pkg::green") :framework framework :duration 1)))
              (text (response)
@@ -2010,7 +2010,7 @@ everything again."
         (cl-mcp/src/object-registry::*object-registry*
           (cl-mcp/src/object-registry::make-object-registry)))
     (labels ((failure (name source)
-               (let ((ht (cl-mcp/src/test-runner-core::make-failure-detail
+               (let ((ht (cl-mcp/src/test-runner/result::make-failure-detail
                           :test-name name :form '(= 1 2) :values '(1 2))))
                  (setf (gethash "source" ht) source)
                  ht))
@@ -2024,7 +2024,7 @@ everything again."
                  (map 'list (lambda (entry) (gethash "source" entry))
                       (gethash "failures_index"
                                (build-run-tests-response
-                                (cl-mcp/src/test-runner-core::make-test-result
+                                (cl-mcp/src/test-runner/result::make-test-result
                                  :passed 0 :failed (length failures) :pending 0
                                  :failed-tests failures :framework :rove :duration 1))))))
              (files (sources)
@@ -2092,7 +2092,7 @@ matcher without requiring FiveAM to be loaded."
 (defun %suite-matches-system-p (package-name symbol-name system-name)
   "Return true when a fabricated suite PACKAGE-NAME::SYMBOL-NAME belongs to
 SYSTEM-NAME, according to the internal FiveAM suite matcher."
-  (cl-mcp/src/test-runner-core::%fiveam-suite-matches-system-p
+  (cl-mcp/src/test-runner/fiveam::%fiveam-suite-matches-system-p
    (%fabricate-suite-symbol package-name symbol-name)
    system-name))
 
@@ -2318,7 +2318,7 @@ RUN-TESTS-LOAD-LOCK-WRAPPER-COVERS-LOAD-PHASE-ONLY is running its thunk.")
                (format s "  (ok t))~%"))
              (asdf:load-asd asd-path)
              (let ((result
-                     (let ((cl-mcp/src/test-runner-core::*load-lock-wrapper*
+                     (let ((cl-mcp/src/test-runner/reload::*load-lock-wrapper*
                              (lambda (thunk)
                                (incf wrapper-calls)
                                (setf *load-lock-active-p* t)
@@ -2358,7 +2358,7 @@ RUN-TESTS-LOAD-LOCK-WRAPPER-COVERS-LOAD-PHASE-ONLY is running its thunk.")
   ;; line with a blank line between, so "1200 /= 1201" arrives as ten lines.
   ;; The summary text is the only part of the response most clients render,
   ;; and every failure in a run pays that cost.
-  (let ((collapse #'cl-mcp/src/test-runner-core::%collapse-blank-lines))
+  (let ((collapse #'cl-mcp/src/test-runner/fiveam::%collapse-blank-lines))
     (testing "a run of blank lines becomes a single line break"
       (ok (equal (format nil "a~%b") (funcall collapse (format nil "a~%~%~%b")))))
     (testing "an ordinary line break is left alone"
@@ -2651,13 +2651,13 @@ given, an IN-SUITE of it, and TESTS, each (NAME FORM)."
                                             (cl-mcp/src/test-runner-core:make-load-failure-result
                                              "fake-system/tests" condition))
                                    0))))
-    (let ((text (reason (make-condition 'cl-mcp/src/test-runner-core::test-system-load-failed
+    (let ((text (reason (make-condition 'cl-mcp/src/test-runner/result::test-system-load-failed
                                         :kind :missing-dependency :detail "no-such-lib"
                                         :format-control "Component \"no-such-lib\" not found"
                                         :format-arguments '()))))
       (ok (search "no-such-lib" text))
       (ok (null (search "pool-kill-worker" text)) text))
-    (let ((text (reason (make-condition 'cl-mcp/src/test-runner-core::test-system-load-failed
+    (let ((text (reason (make-condition 'cl-mcp/src/test-runner/result::test-system-load-failed
                                         :kind :defconstant
                                         :format-control "+STATES+ is being redefined"
                                         :format-arguments '()))))
@@ -3018,7 +3018,7 @@ in ASDF and as left by a root change --, their packages and the directory."
          (package (find-package '#:cl-mcp/tests/test-runner-test)))
     (setf (gethash "/var/clmcp-cache/1-ABC/home/u/proj/tests/a.lisp" table) package
           (gethash "/home/u/other/b.lisp" table) package)
-    (ok (= 1 (cl-mcp/src/test-runner-core::%rove-key-files-by-source))
+    (ok (= 1 (cl-mcp/src/test-runner/rove::%rove-key-files-by-source))
         "the one key inside the worker's cache moves")
     (ok (eq package (gethash "/home/u/proj/tests/a.lisp" table))
         "to the source path the cache mirrors")
@@ -3029,13 +3029,13 @@ in ASDF and as left by a root change --, their packages and the directory."
     (let ((other (find-package '#:cl-user)))
       (setf (gethash "/var/clmcp-cache/1-ABC/home/u/proj/tests/a.lisp" table) other
             (gethash "/var/clmcp-cache/1-ABCD/home/u/proj/tests/c.lisp" table) other)
-      (ok (= 1 (cl-mcp/src/test-runner-core::%rove-key-files-by-source))
+      (ok (= 1 (cl-mcp/src/test-runner/rove::%rove-key-files-by-source))
           "a sibling cache whose name begins the same is not this worker's")
       (ok (eq other (gethash "/home/u/proj/tests/a.lisp" table))
           "and a newer entry replaces the source key's older one"))
     (let ((cl-mcp/src/worker/fasl-cache:*worker-fasl-cache* nil))
       (setf (gethash "/var/clmcp-cache/1-ABC/x.lisp" table) package)
-      (ok (zerop (cl-mcp/src/test-runner-core::%rove-key-files-by-source))
+      (ok (zerop (cl-mcp/src/test-runner/rove::%rove-key-files-by-source))
           "outside a worker nothing moves"))))
 
 (deftest run-tests-runs-a-classic-rove-system-compiled-into-the-worker-cache
@@ -3144,7 +3144,7 @@ in ASDF and as left by a root change --, their packages and the directory."
        (cl-mcp/src/project-root::%clear-systems-under (truename dir))
        (ok (null (asdf:registered-system "rove-root-probe/tests/a"))
            "the root change unregistered the test file's system")
-       (cl-mcp/src/test-runner-core::%rove-purge-ghost-suites "rove-root-probe")
+       (cl-mcp/src/test-runner/rove::%rove-purge-ghost-suites "rove-root-probe")
        (ok (null (%rove-suite-test-names "ROVE-ROOT-PROBE/TESTS/A"))
            "the purge empties the suite of a system the root change unregistered")))))
 
@@ -3253,7 +3253,7 @@ in ASDF and as left by a root change --, their packages and the directory."
 (deftest reloaded-files-are-the-cleared-systems-own
   ;; The files of the cleared systems and their fasls; a dependency's are not
   ;; reloaded, so a test made by one of them would not come back.
-  (let ((files (cl-mcp/src/test-runner-core::%reloaded-files
+  (let ((files (cl-mcp/src/test-runner/reload::%reloaded-files
                 '("cl-mcp/tests/test-runner-test"))))
     (ok (find "test-runner-test.lisp" files :test #'search) "the system's own source")
     (ok (find "test-runner-test.fasl" files :test #'search) "and its fasl")
