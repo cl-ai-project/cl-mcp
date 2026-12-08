@@ -1,6 +1,6 @@
 ;;;; src/test-runner/result.lisp
 ;;;;
-;;;; Test result and failure-detail tables, and the results for runs that never ran.
+;;;; Output capture, test result and failure-detail tables, and the results for runs that never ran.
 
 (defpackage #:cl-mcp/src/test-runner/result
   (:use #:cl)
@@ -13,22 +13,53 @@
                 #:registered-fasl-sources)
   (:import-from #:cl-mcp/src/warning-records
                 #:load-failure-hint)
+  (:import-from #:cl-mcp/src/utils/bounded-stream
+                #:make-bounded-output-stream)
   (:import-from #:cl-mcp/src/test-runner/printing
                 #:%printed
                 #:%source-text)
   (:export #:%erring-file-text
            #:%format-load-error
+           #:%make-capture-stream
            #:%test-name-package
+           #:*max-test-output-length*
+           #:*test-debug-output*
            #:make-failure-detail
            #:make-load-failure-result
            #:make-resolution-failure-result
            #:make-test-result
+           #:make-timeout-result
            #:test-resolution-error
            #:test-system-compile-failed
            #:test-system-load-failed
            #:test-system-not-found))
 
 (in-package #:cl-mcp/src/test-runner/result)
+
+(defvar *test-debug-output* (make-broadcast-stream)
+  "Stream for intentional debug output during test execution.
+Test code can write to this stream via (format cl-mcp/src/test-runner-core:*test-debug-output* ...).
+Output is captured and included in the run-tests response content text.
+Outside of test execution, this is a broadcast-stream (output discarded).")
+
+(defvar *max-test-output-length* 50000
+  "Maximum characters for stdout/stderr captured during test execution.
+Matches *default-max-output-length* from repl-core.")
+
+(defun %make-capture-stream (&key tail)
+  "Return a stream for capturing test output, bounded by
+*MAX-TEST-OUTPUT-LENGTH*.
+
+Bounded while writing rather than truncated afterwards: a STRING-OUTPUT-STREAM
+holds everything the suite produced, so the limit governed what was reported
+while the heap paid for the rest.  Measured, a suite emitting 40 million
+characters cost 367 MB to report 50 KB of it, and under a smaller dynamic
+space the run died with HEAP-EXHAUSTED-ERROR while materializing the string --
+in a fifth of a second, so the run deadline was no protection.
+
+With TAIL, the stream also keeps the last TAIL characters written: the bounded
+text is the head of the output, and a runner prints its verdict last."
+  (make-bounded-output-stream *max-test-output-length* :tail tail))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Unified Result Format

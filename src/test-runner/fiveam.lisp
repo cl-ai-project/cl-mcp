@@ -8,29 +8,27 @@
                 #:log-event)
   (:import-from #:cl-mcp/src/utils/bounded-stream
                 #:bounded-output-string)
-  (:import-from #:cl-mcp/src/test-runner/output
-                #:%make-capture-stream
-                #:*test-debug-output*)
   (:import-from #:cl-mcp/src/test-runner/printing
                 #:%printed)
+  (:import-from #:cl-mcp/src/test-runner/result
+                #:%make-capture-stream
+                #:%test-name-package
+                #:*test-debug-output*
+                #:make-failure-detail
+                #:make-test-result
+                #:test-resolution-error)
   (:import-from #:cl-mcp/src/test-runner/protocol
+                #:%qualified-test-name
+                #:%selected-test-symbols
                 #:backend-forget-before-clear
                 #:backend-registered-tests
                 #:backend-run-selected
                 #:backend-run-system)
-  (:import-from #:cl-mcp/src/test-runner/result
-                #:%test-name-package
-                #:make-failure-detail
-                #:make-test-result
-                #:test-resolution-error)
   (:import-from #:cl-mcp/src/test-runner/reload
                 #:%packages-also-defined-outside
                 #:%packages-defined-by
                 #:%reloaded-files
                 #:%removed-test-file-package-p)
-  (:import-from #:cl-mcp/src/test-runner/selection
-                #:%qualified-test-name
-                #:%selected-test-symbols)
   (:export #:%find-fiveam-suites-for-system))
 
 (in-package #:cl-mcp/src/test-runner/fiveam)

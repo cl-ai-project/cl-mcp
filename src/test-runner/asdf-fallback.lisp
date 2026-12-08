@@ -12,13 +12,12 @@
   (:import-from #:cl-mcp/src/utils/bounded-stream
                 #:bounded-output-string
                 #:bounded-output-tail)
-  (:import-from #:cl-mcp/src/test-runner/output
+  (:import-from #:cl-mcp/src/test-runner/result
                 #:%make-capture-stream
-                #:*test-debug-output*)
+                #:*test-debug-output*
+                #:make-failure-detail)
   (:import-from #:cl-mcp/src/test-runner/protocol
                 #:backend-run-system)
-  (:import-from #:cl-mcp/src/test-runner/result
-                #:make-failure-detail)
   (:export #:run-asdf-fallback))
 
 (in-package #:cl-mcp/src/test-runner/asdf-fallback)

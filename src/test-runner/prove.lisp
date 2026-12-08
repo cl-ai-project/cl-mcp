@@ -8,17 +8,16 @@
                 #:log-event)
   (:import-from #:cl-mcp/src/utils/bounded-stream
                 #:bounded-output-string)
-  (:import-from #:cl-mcp/src/test-runner/output
-                #:%make-capture-stream
-                #:*test-debug-output*)
   (:import-from #:cl-mcp/src/test-runner/printing
                 #:%printed
                 #:%source-text)
-  (:import-from #:cl-mcp/src/test-runner/protocol
-                #:backend-run-system)
   (:import-from #:cl-mcp/src/test-runner/result
+                #:%make-capture-stream
+                #:*test-debug-output*
                 #:make-failure-detail
                 #:make-test-result)
+  (:import-from #:cl-mcp/src/test-runner/protocol
+                #:backend-run-system)
   (:import-from #:cl-mcp/src/test-runner/asdf-fallback
                 #:run-asdf-fallback))
 

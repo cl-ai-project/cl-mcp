@@ -20,10 +20,6 @@
                 #:%redefinition-warning-p
                 #:%warning-record-tables
                 #:load-failure-kind)
-  (:import-from #:cl-mcp/src/test-runner/protocol
-                #:*test-backends*
-                #:backend-forget-after-asd-reload
-                #:backend-forget-before-clear)
   (:import-from #:cl-mcp/src/test-runner/detection
                 #:%transitive-dependency-names)
   (:import-from #:cl-mcp/src/test-runner/result
@@ -32,6 +28,10 @@
                 #:test-system-compile-failed
                 #:test-system-load-failed
                 #:test-system-not-found)
+  (:import-from #:cl-mcp/src/test-runner/protocol
+                #:*test-backends*
+                #:backend-forget-after-asd-reload
+                #:backend-forget-before-clear)
   (:export #:%call-with-load-lock
            #:%ensure-system-loaded
            #:%find-rove-test-sub-systems
@@ -41,7 +41,8 @@
            #:%planned-loads
            #:%reloaded-file-names
            #:%reloaded-files
-           #:%removed-test-file-package-p))
+           #:%removed-test-file-package-p
+           #:*load-lock-wrapper*))
 
 (in-package #:cl-mcp/src/test-runner/reload)
 

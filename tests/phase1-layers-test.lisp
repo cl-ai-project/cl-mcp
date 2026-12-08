@@ -92,7 +92,7 @@
 (deftest test-runner-layer-dependencies
   (let ((backends '("cl-mcp/src/test-runner/rove" "cl-mcp/src/test-runner/fiveam"
                     "cl-mcp/src/test-runner/prove"))
-        (shared '("cl-mcp/src/test-runner/protocol" "cl-mcp/src/test-runner/selection"
+        (shared '("cl-mcp/src/test-runner/protocol" "cl-mcp/src/test-runner/printing"
                   "cl-mcp/src/test-runner/reload" "cl-mcp/src/test-runner/detection"
                   "cl-mcp/src/test-runner/result" "cl-mcp/src/test-runner/asdf-fallback"))
         (facade (%system-dependencies "cl-mcp/src/test-runner-core")))

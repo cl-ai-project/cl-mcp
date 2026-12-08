@@ -10,32 +10,30 @@
                 #:*worker-fasl-cache*)
   (:import-from #:cl-mcp/src/utils/bounded-stream
                 #:bounded-output-string)
-  (:import-from #:cl-mcp/src/test-runner/output
-                #:%make-capture-stream
-                #:*test-debug-output*)
   (:import-from #:cl-mcp/src/test-runner/printing
                 #:%internal-function)
+  (:import-from #:cl-mcp/src/test-runner/detection
+                #:%transitive-dependency-names)
+  (:import-from #:cl-mcp/src/test-runner/result
+                #:%make-capture-stream
+                #:%test-name-package
+                #:*test-debug-output*
+                #:make-failure-detail
+                #:make-test-result
+                #:test-resolution-error)
   (:import-from #:cl-mcp/src/test-runner/protocol
+                #:%qualified-test-name
+                #:%selected-test-symbols
                 #:backend-forget-after-asd-reload
                 #:backend-registered-tests
                 #:backend-run-selected
                 #:backend-run-system)
-  (:import-from #:cl-mcp/src/test-runner/detection
-                #:%transitive-dependency-names)
-  (:import-from #:cl-mcp/src/test-runner/result
-                #:%test-name-package
-                #:make-failure-detail
-                #:make-test-result
-                #:test-resolution-error)
   (:import-from #:cl-mcp/src/test-runner/reload
                 #:%find-rove-test-sub-systems
                 #:%function-file
                 #:%planned-loads
                 #:%reloaded-file-names
                 #:%reloaded-files)
-  (:import-from #:cl-mcp/src/test-runner/selection
-                #:%qualified-test-name
-                #:%selected-test-symbols)
   (:import-from #:cl-mcp/src/test-runner/rove-report
                 #:%rove-count-tests
                 #:%rove-extract-assertions
