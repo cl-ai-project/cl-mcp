@@ -1,6 +1,7 @@
 ;;;; src/test-runner/protocol.lisp
 ;;;;
-;;;; The operations RUN-TESTS and the reload ask of each test framework backend, and resolving TEST and TESTS names against a backend's registered tests.
+;;;; The operations RUN-TESTS and the reload ask of each test framework backend, and
+;;;; resolving TEST and TESTS names against a backend's registered tests.
 
 (defpackage #:cl-mcp/src/test-runner/protocol
   (:use #:cl)

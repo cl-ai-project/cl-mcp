@@ -9,8 +9,7 @@
   (:import-from #:cl-mcp/src/log
                 #:log-event)
   (:import-from #:cl-mcp/src/utils/deadline
-                #:call-with-deadline-thread)
-  (:import-from #:cl-mcp/src/utils/deadline
+                #:call-with-deadline-thread
                 #:coerce-timeout-seconds)
   (:import-from #:cl-mcp/src/test-runner/detection
                 #:%declared-test-frameworks

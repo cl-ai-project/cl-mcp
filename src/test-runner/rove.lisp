@@ -1,6 +1,11 @@
 ;;;; src/test-runner/rove.lisp
 ;;;;
 ;;;; The Rove backend.
+;;;;
+;;;; Besides the backend's methods, this module defines two global asdf:perform methods
+;;;; (:after and :around on asdf:load-op x asdf:cl-source-file).  They run on every ASDF
+;;;; file load in any image that loads the test runner.  Removing them is the follow-up
+;;;; design recorded in the design doc's out-of-scope section (範囲外).
 
 (defpackage #:cl-mcp/src/test-runner/rove
   (:use #:cl)
