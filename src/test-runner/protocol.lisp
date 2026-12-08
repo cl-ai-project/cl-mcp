@@ -33,7 +33,8 @@ select tests.")
     (error "Selective test execution is currently supported only with Rove")))
 
 (defgeneric backend-registered-tests (framework)
-  (:documentation "Return an EQ hash table whose keys are the test names FRAMEWORK can run.")
+  (:documentation "Return an EQ hash table whose keys are the test names FRAMEWORK can run,
+or NIL when FRAMEWORK keeps no registry of its own.")
   (:method (framework)
     (declare (ignore framework))
     nil))

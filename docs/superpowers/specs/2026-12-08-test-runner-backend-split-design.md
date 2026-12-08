@@ -40,7 +40,7 @@
 ## 現状の依存関係
 
 - 外から使われている export は 9 個ある。`run-tests`、`detect-test-framework`、`make-load-failure-result`、`make-timeout-result`、`coerce-timeout-seconds`、`call-with-test-run-deadline`、`*test-debug-output*`、`*load-lock-wrapper*`、`*max-test-output-length*` で、使い手は `src/proxy.lisp`、`src/test-runner.lisp`、`src/worker/handlers.lisp` である。
-- テストは内部シンボル 26 個に `::` で触れている。主なファイルは `tests/test-runner-test.lisp`、`tests/test-runner-deadline-test.lisp`、`tests/project-scaffold-test.lisp`、`tests/debugger-boundary-worker-test.lisp`、`tests/test-runner-test-debug-output.lisp`。
+- テストは、内部シンボル 21 個に `::` で触れている（`tests/test-runner-test.lisp` と `tests/project-scaffold-test.lisp`）。ほかの 3 つ（`tests/test-runner-deadline-test.lisp`、`tests/debugger-boundary-worker-test.lisp`、`tests/test-runner-test-debug-output.lisp`）は、export された名前だけを import している。
 - `proxy` と `worker/handlers` は、汎用の `coerce-timeout-seconds` をテスト実行部品から import している。RFC が指摘した依存の逆転である。
 - cl-mcp の外では、cl-harness がコメントで名前を出しているだけで、コードからの参照はない。
 - `%ensure-system-loaded`（再ロード）は FiveAM の掃除と Rove の掃除を直接呼ぶ。一方で FiveAM の掃除は再ロード側の `%reloaded-files` を使う。そのため、素直にファイルを分けると循環依存になる。
@@ -80,11 +80,12 @@
 矢印は「import する」を表す。
 
 ```
-test-runner-core (窓口) → 全 backend, reload, detection, result, protocol, utils/deadline
+test-runner-core (窓口) → 全 backend, asdf-fallback, reload, detection, result, protocol, utils/deadline
 backend (rove / fiveam / prove)
                         → protocol, reload, detection, result, printing
 prove                   → asdf-fallback   ※ prove は失敗時に ASDF で実行し直す
 rove                    → rove-report
+rove-report             → printing, result
 asdf-fallback           → protocol, result
 reload                  → protocol, detection, result
 protocol                → result
