@@ -66,7 +66,7 @@ mallet *.lisp ext/*.lisp ext/*/*.lisp src/*.lisp src/*/*.lisp \
 | Macroexpand | `src/lisp-macroexpand.lisp`, `src/macroexpand-core.lisp` | `lisp-macroexpand`: parent locates the form (CST), worker expands it |
 | Search & Reference | `src/clgrep.lisp`, `src/utils/clgrep.lisp`, `src/clhs.lisp` | `clgrep-search` (Lisp-aware grep, no loading), `clhs-lookup` |
 | Inspection | `src/inspect.lisp`, `src/object-registry.lisp`, `src/frame-inspector.lisp` | `inspect-object`, object ids, backtrace frames and locals |
-| Tests | `src/test-runner.lisp`, `src/test-runner-core.lisp` | `run-tests`: Rove/FiveAM/prove detection, structured results |
+| Tests | `src/test-runner.lisp`, `src/test-runner-core.lisp`, `src/test-runner/` | `run-tests`: Rove/FiveAM/prove detection, structured results; one backend per framework behind `src/test-runner/protocol.lisp` |
 | Scaffold | `src/project-scaffold.lisp` | `project-scaffold`: throwaway package-inferred projects |
 | Validation | `src/validate.lisp`, `src/parinfer.lisp` | Paren checking, auto-repair |
 | Pool Mgmt | `src/tools/pool-status.lisp`, `src/tools/pool-kill-worker.lisp` | Worker diagnostics and lifecycle |

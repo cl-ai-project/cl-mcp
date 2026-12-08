@@ -9,7 +9,7 @@
 > - 代わりに **Task 7（モジュールを 10 にまとめ直す）** と **Task 8（PR1 の検証の改訂版）** を行う。
 > - Task 7 と Task 8 は付録 F の `split2.py` と、付録 C の最新の `verify.sh`（`pertest` モードを含む）を使う。
 
-**Goal:** `src/test-runner-core.lisp`（3162 行）を動作を変えずに `src/test-runner/` の 13 モジュールと小さな CLOS プロトコルに分け（PR1）、グローバルな `asdf:perform` メソッド 2 つを worker だけが読み込むモジュールへ移す（PR2）。
+**Goal:** `src/test-runner-core.lisp`（3162 行）を、動作を変えずに `src/test-runner/` のモジュールと小さな CLOS プロトコルに分ける（当初は 13 モジュール、改訂後は 10 モジュール）。当初はグローバルな `asdf:perform` メソッド 2 つを worker 専用モジュールへ移す PR2 も含めていたが、中止した。
 
 **Architecture:** 各フォームは行範囲を切り出すスクリプトで本文を変えずに移し、変えるのは 3 つの定義だけ（`%ensure-system-loaded`、`run-tests`、`%registered-test-names`）。フレームワークごとの分岐は `(eql :rove)` などに特化した 5 つの generic function に置き換える。`test-runner-core` は同じ 9 シンボルを export する窓口として残す。検証は毎回 `git archive` したコピーを、CI と同じ `CL_SOURCE_REGISTRY` 方式で新しい SBCL に読ませて行う。
 
@@ -23,7 +23,7 @@
 - `cl-mcp/src/test-runner-core` の export は次の 9 個のまま：`run-tests`、`detect-test-framework`、`make-load-failure-result`、`make-timeout-result`、`coerce-timeout-seconds`、`call-with-test-run-deadline`、`*test-debug-output*`、`*load-lock-wrapper*`、`*max-test-output-length*`。
 - 移す定義の本文は変えない。例外は `%ensure-system-loaded`、`run-tests`、`%registered-test-names` の 3 つ（PR1）と、`%rove-key-files-by-source` の docstring 1 文（PR2）だけ。
 - 依存の向き：backend（`rove`、`fiveam`、`prove`）同士は互いに import しない。`protocol`、`selection`、`reload`、`detection`、`result`、`asdf-fallback` はどの backend も import しない。PR2 以降、`cl-mcp`、`cl-mcp/server`、`cl-mcp/src/test-runner-core` は `cl-mcp/src/worker/test-runner-hooks` に依存しない。
-- 作業は `main` ではなくブランチで行う。`git add` には必ずパスを明示する。作業ツリーにある無関係な未コミットの変更（`src/spec-adapter-report.lisp`、`tests/fixtures/clos-fixture.lisp`、`tests/fixtures/xref-fixture.lisp`、`benchmarks/`、`docs/superpowers/specs/2026-10-23-autonomous-development-benchmark-design.md`）は stage しない、stash しない、変更しない。
+- 作業は `main` ではなくブランチで行う。`git add` には必ずパスを明示する。作業ツリーにある、この作業と無関係な未コミットの変更は stage しない、stash しない、変更しない。
 - テストの判定は `verify.sh`（付録 C）で、コミットまたはスナップショット（付録 D）を対象に行う。MCP の worker で `run-tests` を回して判断しない（worker 自身がテストランナーを使っているので、分割中のコードを読み込ませると判断が狂う）。
 - Commit と push、PR の作成はユーザーの指示があってから行う。コミットメッセージの末尾は `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`。
 
@@ -43,6 +43,8 @@
 - 親プロセス（MCP サーバ）は、再起動するまで新しいパッケージを知らない。新しいパッケージ名で修飾したシンボルを含むファイルは、`lisp-edit-form` / `lisp-patch-form` で読めないことがある。この計画では、そうしたファイルの編集はスクリプトか fs-write-file で行い、1 か所の docstring 修正だけ text Edit＋mallet にしている（memory の `parent-image-stale-after-new-export` と同じ扱い）。
 
 ## ファイル構成
+
+> この節は当初の 13 モジュール案と PR2 のもの。最終的な構成は Task 7 と設計書の「モジュール構成」を参照。
 
 PR1 で作るファイル（`src/test-runner/`、各ファイルが 1 パッケージ `cl-mcp/src/test-runner/<名前>`）:
 
@@ -304,7 +306,7 @@ Expected:
 
 ---
 
-### Task 2: 分割を実行する（GREEN）
+### Task 2: 分割を実行する（GREEN）（13 モジュール版。Task 7 で 10 モジュールに作り直した）
 
 **Files:**
 - Create: `src/test-runner/*.lisp`（13 ファイル）
@@ -414,7 +416,7 @@ EOF
 
 ---
 
-### Task 3: PR1 の仕上げと全体検証
+### Task 3: PR1 の仕上げと全体検証（Step 1 のみ実施。Step 2 以降は Task 8 に置き換え）
 
 **Files:**
 - Modify: `CLAUDE.md`（Architecture 表の Tests 行）
@@ -470,7 +472,9 @@ PR を作るときは、テンプレートがあればその見出しに沿う�
 
 ---
 
-### Task 4: PR2 のテストを先に書く（RED）
+### Task 4: PR2 のテストを先に書く（RED）（中止）
+
+> 2026-12-09 に中止した。2 つのグローバル `asdf:perform` メソッドの撤廃は、別の設計で扱う（設計書の「範囲外」）。記録のために残している。
 
 **Files:**
 - Modify: `tests/phase1-layers-test.lisp`（`test-runner-layer-dependencies` の後ろに deftest を追加）
@@ -516,7 +520,9 @@ Expected: `FAILED=("cl-mcp/tests/phase1-layers-test")`。`the worker-only hooks 
 
 ---
 
-### Task 5: フックを worker 専用にする（GREEN）
+### Task 5: フックを worker 専用にする（GREEN）（中止）
+
+> 2026-12-09 に中止した。2 つのグローバル `asdf:perform` メソッドの撤廃は、別の設計で扱う（設計書の「範囲外」）。記録のために残している。
 
 **Files:**
 - Create: `src/worker/test-runner-hooks.lisp`
@@ -619,7 +625,9 @@ EOF
 
 ---
 
-### Task 6: PR2 の全体検証
+### Task 6: PR2 の全体検証（中止）
+
+> 2026-12-09 に中止した。2 つのグローバル `asdf:perform` メソッドの撤廃は、別の設計で扱う（設計書の「範囲外」）。記録のために残している。
 
 **Files:** なし（検証のみ）
 
@@ -785,7 +793,7 @@ push と PR の作成はしない。
 
 付録のスクリプトは `/tmp/trsplit/` に置いて使う（コミットしない）。どれも計画作成時に、HEAD `79c010f` のコピーで動作を確かめてある。
 
-### 付録 A: `/tmp/trsplit/split.py` — test-runner-core.lisp を 13 モジュールへ分ける（Task 2）
+### 付録 A（13 モジュール版、付録 F に置き換え）: `/tmp/trsplit/split.py` — test-runner-core.lisp を 13 モジュールへ分ける（Task 2）
 
 ````python
 #!/usr/bin/env python3
@@ -1475,7 +1483,7 @@ git -C "$repo" commit-tree "$tree" -p HEAD -m "snapshot for verify.sh"
 rm -f "$GIT_INDEX_FILE"
 ````
 
-### 付録 E: `/tmp/trsplit/hooks.py` — 2 つの asdf:perform メソッドを worker 専用モジュールへ移す（Task 5）
+### 付録 E（中止した PR2 用）: `/tmp/trsplit/hooks.py` — 2 つの asdf:perform メソッドを worker 専用モジュールへ移す（Task 5）
 
 ````python
 #!/usr/bin/env python3

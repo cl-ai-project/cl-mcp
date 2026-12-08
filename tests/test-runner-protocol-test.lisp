@@ -73,7 +73,22 @@
                      #'string<))
         "the nine names other modules import are still exported")))
 
-(deftest coerce-timeout-seconds-has-one-home
-  (ok (eq (find-symbol "COERCE-TIMEOUT-SECONDS" '#:cl-mcp/src/test-runner-core)
-          (find-symbol "COERCE-TIMEOUT-SECONDS" '#:cl-mcp/src/utils/deadline))
-      "the facade re-exports the symbol utils/deadline defines"))
+(deftest re-exported-names-are-their-homes-symbols
+  ;; A re-export that imported a same-named symbol from the wrong package would
+  ;; still pass FACADE-KEEPS-ITS-EXPORTS, and a special variable bound through
+  ;; one symbol would then go unseen through the other.
+  (dolist (entry '(("COERCE-TIMEOUT-SECONDS" "CL-MCP/SRC/UTILS/DEADLINE")
+                   ("MAKE-LOAD-FAILURE-RESULT" "CL-MCP/SRC/TEST-RUNNER/RESULT")
+                   ("MAKE-TIMEOUT-RESULT" "CL-MCP/SRC/TEST-RUNNER/RESULT")
+                   ("*TEST-DEBUG-OUTPUT*" "CL-MCP/SRC/TEST-RUNNER/RESULT")
+                   ("*MAX-TEST-OUTPUT-LENGTH*" "CL-MCP/SRC/TEST-RUNNER/RESULT")
+                   ("*LOAD-LOCK-WRAPPER*" "CL-MCP/SRC/TEST-RUNNER/RELOAD")))
+    (destructuring-bind (name home) entry
+      (testing name
+        (multiple-value-bind (facade-symbol facade-status)
+            (find-symbol name '#:cl-mcp/src/test-runner-core)
+          (multiple-value-bind (home-symbol home-status) (find-symbol name home)
+            (ok (and (eq facade-status :external)
+                     (eq home-status :external)
+                     (eq facade-symbol home-symbol))
+                "the facade exports the very symbol its home package exports")))))))
