@@ -11,8 +11,9 @@ name: cl-harness compat
 # When this job fails, a response cl-harness reads changed shape or meaning.
 # Either the change is a regression here, or cl-harness has to follow (its
 # tests/compat/expectations.lisp) before or together with this change. The
-# step log lists the failing derivation by name (E1..E15 for the agent loop,
-# S1..S9 for the cl-spec tools).
+# step log lists the failing derivation by name: E1, E2, ... for the agent
+# loop and S1, S2, ... for the cl-spec tools (the range grows with
+# cl-harness).
 
 on:
   push:
