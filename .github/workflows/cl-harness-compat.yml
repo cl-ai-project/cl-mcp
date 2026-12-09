@@ -59,17 +59,21 @@ jobs:
           echo "cl-harness $(git -C "$RUNNER_TEMP/cl-harness" rev-parse HEAD)"
           echo "cl-spec $(git -C "$RUNNER_TEMP/cl-spec" rev-parse HEAD)"
 
+      # Both Lisp steps disable the debugger first. An error that reaches it
+      # otherwise reads EOF from stdin and SBCL exits 0, so the step passes
+      # without having run: a system that is not found, or a run-live.lisp
+      # that CL_HARNESS_REF does not have.
       - name: Install dependencies
         env:
           CL_SOURCE_REGISTRY: '(:source-registry (:directory "${{ github.workspace }}/") (:directory "${{ runner.temp }}/cl-harness/") (:directory "${{ runner.temp }}/cl-spec/") :inherit-configuration)'
         run: |
           ros config set dynamic-space-size 4096
           ros install rove
-          ros run -e '(ql:quickload (list :cl-mcp :cl-spec/check-it :cl-harness/compat) :silent t)' -q
+          ros run -e '(sb-ext:disable-debugger)' -e '(ql:quickload (list :cl-mcp :cl-spec/check-it :cl-harness/compat) :silent t)' -q
 
       - name: cl-harness live compat suite
         env:
           CL_SOURCE_REGISTRY: '(:source-registry (:directory "${{ runner.temp }}/cl-harness/") :inherit-configuration)'
           CL_HARNESS_COMPAT_CL_MCP_DIR: ${{ github.workspace }}
           CL_HARNESS_COMPAT_CL_SPEC_DIR: ${{ runner.temp }}/cl-spec
-        run: ros run --load "$RUNNER_TEMP/cl-harness/tools/compat/run-live.lisp"
+        run: ros run -e '(sb-ext:disable-debugger)' --load "$RUNNER_TEMP/cl-harness/tools/compat/run-live.lisp"
