@@ -21,6 +21,7 @@
   (:import-from #:cl-mcp/src/project-root
                 #:*project-root*)
   (:export #:call-with-deadline-thread
+           #:coerce-timeout-seconds
            #:remaining-deadline-seconds
            #:wait-until
            #:leaked-threads
@@ -375,3 +376,61 @@ called SB-THREAD:ABORT-THREAD, say -- is reported as :ERROR rather than
               ;; Guarded so the normal path does not pay for a second
               ;; interrupt-and-destroy cycle it has already completed.
               (unless answered (stop))))))))
+
+(defun %parse-plain-decimal (text)
+  "Parse TEXT as a plain decimal number, or return NIL.
+Accepts an optional sign, digits, and at most one fractional part: \"60\",
+\"+60\", \"1.5\".  Nothing else -- no exponent, no ratio, no trailing unit.
+
+Deliberately avoids READ-FROM-STRING, which an earlier implementation used
+behind a character-set filter.  No filter makes the reader safe here: one
+permissive enough to admit \"1.5e2\" also admits \"e12\" and \"--\", which the
+reader INTERNS as symbols in this package, so a client controlling
+timeout_seconds could grow the package without bound in a long-lived process.
+The reader also honours the global *READ-BASE*, under which \"60\" reads as 96."
+  (let* ((len (length text))
+         (signed (and (plusp len) (find (char text 0) "+-")))
+         (start (if signed 1 0))
+         (dot (position #\. text :start start)))
+    (when (and (< start len)
+               ;; At most one fractional point.
+               (not (find #\. text :start (if dot (1+ dot) len))))
+      (let ((int-text (subseq text start (or dot len)))
+            (frac-text (if dot (subseq text (1+ dot)) "")))
+        (when (and (plusp (+ (length int-text) (length frac-text)))
+                   (every #'digit-char-p int-text)
+                   (every #'digit-char-p frac-text))
+          (let* ((int (if (plusp (length int-text))
+                          (parse-integer int-text)
+                          0))
+                 (frac (if (plusp (length frac-text))
+                           (/ (parse-integer frac-text)
+                              (expt 10 (length frac-text)))
+                           0))
+                 (magnitude (+ int frac))
+                 (value (if (eql signed #\-) (- magnitude) magnitude)))
+            ;; A ratio would print as "3/2" in the timeout messages built from
+            ;; this value; a float reads back the way the caller wrote it.
+            (if (zerop frac) value (float value 1.0))))))))
+
+(defun coerce-timeout-seconds (value)
+  "Coerce VALUE to a positive number of seconds, or NIL when unusable.
+Accepts a real number, or a string holding a plain decimal one.
+
+The string case exists for values arriving over raw JSON-RPC, where nothing
+has validated them: the worker handlers read timeout_seconds straight out of
+the params hash, and a string there fails their (NUMBERP ...) guards, silently
+widening a caller's 60 second deadline to the 300 second default.  Tool
+arguments are a separate matter and stay strict -- DEFINE-TOOL's :type :number
+rejects a string outright, with a message naming the argument, before any of
+this runs.
+
+NIL for a non-positive or unparseable value lets callers fall back to their
+own default."
+  (typecase value
+    (real (when (plusp value) value))
+    (string
+     (let ((parsed (%parse-plain-decimal
+                    (string-trim '(#\Space #\Tab #\Newline #\Return) value))))
+       (when (and parsed (plusp parsed)) parsed)))
+    (t nil)))

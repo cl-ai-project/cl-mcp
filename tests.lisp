@@ -35,6 +35,7 @@
   (:import-from #:cl-mcp/tests/package-context-test)
   (:import-from #:cl-mcp/tests/response-builders-test)
   (:import-from #:cl-mcp/tests/test-runner-test)
+  (:import-from #:cl-mcp/tests/test-runner-protocol-test)
   (:import-from #:cl-mcp/tests/tools-helpers-test)
   (:import-from #:cl-mcp/tests/utils/paths-test)
   (:import-from #:cl-mcp/tests/project-files-test)

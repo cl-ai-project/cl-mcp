@@ -18,7 +18,7 @@
   (:import-from #:cl-mcp/src/tools/helpers
                 #:make-ht #:text-content #:result)
   (:import-from #:cl-mcp/src/log #:log-event)
-  (:import-from #:cl-mcp/src/test-runner-core
+  (:import-from #:cl-mcp/src/utils/deadline
                 #:coerce-timeout-seconds)
   (:import-from #:cl-mcp/src/utils/sanitize
                 #:sanitize-error-message)

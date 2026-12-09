@@ -88,3 +88,32 @@
     (ok (equal (uiop:symbol-call '#:sb-introspect '#:function-lambda-list #'cl-mcp:clhs-lookup)
                '(cl-mcp/src/clhs::query &key (cl-mcp/src/clhs::include-content t)
                  cl-mcp/src/clhs::brief)))))
+
+(deftest test-runner-layer-dependencies
+  (let ((backends '("cl-mcp/src/test-runner/rove" "cl-mcp/src/test-runner/fiveam"
+                    "cl-mcp/src/test-runner/prove"))
+        (shared '("cl-mcp/src/test-runner/protocol" "cl-mcp/src/test-runner/printing"
+                  "cl-mcp/src/test-runner/reload" "cl-mcp/src/test-runner/detection"
+                  "cl-mcp/src/test-runner/result" "cl-mcp/src/test-runner/asdf-fallback"))
+        (rove-report "cl-mcp/src/test-runner/rove-report")
+        (facade (%system-dependencies "cl-mcp/src/test-runner-core")))
+    (dolist (backend backends)
+      (testing backend
+        (ok (member backend facade :test #'equal) "the facade loads it")
+        (ok (null (intersection (remove backend backends :test #'equal)
+                                (%system-dependencies backend) :test #'equal))
+            "a backend never loads another backend")))
+    (dolist (part shared)
+      (testing part
+        (ok (member part facade :test #'equal) "the facade loads it")
+        (ok (null (intersection backends (%system-dependencies part) :test #'equal))
+            "a shared part never loads a backend")
+        (ok (not (member rove-report (%system-dependencies part) :test #'equal))
+            "a shared part never loads Rove's report helpers")))
+    (testing rove-report
+      (ok (member rove-report facade :test #'equal) "the facade loads it")
+      (ok (null (intersection backends (%system-dependencies rove-report) :test #'equal))
+          "Rove's report helpers load no backend")
+      (dolist (backend (remove "cl-mcp/src/test-runner/rove" backends :test #'equal))
+        (ok (not (member rove-report (%system-dependencies backend) :test #'equal))
+            "only the Rove backend loads Rove's report helpers")))))
