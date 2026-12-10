@@ -1,0 +1,80 @@
+name: cl-harness compat
+
+# cl-harness (https://github.com/masatoi/cl-harness) drives cl-mcp as the
+# environment of its coding agents and DERIVES verification state from these
+# responses: whether a run is red, green or a mis-scoped call to discard,
+# whether a load failed, whether the clean gate may pass, which cl-spec
+# contract failed and on which shrunk input. Its live compat suite replays a
+# fixed scenario script against this checkout's cl-mcp and checks those
+# derivations through cl-harness's own code.
+#
+# When this job fails, a response cl-harness reads changed shape or meaning.
+# Either the change is a regression here, or cl-harness has to follow (its
+# tests/compat/expectations.lisp) before or together with this change. The
+# step log lists the failing derivation by name: E1, E2, ... for the agent
+# loop and S1, S2, ... for the cl-spec tools (the range grows with
+# cl-harness).
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  cl-harness-compat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      LISP: sbcl-bin/2.5.0
+      CL_HARNESS_REPOSITORY: https://github.com/masatoi/cl-harness.git
+      # Bump deliberately, in its own commit, like CL_SPEC_REVISION.
+      CL_HARNESS_REF: main
+      CL_SPEC_REPOSITORY: https://github.com/masatoi/cl-spec.git
+      # The revision the specs job checks against (ci.yml); the cl-harness
+      # expectations hold on it and on cl-spec main (checked 2026-12-09).
+      CL_SPEC_REVISION: bcce5d5c0fd8c138e2b278b1eb4e07a37a4c7325 # v1.1.1
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Roswell
+        run: |
+          curl -L https://raw.githubusercontent.com/roswell/roswell/master/scripts/install-for-ci.sh | sh
+          echo "$HOME/.roswell/bin" >> "$GITHUB_PATH"
+
+      # The server under test, and every worker it spawns, must be this
+      # checkout: the suite pins it through CL_SOURCE_REGISTRY, and no other
+      # copy may be on the search path.
+      - name: No other cl-mcp is installed
+        run: |
+          ! ls -d "$HOME"/.roswell/local-projects/*/cl-mcp 2>/dev/null
+
+      - name: Fetch cl-harness and cl-spec
+        run: |
+          git clone --quiet "$CL_HARNESS_REPOSITORY" "$RUNNER_TEMP/cl-harness"
+          git -C "$RUNNER_TEMP/cl-harness" checkout --quiet --detach "$CL_HARNESS_REF"
+          git init --quiet "$RUNNER_TEMP/cl-spec"
+          git -C "$RUNNER_TEMP/cl-spec" fetch --quiet --depth 1 "$CL_SPEC_REPOSITORY" "$CL_SPEC_REVISION"
+          git -C "$RUNNER_TEMP/cl-spec" checkout --quiet --detach FETCH_HEAD
+          echo "cl-harness $(git -C "$RUNNER_TEMP/cl-harness" rev-parse HEAD)"
+          echo "cl-spec $(git -C "$RUNNER_TEMP/cl-spec" rev-parse HEAD)"
+
+      # Both Lisp steps disable the debugger first. An error that reaches it
+      # otherwise reads EOF from stdin and SBCL exits 0, so the step passes
+      # without having run: a system that is not found, or a run-live.lisp
+      # that CL_HARNESS_REF does not have.
+      - name: Install dependencies
+        env:
+          CL_SOURCE_REGISTRY: '(:source-registry (:directory "${{ github.workspace }}/") (:directory "${{ runner.temp }}/cl-harness/") (:directory "${{ runner.temp }}/cl-spec/") :inherit-configuration)'
+        run: |
+          ros config set dynamic-space-size 4096
+          ros install rove
+          ros run -e '(sb-ext:disable-debugger)' -e '(ql:quickload (list :cl-mcp :cl-spec/check-it :cl-harness/compat) :silent t)' -q
+
+      - name: cl-harness live compat suite
+        env:
+          CL_SOURCE_REGISTRY: '(:source-registry (:directory "${{ runner.temp }}/cl-harness/") :inherit-configuration)'
+          CL_HARNESS_COMPAT_CL_MCP_DIR: ${{ github.workspace }}
+          CL_HARNESS_COMPAT_CL_SPEC_DIR: ${{ runner.temp }}/cl-spec
+        run: ros run -e '(sb-ext:disable-debugger)' --load "$RUNNER_TEMP/cl-harness/tools/compat/run-live.lisp"
