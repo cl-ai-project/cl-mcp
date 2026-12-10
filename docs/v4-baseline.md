@@ -41,9 +41,11 @@ newline.
 | `cl-mcp/compat` | — | inline | 21 | 59,699 | |
 | `cl-mcp/compat` | cl-spec | inline | 27 | 89,552 | |
 
-The roadmap measured the 24-tool pooled catalog at 65,505 bytes at `e22cf9e`, and 30 tools at
-96,018. The same catalogs are now 51 bytes larger. A pooled descriptor is 110 bytes larger
-than its inline one, because it carries `agent_id`.
+Measured the same way at `e22cf9e`, where `cl-mcp` still served all 24 tools, the pooled
+catalog was 65,473 bytes, and 95,986 with cl-spec. The same catalogs are now 83 bytes larger:
+`pool-status` grew by 79 and `lisp-macroexpand` by 4. (The roadmap's 65,505 and 96,018 were
+measured another way.) A pooled descriptor is 109 or 110 bytes larger than its inline one,
+because it carries `agent_id`.
 
 No descriptor declares MCP `annotations` or an `outputSchema` (the `annotations=` and
 `output_schema=` fields of each `TOOLS_LIST` line).
@@ -70,6 +72,10 @@ reported by `asdf:already-loaded-systems`. The line counts are those of their so
 | `cl-mcp` (standard parent) | 91 | 40,013 | eclector, hunchentoot |
 | `cl-mcp/worker` (what a worker loads) | 60 | 24,265 | eclector |
 
+Only systems named `cl-mcp/src/...` are counted; the root systems (`cl-mcp`, `cl-mcp/main`,
+`cl-mcp/worker` and the like) and anything under `ext/` are not. Code moved out of `src/`
+would therefore read as a smaller image here without being one.
+
 Neither image loads the cl-spec adapter, scaffold, HyperSpec or Ironclad systems. The #488
 comment counted 47 worker systems at `78ca020` by another method. Ten of today's 60 come from
 #508, which split the single test-runner file into a facade and ten modules.
@@ -80,7 +86,10 @@ These calls went through one pooled stdio session, with the project root at the 
 the fixtures compiled with their real source namestrings. A call's round trips are the
 requests the proxy sent to the worker while handling it (the proxy's cached `worker-rpc`). The
 pool's own `worker/set-project-root`, sent when it binds a worker, goes around the proxy and is
-not counted. `guard`, `unverified` and `mismatched` count those markers in the reply text.
+not counted, and neither would be a request a later revision sends by another path: such a
+change must move the counter with it, or the figures read low. `guard`, `unverified` and
+`mismatched` count those markers in the reply text, and `scanned` is the number of files
+`code-find-references` says its source scan read.
 Each call has the opening its reply must have; a reply that does not open that way, or a worker
 call with no round trip counted, is printed as `RPC_ERROR` and fails the run, since several
 tools answer a failure (a missing package, an error in `repl-eval`) without `isError`.
@@ -97,7 +106,7 @@ runs, in the same cache. A difference of a few hundredths of a second is within 
 | `code-find-references` `probe-target` (reached through a macro) | **3** | code-find-references ×3 | 1.63 – 1.64 s | |
 | `code-find-references` `with-probe` (a macro) | 1 | code-find-references | 0.50 – 0.52 s | |
 | `code-find-references` `area` | 1 | code-find-references | 0.53 – 0.55 s | |
-| `code-find-references` `local-time:timestamp-to-unix`, `project_only` false | 1 | code-find-references | 0.46 – 0.47 s | no references; only the project's 321 files were scanned |
+| `code-find-references` `local-time:timestamp-to-unix`, `project_only` false | 1 | code-find-references | 0.46 – 0.47 s | `scanned=321`: only the project's files, not local-time's. The function has no callers, so "no references" is right either way; the measure is what was scanned |
 | `lisp-macroexpand` file form with `sub_form` | 1 | macroexpand | 0.01 – 0.02 s | (already one round trip since #498) |
 
 The first `repl-eval` includes spawning the session's worker, because the server started with
@@ -107,7 +116,8 @@ no standby.
 
 Each fixture was given to `lisp-read-file` (collapsed), `lisp-check-parens`, `clgrep-search`
 (`form_types: ["defun"]`) and a dry-run `lisp-edit-form`, in one inline server. The reference
-is what SBCL's `read` returns for the file.
+is what SBCL's `read` returns for the file. A tool's own refusal is a result here; a missing
+reply, a JSON-RPC error, an empty text or a project root that was not set fails the run.
 
 | Input | SBCL `read` | read-file | check-parens | clgrep-search | edit-form |
 |---|---|---|---|---|---|
@@ -139,19 +149,21 @@ script, run on an export of each revision.
 | `ignore-errors` in `src/` | 358 | 350 |
 | `defclass` / `defgeneric` / `restart-case` in `src/` | 7 / 4 / 0 | 8 / 9 / 0 |
 | response builder lines (3 files) | 4,413 | 4,382 |
-| files in `src/` and `ext/` that handle `#\|` next to `#\#` | 12 | 12 |
+| files in `src/` and `ext/` containing both `#\|` and `#\#` | 12 | 12 |
+| cl-spec adapter lines (`spec-*.lisp` files under `src/`) | 8,288 | 8,413 |
 
 The RFC's own text gives some of these differently, because it counted another way: 358
 `defvar`/`defparameter`, one domain class, 14,634 lines of specs (with `specs.lisp`) and nine
 hand-written lexers (implementations, not files). Those are not comparable with this script's
-output, so they are not used here. The last row counts files that handle `#\|` next to `#\#`,
-a proxy for hand-written lexers; the same twelve files have it at both revisions. The cl-spec
-adapter's 8.3k lines are still under `src/`, and neither image loads them unless the group is
-enabled.
+output, so they are not used here. The `#\|` row counts files that contain both character
+literals anywhere, a proxy for hand-written lexers; the same twelve files have them at both
+revisions. The cl-spec adapter is still under `src/`, and neither image loads it unless the
+group is enabled.
 
 ## CI
 
-Durations are the median of the last 10 successful push runs on `main`.
+Durations are the median of the last 10 successful push runs on `main`, read from `gh run list`
+on 2026-12-10; `run.sh` does not take them.
 
 | Job | Median | Range |
 |---|---:|---|

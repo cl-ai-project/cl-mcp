@@ -95,16 +95,39 @@ def main():
     with open(os.path.join(out_dir, "source-matrix-replies.jsonl"), "wb") as f:
         f.write(raw)
 
+    replies = {}
     for line in raw.split(b"\n"):
-        if not line.startswith(b"{"):
-            continue
-        reply = json.loads(line)
-        rid = reply.get("id")
-        if not isinstance(rid, int) or rid < 100:
-            continue
+        if line.startswith(b"{"):
+            reply = json.loads(line)
+            if isinstance(reply.get("id"), int):
+                replies[reply["id"]] = reply
+
+    # A tool's own refusal (isError) is part of the matrix; anything else that
+    # keeps a cell from holding the tool's answer fails the run: a missing reply,
+    # a JSON-RPC error (an unknown tool, say), an empty text, or a project root
+    # that was not set.
+    problems = []
+    for rid, request in sorted(by_id.items()):
+        reply = replies.get(rid)
+        result = (reply or {}).get("result")
+        content = (result or {}).get("content") if isinstance(result, dict) else None
+        text = (content or [{}])[0].get("text", "") if content else ""
+        if reply is None:
+            problems.append(f"{rid}: no reply")
+        elif "error" in reply:
+            problems.append(f"{rid}: JSON-RPC error {reply['error'].get('message')}")
+        elif rid > 0 and not text.strip():
+            problems.append(f"{rid}: empty text")
+        elif rid == 1 and result.get("isError"):
+            problems.append(f"1: project root not set: {text[:120]}")
+    for problem in problems:
+        print(f"SOURCE_ERROR {problem}")
+
+    for rid in sorted(r for r in by_id if r >= 100 and r in replies):
+        reply = replies[rid]
         params = by_id[rid]["params"]
         args = params["arguments"]
-        result = reply.get("result", {})
+        result = reply.get("result") or {}
         text = (result.get("content") or [{}])[0].get("text", "")
         lines = [l for l in text.splitlines() if l.strip()]
         summary = " / ".join(lines[:3])[:240]
@@ -114,6 +137,8 @@ def main():
         print(f"SOURCE {params['name']} {args.get('path') or args.get('file_path')} "
               f"{args.get('form_name') or args.get('pattern') or '-'} "
               f"error={bool(result.get('isError'))}{extra} :: {summary}")
+    if problems:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

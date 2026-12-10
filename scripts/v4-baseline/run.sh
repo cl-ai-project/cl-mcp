@@ -25,10 +25,13 @@ mkdir -p "$OUT/src" "$OUT/cache" "$OUT/worker-cache"
 git -C "$REPO" archive "$REV" | tar -x -C "$OUT/src"
 export XDG_CACHE_HOME="$OUT/cache"
 export CL_SOURCE_REGISTRY="(:source-registry (:directory \"$OUT/src/\") :inherit-configuration)"
+# No server or worker setting is inherited: an MCP_PROJECT_ROOT, a log level,
+# a worker init hook or an output translation would change what is measured.
 # No standby worker anywhere, so a timed call does not share the machine with
-# one spawning; and no inherited root, which would change what is measured.
+# one spawning.
+for v in $(compgen -e | grep -E '^(MCP_|CL_MCP_)' || true); do unset "$v"; done
+unset ASDF_OUTPUT_TRANSLATIONS
 export CL_MCP_WORKER_POOL_WARMUP=0
-unset MCP_PROJECT_ROOT
 
 lisp() { ros run -e '(sb-ext:disable-debugger)' -e '(setf *print-right-margin* 100000)' "$@" < /dev/null; }
 
@@ -36,7 +39,12 @@ lisp() { ros run -e '(sb-ext:disable-debugger)' -e '(setf *print-right-margin* 1
   echo "REVISION $(git -C "$REPO" rev-parse "$REV") $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "LISP $(ros run -e '(princ (lisp-implementation-version))' -e '(uiop:quit)' < /dev/null)"
   # Compile once so the timings below do not include the parent's own build.
-  lisp -e '(asdf:load-system "cl-mcp")' -e '(format t "~&SOURCE ~A~%" (asdf:system-source-directory "cl-mcp"))' -e '(uiop:quit)' 2>/dev/null | grep '^SOURCE'
+  source=$(lisp -e '(asdf:load-system "cl-mcp")' -e '(format t "~&SOURCE ~A~%" (asdf:system-source-directory "cl-mcp"))' -e '(uiop:quit)' 2>/dev/null | grep '^SOURCE')
+  echo "$source"
+  if [ "$source" != "SOURCE $OUT/src/" ]; then
+    echo "cl-mcp was not loaded from $OUT/src/" >&2
+    exit 1
+  fi
   python3 -I "$HERE/static.py" "$OUT/src"
   python3 -I "$HERE/tools-list.py" "$OUT"
   CLOSURE_SYSTEM=cl-mcp lisp -l "$HERE/load-closure.lisp" 2>/dev/null | grep '^CLOSURE'

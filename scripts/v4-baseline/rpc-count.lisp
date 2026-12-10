@@ -128,6 +128,17 @@ a revision that rewords these openings makes the script fail, not mismeasure."
         for found = (search needle haystack :start2 start)
         while found count t))
 
+(defun scanned-files (text)
+  "The N of code-find-references' \"source scan: N files\" in TEXT, or - when absent."
+  (let* ((marker "source scan: ")
+         (start (search marker text)))
+    (if start
+        (let ((digits-start (+ start (length marker))))
+          (subseq text digits-start
+                  (or (position-if-not #'digit-char-p text :start digits-start)
+                      (length text))))
+        "-")))
+
 (defun reply-texts (replies)
   "A table from each reply id in REPLIES, one JSON object per line, to (TEXT . ERROR-P).
 ERROR-P is true for a JSON-RPC error and for a tool result with isError true."
@@ -181,13 +192,14 @@ Exit with status 1 when any call failed or went uncounted, 0 otherwise."
               for (text . error-p) = (gethash id texts (cons nil t))
               for rpcs = (reverse (gethash id *rpcs*))
               do (format t "~&RPC ~D ~A ~A rpcs=~D~{ ~A~} ~,2Fs guard=~D unverified=~D ~
-                            mismatched=~D~%"
+                            mismatched=~D scanned=~A~%"
                          id tool (call-label arguments)
                          (length rpcs) rpcs
                          (gethash id *elapsed* -1)
                          (count-substring "[guard:" (or text ""))
                          (count-substring "[unverified" (or text ""))
-                         (count-substring "[mismatched" (or text "")))
+                         (count-substring "[mismatched" (or text ""))
+                         (scanned-files (or text "")))
                  ;; A failed call must not pass for a measurement: its RPC count
                  ;; and time describe the failure, not the tool.  Every call but
                  ;; fs-set-project-root runs in the worker, so zero RPCs there

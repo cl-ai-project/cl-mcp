@@ -1,9 +1,10 @@
-"""Static counts over a cl-mcp source tree, as RFC #486 took them at e22cf9e.
+"""Static counts over a cl-mcp source tree, for the rows of RFC #486's table.
 
 Usage: python3 -I static.py SOURCE_DIR
 
 Plain text counts, not a parse: a form split over lines or a name inside a
-string or comment counts as the text says. Compare a revision only with
+string or comment counts as the text says. The RFC's own figures were taken
+another way, so they are not comparable with this script's. Compare a revision only with
 another counted by this same script.
 """
 import os
@@ -44,12 +45,16 @@ def main():
             }
             line += " " + " ".join(f"{k}={v}" for k, v in counts.items())
         print(line)
+    adapter = sorted(p for p in lisp_files(root, "src")
+                     if os.path.basename(p).startswith("spec-"))
+    print("STATIC spec_adapter files=%d loc=%d" % (
+        len(adapter), sum(read(p).count("\n") for p in adapter)))
     builders = sorted(p for p in lisp_files(root, "src") if "response-builders" in p)
     print("STATIC response_builders loc=%d files=%s" % (
         sum(read(p).count("\n") for p in builders),
         ",".join(os.path.relpath(p, root) for p in builders)))
-    # Files that handle the #| block comment character themselves: each is a
-    # hand-written scan that a shared lexer would replace.
+    # Files that contain both #\| and #\# anywhere: a proxy for a hand-written
+    # scan of block comments that a shared lexer would replace.
     scanners = []
     for p in list(lisp_files(root, "src")) + list(lisp_files(root, "ext")):
         text = read(p)
