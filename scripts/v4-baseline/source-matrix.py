@@ -105,7 +105,11 @@ def main():
     # A tool's own refusal (isError) is part of the matrix; anything else that
     # keeps a cell from holding the tool's answer fails the run: a missing reply,
     # a JSON-RPC error (an unknown tool, say), an empty text, or a project root
-    # that was not set.
+    # that was not set.  The controls -- every call on crlf.lisp, and the
+    # definitions after each fixture's tricky one -- must succeed, so a call the
+    # tools refuse for its arguments (a parameter renamed, say) fails the run
+    # instead of reading as a disagreement.
+    controls = {"after-feature", "after-bracket", "crlf-two"}
     problems = []
     for rid, request in sorted(by_id.items()):
         reply = replies.get(rid)
@@ -120,6 +124,11 @@ def main():
             problems.append(f"{rid}: empty text")
         elif rid == 1 and result.get("isError"):
             problems.append(f"1: project root not set: {text[:120]}")
+        elif rid >= 100 and result.get("isError"):
+            args = request["params"]["arguments"]
+            if (args.get("path") or args.get("file_path")) == "crlf.lisp" or \
+                    args.get("form_name") in controls or args.get("pattern") in controls:
+                problems.append(f"{rid}: control call refused: {text[:120]}")
     for problem in problems:
         print(f"SOURCE_ERROR {problem}")
 

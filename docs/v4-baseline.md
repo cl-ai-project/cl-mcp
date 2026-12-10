@@ -41,7 +41,8 @@ newline.
 | `cl-mcp/compat` | — | inline | 21 | 59,699 | |
 | `cl-mcp/compat` | cl-spec | inline | 27 | 89,552 | |
 
-Measured the same way at `e22cf9e`, where `cl-mcp` still served all 24 tools, the pooled
+Measured with the same request and environment at `e22cf9e` (`run.sh` itself stops there,
+since that revision has no `cl-mcp/compat`), where `cl-mcp` still served all 24 tools, the pooled
 catalog was 65,473 bytes, and 95,986 with cl-spec. The same catalogs are now 83 bytes larger:
 `pool-status` grew by 79 and `lisp-macroexpand` by 4. (The roadmap's 65,505 and 96,018 were
 measured another way.) A pooled descriptor is 109 or 110 bytes larger than its inline one,
@@ -57,7 +58,7 @@ The workers had a FASL cache of their own, empty before the first spawn.
 
 | Cache | Seconds |
 |---|---:|
-| cold (first spawn) | 8.59 |
+| cold (first spawn), one sample; other runs gave 8.66 – 8.84 | 8.59 |
 | warm (five spawns) | 2.48 – 2.54 |
 
 The FASLs of the Quicklisp dependencies were compiled in that first spawn as well.

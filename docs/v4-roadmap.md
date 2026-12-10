@@ -8,7 +8,8 @@ implementation and compatibility decisions. [RFC #486](https://github.com/cl-ai-
 [v4 baseline](v4-baseline.md) records what the remaining phases are measured against, at
 `2bab96b`: catalog sizes, worker startup, image load sets, worker round trips per call, source
 tool disagreements, static counts and CI times. `scripts/v4-baseline/run.sh` repeats it for
-any revision.
+`2bab96b` and later revisions; an earlier one, without `cl-mcp/compat`, makes it stop with an
+error.
 
 ## Phase 0 · v3 fixes
 
