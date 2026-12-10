@@ -53,10 +53,14 @@ def main():
             f.write(text)
 
     truth = subprocess.run(
-        ["ros", "run", "-e",
-         "(dolist (f (directory \"*.lisp\")) (with-open-file (s f) (format t \"~&TRUTH ~A:~{ ~S~}~%\" "
-         "(file-namestring f) (loop for x = (read s nil :eof) until (eq x :eof) "
-         "collect (if (consp x) (list (car x) (if (consp (cdr x)) (cadr x))) x)))))",
+        # A file the reader refuses (unbalanced.lisp) prints the forms read
+        # before it and the error; any other failure exits non-zero.
+        ["ros", "run", "-e", "(sb-ext:disable-debugger)", "-e", "(setf *print-pretty* nil)", "-e",
+         "(dolist (f (directory \"*.lisp\")) (with-open-file (s f) (let (forms) "
+         "(handler-case (loop for x = (read s nil :eof) until (eq x :eof) "
+         "do (push (if (consp x) (list (car x) (if (consp (cdr x)) (cadr x))) x) forms)) "
+         "(error (e) (push (list :read-error (type-of e)) forms))) "
+         "(format t \"~&TRUTH ~A:~{ ~S~}~%\" (file-namestring f) (reverse forms)))))",
          "-e", "(uiop:quit)"],
         cwd=proj, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         check=True).stdout.decode()
@@ -84,7 +88,7 @@ def main():
     by_id = {r["id"]: r for r in requests if "id" in r}
 
     raw = subprocess.run(
-        ["ros", "run", "-e", "(sb-ext:disable-debugger)", "-e", '(asdf:load-system "cl-mcp")',
+        ["ros", "run", "-e", "(sb-ext:disable-debugger)", "-e", "(setf *print-pretty* nil)", "-e", '(asdf:load-system "cl-mcp")',
          "-e", "(cl-mcp:run :transport :stdio :worker-pool nil)", "-e", "(uiop:quit)"],
         input=("\n".join(json.dumps(r) for r in requests) + "\n").encode(),
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True).stdout

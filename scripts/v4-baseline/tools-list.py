@@ -31,6 +31,9 @@ REQUESTS = "\n".join(json.dumps(r) for r in [
 
 def measure(system, groups, pool, out_dir):
     env = dict(os.environ, MCP_ENABLE_TOOL_GROUPS=groups, CL_MCP_WORKER_POOL_WARMUP="0")
+    # fs-set-project-root's descriptor names the starting root, so an inherited
+    # MCP_PROJECT_ROOT would change the byte count.
+    env.pop("MCP_PROJECT_ROOT", None)
     command = ["ros", "run", "-e", "(sb-ext:disable-debugger)",
                "-e", f'(asdf:load-system "{system}")',
                "-e", f"(cl-mcp:run :transport :stdio :worker-pool {pool})",
@@ -48,7 +51,10 @@ def measure(system, groups, pool, out_dir):
     top = ", ".join(f"{n} {b}" for b, n in sizes[:5])
     pool_label = "pooled" if pool == "t" else "inline"
     print(f"TOOLS_LIST {system} groups={groups or '-'} {pool_label} "
-          f"tools={len(tools)} bytes={len(line)} largest: {top}", flush=True)
+          f"tools={len(tools)} bytes={len(line)} "
+          f"annotations={sum(1 for t in tools if t.get('annotations'))} "
+          f"output_schema={sum(1 for t in tools if t.get('outputSchema'))} largest: {top}",
+          flush=True)
 
 
 def main():

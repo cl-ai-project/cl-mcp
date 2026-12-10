@@ -15,10 +15,20 @@ OUT=$(realpath -m "${2:?output directory}")
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(git -C "$HERE" rev-parse --show-toplevel)
 
+# git archive stamps every file with the commit time, so FASLs left from an
+# earlier run would look newer than the sources and be loaded as they are.
+if [ -e "$OUT" ] && [ -n "$(ls -A "$OUT")" ]; then
+  echo "$OUT is not empty: give a new directory for each run" >&2
+  exit 2
+fi
 mkdir -p "$OUT/src" "$OUT/cache" "$OUT/worker-cache"
 git -C "$REPO" archive "$REV" | tar -x -C "$OUT/src"
 export XDG_CACHE_HOME="$OUT/cache"
 export CL_SOURCE_REGISTRY="(:source-registry (:directory \"$OUT/src/\") :inherit-configuration)"
+# No standby worker anywhere, so a timed call does not share the machine with
+# one spawning; and no inherited root, which would change what is measured.
+export CL_MCP_WORKER_POOL_WARMUP=0
+unset MCP_PROJECT_ROOT
 
 lisp() { ros run -e '(sb-ext:disable-debugger)' -e '(setf *print-right-margin* 100000)' "$@" < /dev/null; }
 

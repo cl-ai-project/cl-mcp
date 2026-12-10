@@ -25,7 +25,7 @@ def read(path):
 
 def main():
     root = sys.argv[1]
-    for sub in ("src", "ext", "tests", "specs"):
+    for sub in ("src", "ext", "tests", "specs"):  # specs/ only; the root specs.lisp is not in it
         files = list(lisp_files(root, sub))
         texts = [read(p) for p in files]
         loc = sum(t.count("\n") for t in texts)
@@ -56,7 +56,7 @@ def main():
         n = text.count("#\\|")
         if n and "#\\#" in text:
             scanners.append(f"{os.path.relpath(p, root)}:{n}")
-    print(f"STATIC block_comment_scanners files={len(scanners)} {' '.join(scanners)}")
+    print(f"STATIC block_comment_scanners src+ext files={len(scanners)} {' '.join(scanners)}")
 
 
 if __name__ == "__main__":

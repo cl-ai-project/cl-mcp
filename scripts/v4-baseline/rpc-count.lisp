@@ -74,27 +74,42 @@
           (uiop:native-namestring (merge-pathnames fasl *out*))))
 
 (defun measured-calls ()
-  "(id tool arguments) for each measured call, in order."
+  "(id tool arguments expected) for each measured call, in order.
+EXPECTED is how the reply text of a successful call starts.  Several tools
+answer a failure (a package that does not exist, an error in repl-eval)
+without isError, so the opening is what tells a measurement from a failure;
+a revision that rewords these openings makes the script fail, not mismeasure."
   (list
-   (list 10 "fs-set-project-root" (obj "path" (uiop:native-namestring *root*)))
-   (list 11 "repl-eval" (obj "code" "(+ 1 2)"))
+   (list 10 "fs-set-project-root" (obj "path" (uiop:native-namestring *root*))
+         "Project root set to")
+   (list 11 "repl-eval" (obj "code" "(+ 1 2)") "3")
    (list 12 "repl-eval"
          (obj "code" (format nil "(progn ~A ~A :ok)"
                              (compile-form "clos-fixture.lisp" "clos-fixture.fasl")
                              (compile-form "xref-via-macro/fixture.lisp" "xref-fixture.fasl"))
-              "timeout_seconds" 300))
-   (list 13 "load-system" (obj "system" "local-time" "timeout_seconds" 300))
-   (list 20 "clos-describe" (obj "symbol" "cl-mcp-clos-fixture::shape"))
-   (list 21 "clos-describe" (obj "symbol" "cl-mcp-clos-fixture::area"))
-   (list 22 "clos-describe" (obj "symbol" "local-time:timestamp"))
-   (list 30 "code-find-references" (obj "symbol" "cl-mcp-via-macro-fixture::probe-target"))
-   (list 31 "code-find-references" (obj "symbol" "cl-mcp-via-macro-fixture::with-probe"))
-   (list 32 "code-find-references" (obj "symbol" "cl-mcp-clos-fixture::area"))
+              "timeout_seconds" 300)
+         ":ok")
+   (list 13 "load-system" (obj "system" "local-time" "timeout_seconds" 300)
+         "System local-time loaded successfully")
+   (list 20 "clos-describe" (obj "symbol" "cl-mcp-clos-fixture::shape")
+         "Class CL-MCP-CLOS-FIXTURE:SHAPE")
+   (list 21 "clos-describe" (obj "symbol" "cl-mcp-clos-fixture::area")
+         "Generic function CL-MCP-CLOS-FIXTURE:AREA")
+   (list 22 "clos-describe" (obj "symbol" "local-time:timestamp")
+         "Class LOCAL-TIME:TIMESTAMP")
+   (list 30 "code-find-references" (obj "symbol" "cl-mcp-via-macro-fixture::probe-target")
+         "CL-MCP-VIA-MACRO-FIXTURE::PROBE-TARGET (function)")
+   (list 31 "code-find-references" (obj "symbol" "cl-mcp-via-macro-fixture::with-probe")
+         "CL-MCP-VIA-MACRO-FIXTURE::WITH-PROBE (macro)")
+   (list 32 "code-find-references" (obj "symbol" "cl-mcp-clos-fixture::area")
+         "CL-MCP-CLOS-FIXTURE:AREA (generic-function)")
    (list 33 "code-find-references"
-         (obj "symbol" "local-time:timestamp-to-unix" "project_only" yason:false))
+         (obj "symbol" "local-time:timestamp-to-unix" "project_only" yason:false)
+         "LOCAL-TIME:TIMESTAMP-TO-UNIX (function)")
    (list 40 "lisp-macroexpand"
          (obj "path" "tests/fixtures/xref-via-macro/fixture.lisp" "form_type" "defun"
-              "form_name" "probe-macro-caller" "sub_form" "with-probe"))))
+              "form_name" "probe-macro-caller" "sub_form" "with-probe")
+         "lisp-macroexpand (")))
 
 (defun request-line (object)
   "OBJECT encoded as one JSON line."
@@ -114,7 +129,8 @@
         while found count t))
 
 (defun reply-texts (replies)
-  "A table from each reply id in REPLIES, one JSON object per line, to its text."
+  "A table from each reply id in REPLIES, one JSON object per line, to (TEXT . ERROR-P).
+ERROR-P is true for a JSON-RPC error and for a tool result with isError true."
   (let ((texts (make-hash-table)))
     (with-input-from-string (stream replies)
       (loop for line = (read-line stream nil)
@@ -123,13 +139,19 @@
                              (ignore-errors (yason:parse line)))
             for result = (and reply (gethash "result" reply))
             for content = (and (hash-table-p result) (gethash "content" result))
+            when (and reply (gethash "error" reply))
+              do (setf (gethash (gethash "id" reply) texts)
+                       (cons (princ-to-string (gethash "message" (gethash "error" reply) ""))
+                             t))
             when (and content (plusp (length content)))
               do (setf (gethash (gethash "id" reply) texts)
-                       (gethash "text" (elt content 0) ""))))
+                       (cons (gethash "text" (elt content 0) "")
+                             (eq (gethash "isError" result) t)))))
     texts))
 
 (defun main ()
-  "Run the measured calls through one stdio session and print one RPC line each."
+  "Run the measured calls through one stdio session and print one RPC line each.
+Exit with status 1 when any call failed or went uncounted, 0 otherwise."
   (install-counters)
   (let* ((calls (measured-calls))
          (lines (append
@@ -140,7 +162,7 @@
                                            "clientInfo" (obj "name" "v4-baseline"
                                                              "version" "0"))))
                        (request-line (obj "jsonrpc" "2.0" "method" "notifications/initialized")))
-                 (loop for (id tool arguments) in calls
+                 (loop for (id tool arguments nil) in calls
                        collect (request-line
                                 (obj "jsonrpc" "2.0" "id" id "method" "tools/call"
                                      "params" (obj "name" tool "arguments" arguments))))))
@@ -153,17 +175,39 @@
       (with-open-file (stream (merge-pathnames "rpc-replies.jsonl" *out*)
                               :direction :output :if-exists :supersede)
         (write-string replies stream))
-      (let ((texts (reply-texts replies)))
-        (loop for (id tool arguments) in calls
-              for text = (gethash id texts "")
+      (let ((texts (reply-texts replies))
+            (ok t))
+        (loop for (id tool arguments expected) in calls
+              for (text . error-p) = (gethash id texts (cons nil t))
+              for rpcs = (reverse (gethash id *rpcs*))
               do (format t "~&RPC ~D ~A ~A rpcs=~D~{ ~A~} ~,2Fs guard=~D unverified=~D ~
                             mismatched=~D~%"
                          id tool (call-label arguments)
-                         (length (gethash id *rpcs*)) (reverse (gethash id *rpcs*))
+                         (length rpcs) rpcs
                          (gethash id *elapsed* -1)
-                         (count-substring "[guard:" text)
-                         (count-substring "[unverified" text)
-                         (count-substring "[mismatched" text)))))))
+                         (count-substring "[guard:" (or text ""))
+                         (count-substring "[unverified" (or text ""))
+                         (count-substring "[mismatched" (or text "")))
+                 ;; A failed call must not pass for a measurement: its RPC count
+                 ;; and time describe the failure, not the tool.  Every call but
+                 ;; fs-set-project-root runs in the worker, so zero RPCs there
+                 ;; means the counter missed it.
+                 (cond (error-p
+                        (setf ok nil)
+                        (format t "~&RPC_ERROR ~D ~A: ~A~%" id tool
+                                (if text
+                                    (subseq text 0 (min 200 (length text)))
+                                    "no reply")))
+                       ((not (and text (eql 0 (search expected text))))
+                        (setf ok nil)
+                        (format t "~&RPC_ERROR ~D ~A: expected a reply starting ~S, got ~S~%"
+                                id tool expected
+                                (subseq text 0 (min 200 (length text)))))
+                       ((and (null rpcs) (string/= tool "fs-set-project-root"))
+                        (setf ok nil)
+                        (format t "~&RPC_ERROR ~D ~A: no worker RPC was counted~%"
+                                id tool))))
+        (uiop:quit (if ok 0 1))))))
 
 (main)
 
