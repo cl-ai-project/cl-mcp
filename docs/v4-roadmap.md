@@ -5,6 +5,11 @@ uses v3.3.0 at `e22cf9e` as its baseline. The phases below give maintainers a wa
 each migration against the clients and Lisp programs that use v3 today. The RFC tracks
 implementation and compatibility decisions. [RFC #486](https://github.com/cl-ai-project/cl-mcp/issues/486)
 
+[v4 baseline](v4-baseline.md) records what the remaining phases are measured against, at
+`2bab96b`: catalog sizes, worker startup, image load sets, worker round trips per call, source
+tool disagreements, static counts and CI times. `scripts/v4-baseline/run.sh` repeats it for
+any revision.
+
 ## Phase 0 · v3 fixes
 
 The HTTP transport caps POST payloads at 16 MiB and returns a JSON error for malformed UTF-8.

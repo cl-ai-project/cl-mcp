@@ -1,0 +1,116 @@
+"""Run the source tools on inputs where their readers are known to disagree.
+
+Usage: python3 -I source-matrix.py OUT_DIR
+
+Writes small fixture files to OUT_DIR/proj, then sends lisp-read-file,
+lisp-check-parens, clgrep-search and a dry-run lisp-edit-form to one inline
+stdio server, and prints one line per call with the first line of its text.
+The reader's own view of each fixture (the "truth" a unified source layer
+should agree with) is printed first, from a plain SBCL READ.
+CL_SOURCE_REGISTRY and XDG_CACHE_HOME come from the caller's environment.
+"""
+import json
+import os
+import subprocess
+import sys
+
+FIXTURES = {
+    # #420: a definition inside a true feature expression's PROGN.
+    "feature.lisp": "(in-package #:cl-user)\n\n#+sbcl\n(progn\n  (defun inner-active () 1))\n\n"
+                    "#-sbcl\n(defun inner-inactive () 2)\n\n(defun after-feature () 3)\n",
+    # [ and ] are constituents: FOO[1] is one symbol.
+    "bracket.lisp": "(in-package #:cl-user)\n\n(defun foo[1] () 1)\n\n(defun after-bracket () 2)\n",
+    # #| inside a token does not open a comment: FOO#|bar| is one symbol.
+    "hashbar.lisp": "(in-package #:cl-user)\n\n(defun hash-in-symbol () 'foo#|bar|)\n\n"
+                    "(defun after-hashbar () 2)\n",
+    # #394: CRLF line endings.
+    "crlf.lisp": "(in-package #:cl-user)\r\n\r\n(defun crlf-one () 1)\r\n\r\n"
+                 "(defun crlf-two ()\r\n  2)\r\n",
+    # A genuinely broken file, for contrast.
+    "unbalanced.lisp": "(in-package #:cl-user)\n\n(defun before-unbalanced () 1)\n\n"
+                       "(defun unbalanced () (list 1 2)\n\n(defun after-unbalanced () 3)\n",
+}
+
+TARGETS = [  # (file, defun name)
+    ("feature.lisp", "inner-active"), ("feature.lisp", "after-feature"),
+    ("bracket.lisp", "foo[1]"), ("bracket.lisp", "after-bracket"),
+    ("hashbar.lisp", "after-hashbar"), ("crlf.lisp", "crlf-two"),
+    ("unbalanced.lisp", "after-unbalanced"),
+]
+
+
+def call(i, name, arguments):
+    return {"jsonrpc": "2.0", "id": i, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments}}
+
+
+def main():
+    out_dir = os.path.abspath(sys.argv[1])
+    proj = os.path.join(out_dir, "proj")
+    os.makedirs(proj, exist_ok=True)
+    for name, text in FIXTURES.items():
+        with open(os.path.join(proj, name), "w", newline="") as f:
+            f.write(text)
+
+    truth = subprocess.run(
+        ["ros", "run", "-e",
+         "(dolist (f (directory \"*.lisp\")) (with-open-file (s f) (format t \"~&TRUTH ~A:~{ ~S~}~%\" "
+         "(file-namestring f) (loop for x = (read s nil :eof) until (eq x :eof) "
+         "collect (if (consp x) (list (car x) (if (consp (cdr x)) (cadr x))) x)))))",
+         "-e", "(uiop:quit)"],
+        cwd=proj, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        check=True).stdout.decode()
+    print("".join(l + "\n" for l in truth.splitlines() if l.startswith("TRUTH")), end="")
+
+    requests = [
+        {"jsonrpc": "2.0", "id": 0, "method": "initialize",
+         "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+                    "clientInfo": {"name": "v4-baseline", "version": "0"}}},
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        call(1, "fs-set-project-root", {"path": proj + "/"}),
+    ]
+    i = 100
+    for name in FIXTURES:
+        requests.append(call(i, "lisp-read-file", {"path": name, "collapsed": True})); i += 1
+        requests.append(call(i, "lisp-check-parens", {"path": name})); i += 1
+    for name, target in TARGETS:
+        pattern = target.replace("[", "\\[").replace("]", "\\]")
+        requests.append(call(i, "clgrep-search",
+                             {"pattern": pattern, "path": name, "form_types": ["defun"]})); i += 1
+        requests.append(call(i, "lisp-edit-form",
+                             {"file_path": name, "form_type": "defun", "form_name": target,
+                              "operation": "replace", "dry_run": True,
+                              "content": f"(defun {target} () :edited)"})); i += 1
+    by_id = {r["id"]: r for r in requests if "id" in r}
+
+    raw = subprocess.run(
+        ["ros", "run", "-e", "(sb-ext:disable-debugger)", "-e", '(asdf:load-system "cl-mcp")',
+         "-e", "(cl-mcp:run :transport :stdio :worker-pool nil)", "-e", "(uiop:quit)"],
+        input=("\n".join(json.dumps(r) for r in requests) + "\n").encode(),
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True).stdout
+    with open(os.path.join(out_dir, "source-matrix-replies.jsonl"), "wb") as f:
+        f.write(raw)
+
+    for line in raw.split(b"\n"):
+        if not line.startswith(b"{"):
+            continue
+        reply = json.loads(line)
+        rid = reply.get("id")
+        if not isinstance(rid, int) or rid < 100:
+            continue
+        params = by_id[rid]["params"]
+        args = params["arguments"]
+        result = reply.get("result", {})
+        text = (result.get("content") or [{}])[0].get("text", "")
+        lines = [l for l in text.splitlines() if l.strip()]
+        summary = " / ".join(lines[:3])[:240]
+        extra = ""
+        if params["name"] == "lisp-edit-form" and isinstance(result.get("preview"), str):
+            extra = " preview=" + ("CRLF" if "\r\n" in result["preview"] else "LF")
+        print(f"SOURCE {params['name']} {args.get('path') or args.get('file_path')} "
+              f"{args.get('form_name') or args.get('pattern') or '-'} "
+              f"error={bool(result.get('isError'))}{extra} :: {summary}")
+
+
+if __name__ == "__main__":
+    main()
