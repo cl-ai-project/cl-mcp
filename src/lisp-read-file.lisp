@@ -2,6 +2,8 @@
 
 (defpackage #:cl-mcp/src/lisp-read-file
   (:use #:cl)
+  (:import-from #:cl-mcp/src/source-document
+                #:document-nodes #:document-read-error)
   (:import-from #:cl-mcp/src/cst
                 #:parse-top-level-forms
                 #:cst-node
@@ -10,7 +12,8 @@
                 #:cst-node-start
                 #:cst-node-end
                 #:cst-node-start-line
-                #:cst-node-children
+                #:parse-source-document
+                #:wrapper-definitions
                 #:cst-node-end-line
                 #:readtable-unavailable
                 #:readtable-unavailable-origin
@@ -752,14 +755,8 @@ whitespace."
          (child-matched nil))
     (when (and (not expand?) (%wrapper-head-p head))
       (let ((lines
-              (loop for child in (cst-node-children node)
-                    for value = (and (typep child 'cst-node)
-                                     (eq (cst-node-kind child) :expr)
-                                     (cst-node-value child))
-                    when (and (consp value)
-                              (symbolp (car value))
-                              (not (%wrapper-head-p (car value)))
-                              (%definition-names value))
+              (loop for child in (wrapper-definitions node)
+                    when (%definition-names (cst-node-value child))
                       collect (multiple-value-bind (line expanded matched)
                                   (%format-lisp-form child source-text name-scanner
                                                      content-scanner line-width)
@@ -882,45 +879,45 @@ where it stops would read as the whole file. Meta then carries \"unparseable\"
 and, when the diagnosis names it, \"unparseable_from_line\"."
   (multiple-value-bind (source-lines-count comment-lines blank-lines)
       (%line-stats text)
-    (multiple-value-bind (nodes swallowed)
-        (handler-case
-            (parse-top-level-forms text
-                                   :readtable readtable
-                                   :source-path source-path)
-          (error (e)
-            (let ((condition (make-file-unparseable-condition source-path text e
-                                                              :readtable readtable
-                                                              :read-only t)))
-              ;; For a reader-level failure such as an unknown dispatch macro,
-              ;; show the recovered listing above the reason the file cannot parse.
-              (unless (or readtable (file-unparseable-recoverable-p condition))
-                (let ((past (%format-forms-read-past text 0 source-path name-scanner
-                                                     content-scanner
-                                                     (%line-number-width
-                                                      source-lines-count))))
-                  (when past
-                    (let ((meta (make-hash-table :test #'equal)))
-                      (setf (gethash "total_forms" meta) 0
-                            (gethash "expanded_forms" meta) 0
-                            (gethash "comment_lines" meta) comment-lines
-                            (gethash "blank_lines" meta) blank-lines
-                            (gethash "source_lines" meta) source-lines-count
-                            (gethash "unparseable" meta) t
-                            (gethash "forms_read_past" meta) (second past))
-                      ;; Where the parse stopped, when that is known.
-                      (let ((line (or (getf (file-unparseable-diagnosis condition) :line)
-                                      (first (file-unparseable-unreadable-dispatch
-                                              condition)))))
-                        (when line
-                          (setf (gethash "unparseable_from_line" meta) line)))
-                      (return-from %format-lisp-file
-                        (values (format nil "NOTE: the file does not parse as written, so ~
-                                             it is listed read with recovery; why is said ~
-                                             at the end.~%~A~%~%~A~%"
-                                        (first past) (file-unparseable-message condition))
-                                meta))))))
-              (error condition))))
-      (let* ((line-width (%line-number-width source-lines-count))
+    (let ((document
+            (handler-case
+                (parse-source-document text :readtable readtable :source-path source-path)
+              (error (e)
+                (let ((condition (make-file-unparseable-condition source-path text e
+                                                                  :readtable readtable
+                                                                  :read-only t)))
+                  ;; For a reader-level failure such as an unknown dispatch macro,
+                  ;; show the recovered listing above the reason the file cannot parse.
+                  (unless (or readtable (file-unparseable-recoverable-p condition))
+                    (let ((past (%format-forms-read-past text 0 source-path name-scanner
+                                                         content-scanner
+                                                         (%line-number-width
+                                                          source-lines-count))))
+                      (when past
+                        (let ((meta (make-hash-table :test #'equal)))
+                          (setf (gethash "total_forms" meta) 0
+                                (gethash "expanded_forms" meta) 0
+                                (gethash "comment_lines" meta) comment-lines
+                                (gethash "blank_lines" meta) blank-lines
+                                (gethash "source_lines" meta) source-lines-count
+                                (gethash "unparseable" meta) t
+                                (gethash "forms_read_past" meta) (second past))
+                          ;; Where the parse stopped, when that is known.
+                          (let ((line (or (getf (file-unparseable-diagnosis condition) :line)
+                                          (first (file-unparseable-unreadable-dispatch
+                                                  condition)))))
+                            (when line
+                              (setf (gethash "unparseable_from_line" meta) line)))
+                          (return-from %format-lisp-file
+                            (values (format nil "NOTE: the file does not parse as written, so ~
+                                                 it is listed read with recovery; why is said ~
+                                                 at the end.~%~A~%~%~A~%"
+                                            (first past) (file-unparseable-message condition))
+                                    meta))))))
+                  (error condition))))))
+      (let* ((nodes (document-nodes document))
+             (swallowed (document-read-error document))
+             (line-width (%line-number-width source-lines-count))
              (expanded 0)
              (name-matches 0)
              (total-forms 0)

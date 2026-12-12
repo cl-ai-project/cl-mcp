@@ -869,6 +869,54 @@ and the file's text afterwards."
   "A wrapper whose last definition closes it on the same line, with a comment
 above its first definition.")
 
+(deftest lisp-edit-form-inserts-inside-a-conditional-wrapper
+  (let ((prefix (format nil "#+(and)~%#-(or) (progn~%  ;; Keep this comment.~%  (defun s2 () 2)")))
+    (ok (equal (%default-edit (format nil "~A)~%" prefix)
+                              :form-type "defun" :form-name "s2" :operation "insert_after"
+                              :content "(defun s3 () 3)")
+               (format nil "~A~%  (defun s3 () 3))~%" prefix)))))
+
+(deftest lisp-edit-form-refuses-an-inactive-twin-inside-a-wrapper
+  (dolist (source '("#+(and) (progn #-(and) (defun foo () 0) #+(and) (defun foo () 1))"
+                    ;; The reader puts the skipped FOO in BAR's prefix chain.
+                    "#+(and) (progn #+(and) #-(and) (defun foo () 0)
+                                    (defun bar () 3) #+(and) (defun foo () 1))"))
+    (with-temp-file "tests/tmp/edit-wrapped-twin.lisp" source
+      (lambda (path)
+        (let ((failure
+                (handler-case
+                    (progn
+                      (lisp-edit-form :file-path path :form-type "defun" :form-name "foo"
+                                      :operation "replace" :content "#-(and) (defun foo () 2)")
+                      nil)
+                  (error (e) (princ-to-string e)))))
+          (ok (and failure (search "Refusing to replace" failure)))
+          (ok (not (search "form_name" (or failure ""))))
+          (ok (equal source (fs-read-file path))))))))
+
+(deftest lisp-edit-form-protects-a-skipped-sibling-inside-a-wrapper
+  (let ((source "#+(and) (progn #+(and) #+(and) #-(and) (defun off () 0) (defun live () 1))"))
+    (with-temp-file "tests/tmp/edit-skipped-sibling.lisp" source
+      (lambda (path)
+        (dolist (operation '("replace" "delete"))
+          (let ((failure
+                  (handler-case
+                      (progn
+                        (lisp-edit-form :file-path path :form-type "defun" :form-name "live"
+                                        :operation operation
+                                        :content (unless (equal operation "delete")
+                                                   "(defun live () 2)"))
+                        nil)
+                    (error (e) (princ-to-string e)))))
+            (ok (and failure (search "skipped" failure)))
+            (ok (equal source (fs-read-file path))))))))
+  (testing "comments and active feature prefixes are still safe to replace"
+    (let ((prefix "#+(and) (progn #+(and) #| note |# #-(or) "))
+      (ok (equal (concatenate 'string prefix "(defun live () 2))")
+                 (%default-edit (concatenate 'string prefix "(defun live () 1))")
+                                :form-type "defun" :form-name "live" :operation "replace"
+                                :content "(defun live () 2)"))))))
+
 (deftest lisp-edit-form-inserts-and-deletes-inside-a-wrapper
   ;; Review of PR #341.
   (testing "insert_after the last definition stays inside the wrapper, indented"
@@ -4715,6 +4763,29 @@ under a guard fell under, instead of only that some error was signalled."
                             :content "(defun helper () :h)"
                             :guard fresh-guard)
             (ok (search "defun helper" (fs-read-file path)))))))))
+
+(deftest conditional-source-document-guard-and-crlf
+  (let* ((crlf (format nil "~C~%" #\Return))
+         (prefix (format nil ";; 日本語~A#+(and) " crlf))
+         (suffix (format nil "~A#+(or) (defun target () 0)~A" crlf crlf))
+         (before (octets prefix "(defun target () 1)" suffix))
+         (after (octets prefix "(defun target () 2)" suffix)))
+    (with-octet-file "tests/tmp/doc-guard.lisp" before
+      (lambda (path)
+        (let ((guard (%edit-guard-for path "defun" "target")))
+          (flet ((replace-target (dry-run)
+                   (lisp-edit-form :file-path path :operation "replace"
+                                   :form-type "defun" :form-name "target"
+                                   :content "(defun target () 2)"
+                                   :guard guard :dry-run dry-run)))
+            (ok (gethash "would_change" (replace-target t)))
+            (ok (equalp before (file-octets path)))
+            (replace-target nil)
+            (ok (equalp after (file-octets path)))
+            (dolist (dry-run '(t nil))
+              (ok (handler-case (progn (replace-target dry-run) nil)
+                    (edit-guard-conflict-error () t)))
+              (ok (equalp after (file-octets path))))))))))
 
 (deftest lisp-edit-form-guard-applies-to-dry-run-and-guardless-calls
   (testing "dry_run runs the same guard validation as a real write"

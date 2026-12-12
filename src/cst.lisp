@@ -2,6 +2,9 @@
 
 (defpackage #:cl-mcp/src/cst
   (:use #:cl)
+  (:import-from #:cl-mcp/src/source-document
+                #:make-source-document #:document-nodes #:document-read-error
+                #:line-number-at #:make-source-span #:wrapper-name-p)
   (:import-from #:eclector.parse-result
                 #:make-expression-result
                 #:make-skipped-input-result)
@@ -30,6 +33,11 @@
            #:cst-node-start-line
            #:cst-node-end-line
            #:parse-top-level-forms
+           #:parse-source-document
+           #:source-form-child
+           #:source-form-body
+           #:node-span
+           #:wrapper-definitions
            #:text-reached-in-readtable
            #:unterminated-source
            #:stray-right-parenthesis
@@ -61,28 +69,51 @@
   (end-line 1 :type fixnum))
 
 (declaim (type (simple-array fixnum (*)) *line-table*))
-(defvar *line-table* (make-array 1 :element-type 'fixnum :initial-element 1))
+(defvar *line-table* (make-array 1 :element-type 'fixnum :initial-element 0))
 
 (defvar *standard-readtable* (copy-readtable nil)
   "A pristine standard readtable, the reference that a file's active readtable
 is compared against (by macro function) to decide whether ; #| ) and
 whitespace still mean what the structural checks assume. Never modified.")
 
-(defun %build-line-table (text)
-  "Return a vector mapping character offsets in TEXT to 1-based line numbers."
-  (let* ((len (length text))
-         (table (make-array (1+ len) :element-type 'fixnum))
-         (line 1))
-    (loop for i fixnum from 0 below len
-          for ch = (char text i) do
-            (setf (aref table i) line)
-            (when (char= ch #\Newline)
-              (incf line)))
-    (setf (aref table len) line)
-    table))
-
 (defun %pos->line (pos)
-  (aref *line-table* (min pos (1- (length *line-table*)))))
+  (line-number-at *line-table* pos))
+
+(defun source-form-child (node)
+  "Return the child carrying NODE's value at its end, if one exists.
+The end distinguishes a conditional's body from an equal feature expression."
+  (find-if (lambda (child)
+             (and (eq (cst-node-kind child) :expr)
+                  (= (cst-node-end node) (cst-node-end child))
+                  (eq (cst-node-value node) (cst-node-value child))))
+           (cst-node-children node)))
+
+(defun source-form-body (node)
+  "Follow active reader conditionals to the form under their prefixes."
+  (loop for child = (source-form-child node)
+        while child do (setf node child))
+  node)
+
+(defun node-span (node &key body)
+  "Return NODE's exact source range. BODY selects the form under active prefixes."
+  (let ((target (if body (source-form-body node) node)))
+    (make-source-span :start (cst-node-start target) :end (cst-node-end target)
+                      :start-line (cst-node-start-line target)
+                      :end-line (cst-node-end-line target))))
+
+(defun wrapper-definitions (node)
+  "Return direct definition candidates inside an active wrapper, in source order.
+Each child keeps its own feature prefixes. A skipped or opaque node contributes none."
+  (flet ((head (node)
+           (when (and (typep node 'cst-node) (eq (cst-node-kind node) :expr))
+             (let ((value (cst-node-value node)))
+               (and (consp value) (symbolp (car value)) (symbol-name (car value)))))))
+    (let ((wrapper (head node)))
+      (when (and wrapper (wrapper-name-p wrapper))
+        (loop for child in (cst-node-children (source-form-body node))
+              for name = (head child)
+              when (and name (consp (cdr (cst-node-value child))) (not (wrapper-name-p name)))
+                collect child)))))
 
 (defun %in-readtable-form-p (form)
   "Return FORM's IN-READTABLE designator, or NIL if it is not a declaration.
@@ -803,6 +834,32 @@ different object (an uninterned symbol, or NIL) than the parse without RECOVER."
       (when restart
         (invoke-restart restart)))))
 
+(defun parse-source-document (text &key readtable source-path initial-package recover)
+  "Index TEXT and read its CST using the context and recovery of PARSE-TOP-LEVEL-FORMS.
+Preserve skipped input and any partial read error alongside the original text."
+  (check-lisp-nesting text)
+  (make-source-document
+   text :parser
+   (lambda (starts)
+     (let ((*line-table* starts)
+           (*package* *package*)
+           (*recover-reader-errors* recover))
+       (cond
+         (initial-package
+          (call-with-package-context
+           initial-package
+           (lambda ()
+             (%parse-top-level-forms-core text readtable))
+           :source-path source-path))
+         (source-path
+          (call-with-file-package-context
+           source-path
+           (lambda ()
+             (%parse-top-level-forms-core text readtable))
+           :text text))
+         (t
+          (%parse-top-level-forms-core text readtable)))))))
+
 (defun parse-top-level-forms (text &key readtable source-path initial-package recover)
   "Parse TEXT into CST-NODE values. When READTABLE is provided, use that named readtable.
 Unknown package-qualified symbols are handled leniently by creating ephemeral
@@ -817,22 +874,6 @@ Text nested deeper than +MAX-LISP-NESTING+ is refused with an ERROR before
 any reader sees it (see CHECK-LISP-NESTING).
 With RECOVER, the Eclector pass recovers from the reader errors it can
 (*RECOVER-READER-ERRORS*), for a listing that must show what follows them."
-  (check-lisp-nesting text)
-  (let ((*line-table* (%build-line-table text))
-        (*package* *package*)
-        (*recover-reader-errors* recover))
-    (cond
-      (initial-package
-       (call-with-package-context
-        initial-package
-        (lambda ()
-          (%parse-top-level-forms-core text readtable))
-        :source-path source-path))
-      (source-path
-       (call-with-file-package-context
-        source-path
-        (lambda ()
-          (%parse-top-level-forms-core text readtable))
-        :text text))
-      (t
-       (%parse-top-level-forms-core text readtable)))))
+  (let ((doc (parse-source-document text :readtable readtable :source-path source-path
+                                         :initial-package initial-package :recover recover)))
+    (values (document-nodes doc) (document-read-error doc))))

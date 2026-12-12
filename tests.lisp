@@ -26,6 +26,7 @@
   (:import-from #:cl-mcp/tests/repl-error-context-test)
   (:import-from #:cl-mcp/tests/repl-inspect-integration-test)
   (:import-from #:cl-mcp/tests/cst-test)
+  (:import-from #:cl-mcp/tests/source-document-test)
   (:import-from #:cl-mcp/tests/coalton-provider-test)
   (:import-from #:cl-mcp/tests/lisp-read-file-test)
   (:import-from #:cl-mcp/tests/lisp-edit-form-test)

@@ -9,6 +9,9 @@
 
 (defpackage #:cl-mcp/src/code-refs-scan
   (:use #:cl)
+  (:import-from #:cl-mcp/src/source-document
+                #:document-nodes #:document-read-error #:document-text
+                #:document-position #:document-line-bounds)
   (:import-from #:cl-mcp/src/cst
                 #:cst-node-kind
                 #:cst-node-value
@@ -18,6 +21,8 @@
                 #:cst-node-start-line
                 #:cst-node-end-line
                 #:parse-top-level-forms
+                #:parse-source-document
+                #:source-form-body
                 #:%in-package-form-p)
   (:import-from #:cl-mcp/src/package-context
                 #:*package-spec-discovery-cache*)
@@ -103,18 +108,7 @@ keyword, before any file is read."
                  (cst-node-children node)))
 
 (defun %unwrap (node)
-  "Return the innermost node carrying the same value as NODE.  A #+feature or
-#-feature reader conditional's node value is the wrapped form's value, but its
-start/end span the #+/#- prefix too, and its children are the feature
-expression plus the wrapped form -- not the wrapped form's own children.  This
-steps into the child that carries the real token or sub-form, repeating for
-nested conditionals, so positions, tokens and further structural checks (EMIT,
-and anything that reads NODE's own children) see only the wrapped form."
-  (loop for child = (find (cst-node-value node) (cst-node-children node)
-                          :key #'cst-node-value :test #'eq)
-        while child
-        do (setf node child))
-  node)
+  (source-form-body node))
 
 (defun %definer-name-p (name)
   "True when NAME, a head's symbol name, names a DEF... form."
@@ -164,20 +158,12 @@ NODE, once unwrapped (see %UNWRAP), must read as (QUOTE symbol): written 'name o
              (eq (cst-node-value quoted) (cadr value))
              quoted)))))
 
-(defun %line-context (text start)
-  "Return the source line containing START, trimmed and cut to *CONTEXT-WIDTH*."
-  (let* ((newline (position #\Newline text :end start :from-end t))
-         (line-start (if newline (1+ newline) 0))
-         (line-end (or (position #\Newline text :start start) (length text)))
-         (line (string-trim '(#\Space #\Tab #\Return)
-                            (subseq text line-start line-end))))
-    (if (> (length line) *context-width*)
-        (subseq line 0 *context-width*)
-        line)))
-
-(defun %column (text start)
-  "Return the 1-based column of character offset START in TEXT."
-  (- start (or (position #\Newline text :end start :from-end t) -1)))
+(defun %line-context (document line)
+  "Return LINE from DOCUMENT, trimmed and cut to *CONTEXT-WIDTH*."
+  (multiple-value-bind (start end) (document-line-bounds document line)
+    (let ((text (string-trim '(#\Space #\Tab #\Return)
+                             (subseq (document-text document) start end))))
+      (subseq text 0 (min (length text) *context-width*)))))
 
 (defun %first-line (text)
   "Return TEXT's first line, for a one-line error summary."
@@ -448,15 +434,16 @@ lower-case name whenever the head is a symbol."
                                     (%definition-candidates value form-type))))))))
           (values form-type form-name (and framework form-name) framework)))))
 
-(defun %site->ht (site text)
-  "Return the JSON object for SITE, a %COLLECT-SITES plist, in TEXT."
+(defun %site->ht (site document)
+  "Return the JSON object for SITE in DOCUMENT."
   (let ((node (getf site :node)))
-    (make-ht "line" (cst-node-start-line node)
-             "column" (%column text (cst-node-start node))
-             "kind" (getf site :kind)
-             "token" (getf site :token)
-             "context" (%line-context text (cst-node-start node))
-             "shadowed_by" (getf site :shadowed-by))))
+    (multiple-value-bind (line column) (document-position document (cst-node-start node))
+      (make-ht "line" line
+               "column" column
+               "kind" (getf site :kind)
+               "token" (getf site :token)
+               "context" (%line-context document line)
+               "shadowed_by" (getf site :shadowed-by)))))
 
 (defun scan-text (text target-name &key path abs-path (max-sites *max-scan-sites*))
   "Scan TEXT, one file's contents, for sites of TARGET-NAME.
@@ -481,12 +468,13 @@ IN-READTABLE form that switches the parser off Eclector partway through
 and sites found before the switch are still returned in FORMS, but nothing
 from the switch onward is scanned, because the fallback CL reader's nodes
 carry no children to walk.  NIL when there was no such switch."
-  (multiple-value-bind (nodes read-error)
-      (if abs-path
-          (parse-top-level-forms text :source-path (pathname abs-path))
-          (let ((*package* (find-package "COMMON-LISP-USER")))
-            (parse-top-level-forms text)))
-    (let ((forms '())
+  (let ((document (if abs-path
+                      (parse-source-document text :source-path (pathname abs-path))
+                      (let ((*package* (find-package "COMMON-LISP-USER")))
+                        (parse-source-document text)))))
+    (let ((nodes (document-nodes document))
+          (read-error (document-read-error document))
+          (forms '())
           (count 0)
           (truncated nil)
           (index -1)
@@ -534,9 +522,9 @@ later forms were not scanned"
                                      "specializers" (ignore-errors
                                                      (%defmethod-specializer-tokens
                                                       node text in-package))
-                                     "context" (%line-context text (cst-node-start node))
+                                     "context" (%line-context document (cst-node-start-line node))
                                      "sites" (map 'vector
-                                                  (lambda (site) (%site->ht site text))
+                                                  (lambda (site) (%site->ht site document))
                                                   sites))
                             forms))))
                 (let ((designator (%in-package-form-p (cst-node-value node))))

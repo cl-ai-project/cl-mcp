@@ -762,7 +762,10 @@ Inputs:
   its Lisp name `c-strlen` -- or of any other form whose second element is a symbol (FiveAM's
   `(test name …)`). The collapsed view lists the definitions directly inside a wrapper
   (`eval-when`, `progn`, `macrolet`, `let`, `with-upgradability` …) indented under it, and
-  `name_pattern` expands the one that matches (#322). When no name matches, the content opens
+  `name_pattern` expands the one that matches (#322). With the standard CST reader,
+  active feature prefixes on the wrapper also work for reading, editing and patching
+  (#420). For example, `#+sbcl (progn (defun f () 1))` exposes `f` on SBCL.
+  When no name matches, the content opens
   with `NOTE: no definition's name matches name_pattern …`; `meta.name_matches` counts them.
 - `content_pattern` (string, optional): CL-PPCRE regex applied to form bodies; if
   it matches, the full form is expanded. For non-Lisp files, this triggers a
@@ -969,8 +972,11 @@ Input:
   specializers included) as the form replaced or as the content, however its expression is
   spelled (`#-sbcl` and `#+(not sbcl)` alike), or one that cannot be read but starts with
   the same head and name: applying it would take away the definition the server uses and
-  leave two forms under the false condition (#316). The refusal names both lines and the
-  `form_name` that reaches the skipped form. A "not found" listing shows skipped forms with
+  leave two forms under the false condition (#316). The refusal names both lines and,
+  for a top-level skipped form, the `form_name` that reaches it. Inside a wrapper,
+  stacked conditionals can make one source range cover a skipped sibling and the
+  active definition. Both edit and patch refuse that range to preserve the sibling.
+  A "not found" listing shows skipped forms with
   their expressions in front (`#+ecl (defun impl)`). `insert_before`/`insert_after` read their
   content in the
   server: content that is only a form under an expression false there reads as empty and is
@@ -1297,7 +1303,9 @@ Input:
   signature), so `["test"]` keeps a FiveAM project's tests (#322). A hit inside a wrapper
   (`eval-when`, `progn`, `macrolet`, `let`, `locally`, `flet`, `labels`, ASDF's
   `with-upgradability`) is attributed to the definition directly inside it that holds the hit,
-  so `["defclass"]` finds `(eval-when (...) (defclass ...))`. Hits inside an unterminated form
+  so `["defclass"]` finds `(eval-when (...) (defclass ...))`. When several lists share a
+  line, the start of the first regex match selects the list. Search sees both active
+  and inactive feature branches. Hits inside an unterminated form
   bypass the filter.
 - `limit` (positive integer, default `200`): cap on the line hits that pass `form_types`, counted
   **before** hits are grouped by form, so fewer entries than `limit` can come back.

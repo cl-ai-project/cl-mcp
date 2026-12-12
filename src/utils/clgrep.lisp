@@ -2,8 +2,11 @@
 
 (defpackage #:cl-mcp/src/utils/clgrep
   (:use #:cl)
-  (:import-from #:cl-mcp/src/source-lexer
-                #:map-code-characters)
+  (:import-from #:cl-mcp/src/source-document
+                #:make-source-document #:document-list-spans #:document-slice
+                #:document-line-bounds
+                #:span-start #:span-end #:span-start-line #:span-end-line
+                #:span-unterminated-p #:wrapper-name-p)
   (:import-from #:cl-ppcre
                 #:scan
                 #:create-scanner)
@@ -71,11 +74,7 @@
              (uiop:quit 3))))))))
 
 (defstruct toplevel-form
-  "Represents a top-level form with its position and line range.
-UNTERMINATED-P is T when the form was still open at the end of the input
-(a missing \")\", or an unterminated string or block comment inside it): its
-END-POS is then the input length and END-LINE the last line, so that the
-lines it swallowed still belong to a form."
+  "Original SCAN-TOPLEVEL-FORMS result type, retained for existing callers."
   start-pos
   end-pos
   start-line
@@ -83,33 +82,13 @@ lines it swallowed still belong to a form."
   (unterminated-p nil))
 
 (defun scan-toplevel-forms (content)
-  "Return the spans of top-level lists in CONTENT, including any unfinished last list.
-Use the same standard-syntax traversal as delimiter diagnostics and patch checks."
-  (let ((forms nil)
-        (depth 0)
-        start-pos start-line)
-    (flet ((visit (ch idx line col)
-             (declare (ignore col))
-             (case ch
-               (#\(
-                (when (zerop depth)
-                  (setf start-pos idx start-line line))
-                (incf depth))
-               (#\)
-                (when (and (plusp depth) (zerop (decf depth)))
-                  (push (make-toplevel-form :start-pos start-pos :end-pos (1+ idx)
-                                            :start-line start-line :end-line line)
-                        forms))))))
-      (let ((end-line (nth-value 2 (map-code-characters content #'visit))))
-        (when (plusp depth)
-          ;; As for a closed list, END-LINE is the last line holding content.
-          (when (char= (char content (1- (length content))) #\Newline)
-            (decf end-line))
-          (push (make-toplevel-form :start-pos start-pos :end-pos (length content)
-                                    :start-line start-line :end-line end-line
-                                    :unterminated-p t)
-                forms))))
-    (nreverse forms)))
+  "Return standard-syntax list spans, including any unfinished last list."
+  (loop for span in (document-list-spans (make-source-document content))
+        collect (make-toplevel-form :start-pos (span-start span)
+                                    :end-pos (span-end span)
+                                    :start-line (span-start-line span)
+                                    :end-line (span-end-line span)
+                                    :unterminated-p (span-unterminated-p span))))
 
 (defun split-lines (text)
   "Split TEXT into a list of lines."
@@ -156,22 +135,20 @@ Use the same standard-syntax traversal as delimiter diagnostics and patch checks
    around the target line.
    Returns an alist with :text, :start-line, :end-line, :start-byte, :end-byte
    or NIL if no form is found at that line."
-  (let ((forms (scan-toplevel-forms content)))
-    (dolist (form forms)
-      (when (and (>= target-line-number (toplevel-form-start-line form))
-                 (<= target-line-number (toplevel-form-end-line form)))
-        (let ((form-text (subseq content
-                                 (toplevel-form-start-pos form)
-                                 (toplevel-form-end-pos form))))
+  (let ((document (make-source-document content)))
+    (dolist (form (document-list-spans document))
+      (when (and (>= target-line-number (span-start-line form))
+                 (<= target-line-number (span-end-line form)))
+        (let ((form-text (document-slice document form)))
           (return-from extract-toplevel-form
             (list (cons :text (truncate-form form-text
                                              target-line-number
-                                             (toplevel-form-start-line form)
+                                             (span-start-line form)
                                              context-lines))
-                  (cons :start-line (toplevel-form-start-line form))
-                  (cons :end-line (toplevel-form-end-line form))
-                  (cons :start-byte (toplevel-form-start-pos form))
-                  (cons :end-byte (toplevel-form-end-pos form)))))))
+                  (cons :start-line (span-start-line form))
+                  (cons :end-line (span-end-line form))
+                  (cons :start-byte (span-start form))
+                  (cons :end-byte (span-end form)))))))
     nil))
 
 (defun glob-to-regex (pattern)
@@ -238,14 +215,15 @@ Use the same standard-syntax traversal as delimiter diagnostics and patch checks
         (subseq head (1+ colon))
         head)))
 
-(defparameter *wrapper-form-types*
-  '("eval-when" "progn" "macrolet" "symbol-macrolet" "let" "let*" "locally" "flet"
-    "labels" "with-upgradability" "compiler-let")
-  "Heads of the forms a top-level definition is often wrapped in.  A match inside
-one is attributed to the definition directly inside it that holds the match,
-one level deep (issue #322).")
+(defun %spans-at-match (spans offset)
+  "Prefer the list containing the match when several lists share a line.
+Keep the original line-based fallback for matches in whitespace or comments."
+  (loop for span in spans
+        while (<= (span-start span) offset)
+        when (< offset (span-end span)) return (list span)
+        finally (return spans)))
 
-(defun %nested-definition (content form-info line-number &optional cache)
+(defun %nested-definition (content form-info line-number offset cache)
   "Return the form-info of the definition directly inside the wrapper FORM-INFO
 describes (a top-level form of CONTENT) that holds LINE-NUMBER, in the shape
 %FIND-FORM-FOR-LINE returns, or NIL when the form is no wrapper or the line is
@@ -262,26 +240,23 @@ scanned once."
       ;; whose line 1 is the wrapper's first line.
       (let* ((inner (subseq text 1 (1- (length text))))
              (start-line (cdr (assoc :start-line form-info)))
-             (target (1+ (- line-number start-line))))
-        (dolist (child (if cache
-                           (or (gethash start cache)
-                               (setf (gethash start cache) (scan-toplevel-forms inner)))
-                           (scan-toplevel-forms inner)))
-          ;; Every child on the line is tried: on a one-line wrapper the
-          ;; situation list shares the line with the definition.
-          (when (<= (toplevel-form-start-line child) target (toplevel-form-end-line child))
-            (let* ((child-text (subseq inner (toplevel-form-start-pos child)
-                                       (toplevel-form-end-pos child)))
+             (target (1+ (- line-number start-line)))
+             (children (or (gethash start cache)
+                           (setf (gethash start cache)
+                                 (document-list-spans (make-source-document inner))))))
+        (dolist (child (%spans-at-match children (- offset start 1)))
+          (when (<= (span-start-line child) target (span-end-line child))
+            (let* ((child-text (subseq inner (span-start child) (span-end child)))
                    (child-info (extract-form-type-and-name child-text)))
               (when (and child-info (not (cdr (assoc :wrapper child-info))))
                 (return
-                  (let ((child-start-line (+ start-line (toplevel-form-start-line child) -1)))
+                  (let ((child-start-line (+ start-line (span-start-line child) -1)))
                     (list (cons :text (truncate-form child-text line-number
                                                      child-start-line 5))
                           (cons :start-line child-start-line)
-                          (cons :end-line (+ start-line (toplevel-form-end-line child) -1))
-                          (cons :start-byte (+ start 1 (toplevel-form-start-pos child)))
-                          (cons :end-byte (+ start 1 (toplevel-form-end-pos child)))
+                          (cons :end-line (+ start-line (span-end-line child) -1))
+                          (cons :start-byte (+ start 1 (span-start child)))
+                          (cons :end-byte (+ start 1 (span-end child)))
                           (cons :unterminated nil))))))))))))
 
 (defun extract-form-type-and-name (form-text)
@@ -318,9 +293,10 @@ scanned once."
             "\\s+(\"(?:[^\"\\\\]|\\\\.)*\"|[^\\s()\"]+|\\([^)]*\\))")
            trimmed)
         (when match
-          (let ((form-type (%strip-package-qualifier
+          (let* ((form-type (%strip-package-qualifier
                             (string-downcase (aref groups 0))))
-                (form-name (aref groups 1)))
+                 (wrapper-p (wrapper-name-p (string-upcase form-type)))
+                 (form-name (aref groups 1)))
             ;; *KNOWN-FORM-TYPES* still matters for heads no prefix rule can
             ;; catch, such as IN-PACKAGE.
             (cond
@@ -330,7 +306,7 @@ scanned once."
                      (cons :name form-name)))
               ;; Use a symbolic second element as the name for untyped forms,
               ;; such as FiveAM's (test name ...) or Serapeum's (-> name ...).
-              ((and (not (member form-type *wrapper-form-types* :test #'string=))
+              ((and (not wrapper-p)
                     ;; A symbol: not a list, string, keyword, quote or number.
                     (let ((first (char form-name 0)))
                       (or (alpha-char-p first) (find first "*+%-<>=/&!?$")))
@@ -339,7 +315,7 @@ scanned once."
                (list (cons :type form-type)
                      (cons :name form-name)
                      (cons :untyped t)))
-              ((member form-type *wrapper-form-types* :test #'string=)
+              (wrapper-p
                (list (cons :type form-type)
                      (cons :name nil)
                      (cons :wrapper t))))))))))
@@ -510,25 +486,23 @@ Returns the package name string or NIL."
           (return)))
     result))
 
-(defun %find-form-for-line (forms-cache content target-line-number
+(defun %find-form-for-line (forms-cache document target-line-number
                             &optional (context-lines 5))
   "Find the toplevel form containing TARGET-LINE-NUMBER from pre-computed FORMS-CACHE.
 Returns an alist like extract-toplevel-form, or NIL."
   (dolist (form forms-cache)
-    (when (and (>= target-line-number (toplevel-form-start-line form))
-               (<= target-line-number (toplevel-form-end-line form)))
-      (let ((form-text (subseq content
-                               (toplevel-form-start-pos form)
-                               (toplevel-form-end-pos form))))
+    (when (and (>= target-line-number (span-start-line form))
+               (<= target-line-number (span-end-line form)))
+      (let ((form-text (document-slice document form)))
         (return-from %find-form-for-line
           (list (cons :text (truncate-form form-text target-line-number
-                                           (toplevel-form-start-line form)
+                                           (span-start-line form)
                                            context-lines))
-                (cons :start-line (toplevel-form-start-line form))
-                (cons :end-line (toplevel-form-end-line form))
-                (cons :start-byte (toplevel-form-start-pos form))
-                (cons :end-byte (toplevel-form-end-pos form))
-                (cons :unterminated (toplevel-form-unterminated-p form)))))))
+                (cons :start-line (span-start-line form))
+                (cons :end-line (span-end-line form))
+                (cons :start-byte (span-start form))
+                (cons :end-byte (span-end form))
+                (cons :unterminated (span-unterminated-p form)))))))
   nil)
 
 (defun search-in-file
@@ -557,8 +531,8 @@ Returns an alist like extract-toplevel-form, or NIL."
    CONTENT, when supplied, is a snapshot or a disjoint span of it. CHARACTER-OFFSET
    and LINE-OFFSET locate its start in the file. PACKAGE-MAP may cover the entire snapshot.
 
-   Pre-computes toplevel form map and package map once per file for O(n)
-   performance instead of O(n*m) where m is the number of matches."
+   Builds the list spans and package map once per file. Each match still
+   searches the spans in source order."
   (let ((results nil))
     (handler-case
      (let ((content (or content (uiop/stream:read-file-string filepath)))
@@ -567,28 +541,29 @@ Returns an alist like extract-toplevel-form, or NIL."
                 (cl-ppcre:create-scanner pattern :case-insensitive-mode t)
                 pattern)))
        ;; Pre-compute caches once per file (avoids O(n*m) re-scanning)
-       (let ((forms-cache (scan-toplevel-forms content))
-             (wrapper-cache (make-hash-table))
-             (package-map (if package-map-p package-map (build-package-map content))))
+       (let* ((document (make-source-document content))
+              (forms-cache (document-list-spans document))
+              (wrapper-cache (make-hash-table))
+              (package-map (if package-map-p package-map (build-package-map content))))
          (with-input-from-string (stream content)
            (loop for line = (read-line stream nil nil)
                  for line-number from 1
+                 ;; Only regular expression matching may be interrupted here.
+                 for match = (and line (sb-sys:with-interrupts (scan scanner line)))
                  while line
-                 ;; The one place a deadline or a cancellation may interrupt:
-                 ;; a match can backtrack for minutes, and it holds no lock and
-                 ;; no foreign resource.
-                 when (sb-sys:with-interrupts (scan scanner line))
-                 do (let ((package (%find-package-for-line package-map (+ line-number line-offset)))
-                          (form-info (let ((top (%find-form-for-line
-                                                 forms-cache content line-number)))
-                                       ;; Inside a wrapper, prefer the definition
-                                       ;; containing the matching line.
-                                       (or (and top
-                                                (not (cdr (assoc :unterminated top)))
-                                                (%nested-definition content top
-                                                                    line-number
-                                                                    wrapper-cache))
-                                           top))))
+                 when match
+                 do (let* ((offset (+ (document-line-bounds document line-number) match))
+                           (package (%find-package-for-line
+                                     package-map (+ line-number line-offset)))
+                           (form-info
+                             (let ((top (%find-form-for-line
+                                         (%spans-at-match forms-cache offset)
+                                         document line-number)))
+                               (or (and top
+                                        (not (cdr (assoc :unterminated top)))
+                                        (%nested-definition content top line-number
+                                                            offset wrapper-cache))
+                                   top))))
                       (when form-info
                         (let* ((full-form-text
                                 (subseq content

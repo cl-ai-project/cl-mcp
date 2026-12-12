@@ -411,6 +411,15 @@ tests/tmp/NAME.lisp."
   "A definition inside an eval-when, a FiveAM test and a CFFI definition: the
 shapes issue #322 found invisible to name-based reading.")
 
+(deftest lisp-read-file-sees-active-conditional-wrapper
+  (with-temp-lisp-file "tests/tmp/read-conditional-wrapper.lisp"
+      (format nil "#+(or) (progn (defun visible-doc () 0))~%~
+                   #+(and)~%(progn~%  (defun visible-doc () 1))~%")
+    (lambda (path)
+      (let ((result (lisp-read-file path :name-pattern "^visible-doc$")))
+        (ok (eql 1 (gethash "name_matches" (gethash "meta" result))))
+        (ok (search "4: (defun visible-doc () 1)" (gethash "content" result)))))))
+
 (deftest lisp-read-file-sees-wrapped-untyped-and-ffi-definitions
   (with-temp-lisp-file "tests/tmp/read-file-wrapped.lisp" *wrapped-and-untyped-source*
     (lambda (path)

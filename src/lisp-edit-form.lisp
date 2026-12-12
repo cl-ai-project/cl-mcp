@@ -9,6 +9,7 @@
                           #:cst-node-start
                           #:cst-node-end)
   (:import-from #:cl-mcp/src/cst
+                #:source-form-body
                 #:cst-node-children
                 #:cst-node-start-line
                 #:parse-top-level-forms
@@ -62,6 +63,7 @@
                 #:%skip-blank-and-comments
                 #:%feature-prefix-end
                 #:%skipped-feature-node-p
+                #:skipped-prefix-forms
                 #:feature-key
                 #:%definition-candidates
                 #:%resolve-named-readtable
@@ -854,6 +856,15 @@ itself a list is cut at its first space."
                    (setf pos end))))
       (and (= (length tokens) 2) (nreverse tokens)))))
 
+(defun %target-wrapper-body (nodes target)
+  "Return the wrapper body holding TARGET, or NIL for a top-level target."
+  (unless (member target nodes :test #'eq)
+    (loop for node in nodes
+          when (and (eq (cst-node-kind node) :expr)
+                    (<= (cst-node-start node) (cst-node-start target))
+                    (>= (cst-node-end node) (cst-node-end target)))
+            return (source-form-body node))))
+
 (defun %feature-twin (original nodes target own-expressions content readtable package-name)
   "Return the node of a form the reader skipped -- its feature expression false in
 this server -- that replacing TARGET by CONTENT would destroy the server's
@@ -888,8 +899,15 @@ since it cannot be shown not to be the twin."
              (content-identity (and content-form
                                     (%definition-identity (cst-node-value content-form))))
              (target-words (%head-and-name-text (form-text target)))
-             (content-words (%head-and-name-text content)))
-        (dolist (node nodes)
+             (content-words (%head-and-name-text content))
+             (wrapper (%target-wrapper-body nodes target))
+             ;; A skipped sibling can appear directly or in the next form's prefix.
+             (siblings (when wrapper
+                         (loop for child in (cst-node-children wrapper)
+                               if (%skipped-feature-node-p child) collect child
+                               else append (skipped-prefix-forms child))))
+             (candidates (append siblings nodes)))
+        (dolist (node candidates)
           (when (%skipped-feature-node-p node)
             (let* ((text (form-text node))
                    (twin (read-form text)))
@@ -921,7 +939,7 @@ MAX-CHARS with \" ...\" when longer."
         (concatenate 'string (subseq line 0 (- max-chars 4)) " ...")
         line)))
 
-(defun %refuse-feature-twin (original target twin why form-type form-name own-prefix)
+(defun %refuse-feature-twin (original target twin why form-type form-name own-prefix nested-p)
   "Signal the error refusing a replace of TARGET by content opening with
 OWN-PREFIX, because TWIN, a form the reader skips here, is WHY the replace
 would cost this server its definition (%FEATURE-TWIN).  The form_name it gives
@@ -938,8 +956,9 @@ cannot be read off its text."
             the content opens with ~A, which is false in this server, and line ~D holds ~
             ~A under ~A -- ~A. The reader skips that form here, and this replace would ~
             take away the definition this server uses and leave the file with two ~A ~
-            forms where it had one for each condition. Nothing was written. To edit the ~
-            skipped form itself, name it with its expressions in front: form_name ~S."
+            forms where it had one for each condition. Nothing was written. ~
+            ~:[To edit the skipped form itself, name it with its expressions in front: ~
+            form_name ~S.~;The skipped form is inside a wrapper.~]"
            form-type form-name (cst-node-start-line target)
            (and target-prefix (%feature-expressions-text target-prefix))
            (%feature-expressions-text own-prefix)
@@ -951,6 +970,7 @@ cannot be read off its text."
              (:content "the same definition as the content")
              (:unreadable "a form that could not be read to compare but starts like one of them"))
            (%feature-expressions-text own-prefix)
+           nested-p
            (format nil "~A ~A" (feature-key original twin-start) twin-name))))
 
 (defun %inactive-form-note (expressions)
@@ -979,22 +999,16 @@ out, or 0 for the first: the comment block %ATTACHED-COMMENT-START may take for
 TARGET's lies after it.  A TARGET inside a wrapper (issue #322) is not one of
 NODES: its floor is the end of the sibling before it, or just inside the
 wrapper's ( for its first child."
-  (unless (member target nodes :test #'eq)
-    (let ((parent (find-if (lambda (node)
-                             (and (eq (cst-node-kind node) :expr)
-                                  (<= (cst-node-start node) (cst-node-start target))
-                                  (>= (cst-node-end node) (cst-node-end target))))
-                           nodes)))
-      (when parent
-        (return-from %comment-floor
-          (let ((floor (1+ (cst-node-start parent))))
-            (dolist (child (cst-node-children parent) floor)
-              ;; Expressions only: a comment is among the children too, and
-              ;; the comment above TARGET is what the floor must not pass.
-              (when (and (typep child 'cst-node)
-                         (eq (cst-node-kind child) :expr)
-                         (<= (cst-node-end child) (cst-node-start target)))
-                (setf floor (max floor (cst-node-end child))))))))))
+  (let ((body (%target-wrapper-body nodes target)))
+    (when body
+      (return-from %comment-floor
+        (let ((floor (1+ (cst-node-start body))))
+          (dolist (child (cst-node-children body) floor)
+            ;; A comment above TARGET may belong to it. Stop at the previous form.
+            (when (and (typep child 'cst-node)
+                       (eq (cst-node-kind child) :expr)
+                       (<= (cst-node-end child) (cst-node-start target)))
+              (setf floor (max floor (cst-node-end child)))))))))
   (let ((floor 0))
     (dolist (node nodes floor)
       (when (eq node target)
@@ -1555,7 +1569,7 @@ line changes as \"blank_lines_normalized\"."
                                      content-readtable file-package-name)
                     (when twin
                       (%refuse-feature-twin original target twin why form-type form-name
-                                            own-prefix))))
+                                            own-prefix (not (member twin nodes :test #'eq))))))
                 (let* ((block-spliced
                          ;; Normalise only the gaps between a block's forms, and
                          ;; only where the gaps read the standard way.

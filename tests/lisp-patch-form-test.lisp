@@ -108,6 +108,31 @@ running as root), THUNK is skipped instead."
 ;;; Basic operations
 ;;; ============================================================
 
+(deftest lisp-patch-form-preserves-conditional-wrapper-boundaries
+  (let ((prefix (format nil ";; 日本語~C~%#+(and) (progn~C~%  " #\Return #\Return))
+        (suffix (format nil "~C~%  (defun neighbor () 42))~C~%" #\Return #\Return)))
+    (with-temp-file "tests/tmp/patch-conditional-wrapper.lisp"
+        (concatenate 'string prefix "(defun target () 42)" suffix)
+      (lambda (path)
+        (lisp-patch-form :file-path path :form-type "defun" :form-name "target"
+                         :old-text "42" :new-text "43")
+        (ok (equal (concatenate 'string prefix "(defun target () 43)" suffix)
+                   (fs-read-file path)))))))
+
+(deftest lisp-patch-form-protects-a-skipped-sibling-inside-a-wrapper
+  (let ((source "#+(and) (progn #+(and) #-(and) (defun off () 0) (defun live () 1))"))
+    (with-temp-file "tests/tmp/patch-skipped-sibling.lisp" source
+      (lambda (path)
+        (let ((failure
+                (handler-case
+                    (progn
+                      (lisp-patch-form :file-path path :form-type "defun" :form-name "live"
+                                       :old-text "0" :new-text "7")
+                      nil)
+                  (error (e) (princ-to-string e)))))
+          (ok (and failure (search "skipped" failure)))
+          (ok (equal source (fs-read-file path))))))))
+
 (deftest lisp-patch-form-basic
   (testing "patch replaces a sub-expression within a defun"
     (with-temp-file "tests/tmp/patch-basic.lisp"
