@@ -92,6 +92,26 @@
                "an exit already observed is not replaced"))
       (discard-session-resets "ledger-test"))))
 
+(deftest the-output-a-worker-left-is-recorded-and-can-be-completed
+  (let ((worker (%worker)))
+    (unwind-protect
+         (progn
+           (record-termination worker :crashed :worker-id 2 :session-id "ledger-test"
+                                               :owed t :output-tail "early")
+           (let ((event (first (pending-session-resets "ledger-test"))))
+             (ok (equal "early" (cl-mcp/src/reset-events:reset-event-output-tail event)))
+             (cl-mcp/src/reset-events:amend-termination-output worker "early | late")
+             (ok (equal "early | late"
+                        (cl-mcp/src/reset-events:reset-event-output-tail event))
+                 "the drain that was still running adds what it read afterwards")
+             (cl-mcp/src/reset-events:amend-termination-output worker nil)
+             (cl-mcp/src/reset-events:amend-termination-output worker "")
+             (ok (equal "early | late"
+                        (cl-mcp/src/reset-events:reset-event-output-tail event))
+                 "an empty reading does not erase it")
+             (ok (eq :crashed (reset-event-cause event)) "the cause is never touched")))
+      (discard-session-resets "ledger-test"))))
+
 (deftest a-reset-is-claimed-once
   (let ((a (%worker)) (b (%worker)))
     (record-termination a :crashed :worker-id 3 :session-id "ledger-test" :owed t)

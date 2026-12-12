@@ -95,6 +95,14 @@ session is now using another worker. Run load-system again to restore your
 environment. This request was not run; send it again if you still need it.
 ```
 
+A worker that crashed also tells what it wrote to stderr last, after the
+sentence naming it: `Worker 12 stopped unexpectedly (eof, exit code 1). Last
+output: ... | fatal error encountered in SBCL pid 4242 tid 4243: | Heap
+exhausted, game over.` The server keeps each worker's last 20 stderr lines
+(each cut to 240 characters; blank lines, SBCL's runtime backtrace frames and
+any line carrying the worker's secret are left out), and quotes them only for
+a crash, not for a worker that was stopped on purpose.
+
 It is told by the first response that can: the request that met the loss,
 or else the session's next request, which is then not run
 (`not-executed`) because it was written against state that no longer

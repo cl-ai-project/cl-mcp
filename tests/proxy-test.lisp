@@ -112,6 +112,25 @@
     (ok (not (search "next request" text)))
     (ok (not (search "new worker" text))))))
 
+(deftest reset-notice-quotes-the-last-output-of-a-crashed-worker
+ (testing "a crash carries what the worker wrote last, after the sentence naming it"
+  (let ((text (cl-mcp/src/proxy:reset-notice
+               (list (make-event :reason "eof" :exit-status "exited" :exit-code 1
+                                 :output-tail "fatal error | Heap exhausted, game over.")))))
+    (ok (search "Worker 7 stopped unexpectedly (eof, exit code 1). Last output: fatal error | Heap exhausted, game over."
+                text))))
+ (testing "no output, no sentence"
+  (ok (not (search "Last output"
+                   (cl-mcp/src/proxy:reset-notice
+                    (list (make-event :reason "eof")))))))
+ (testing "a decision is not explained by the output of the worker it stopped"
+  (dolist (cause '(:cancelled :killed :timeout :retired))
+    (ok (not (search "Last output"
+                     (cl-mcp/src/proxy:reset-notice
+                      (list (make-event :cause cause :reason "eof"
+                                        :output-tail "shutting down")))))
+        (format nil "~(~A~)" cause)))))
+
 (defun count-matches (needle haystack)
   "Count the occurrences of NEEDLE in HAYSTACK."
   (loop with start = 0

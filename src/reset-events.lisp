@@ -30,10 +30,12 @@
            #:reset-event-reason
            #:reset-event-exit-status
            #:reset-event-exit-code
+           #:reset-event-output-tail
            #:reset-event-status
            #:*termination-causes*
            #:record-termination
            #:amend-termination-exit
+           #:amend-termination-output
            #:worker-termination
            #:termination-cause
            #:pending-session-resets
@@ -70,6 +72,7 @@ whether that session has been told."
   (reason nil)
   (exit-status nil)
   (exit-code nil)
+  (output-tail nil)
   (status :pending :type keyword))
 
 ;;; A DEFSTRUCT slot takes no documentation, so the exported readers get theirs
@@ -95,6 +98,10 @@ whether that session has been told."
 ledger's lock.")
   'reset-event)
 
+(setf (documentation 'reset-event-output-tail 'function)
+      "The last lines EVENT's worker wrote to its stderr, joined into one
+line, or NIL when the parent kept none.")
+
 (defvar *reset-events-lock* (make-lock "reset-events-lock")
   "Guards the ledger: every event's status, and both tables below.")
 
@@ -106,7 +113,8 @@ outlives the worker only in its session's queue.")
   "Sessions owed a reset, each mapped to its undelivered events, oldest first.")
 
 (defun record-termination (worker cause &key worker-id session-id owed
-                                              reason exit-status exit-code)
+                                              reason exit-status exit-code
+                                              output-tail)
   "Record that WORKER ended, for CAUSE, and return its event.
 
 Only the first record for a worker counts: a later one returns the existing
@@ -128,6 +136,7 @@ is owed a reset; otherwise the event is recorded as owing nobody."
                   :reason reason
                   :exit-status exit-status
                   :exit-code exit-code
+                  :output-tail output-tail
                   :status (if (and owed session-id) :pending :unowed))))
       (setf (gethash worker *terminations*) event)
       (when (eq :pending (reset-event-status event))
@@ -147,6 +156,18 @@ when WORKER has none."
                               '("exited" "signaled") :test #'equal)))
         (setf (reset-event-exit-status event) exit-status
               (reset-event-exit-code event) exit-code))
+      event)))
+
+(defun amend-termination-output (worker output-tail)
+  "Replace the output recorded in WORKER's event with OUTPUT-TAIL, a later and
+fuller reading of what the worker wrote to stderr: its drain may still have
+been reading when the death was recorded.  A NIL or empty OUTPUT-TAIL changes
+nothing, and neither does the cause.  Returns the event, or NIL when WORKER
+has none."
+  (with-lock-held (*reset-events-lock*)
+    (let ((event (gethash worker *terminations*)))
+      (when (and event (stringp output-tail) (plusp (length output-tail)))
+        (setf (reset-event-output-tail event) output-tail))
       event)))
 
 (defun worker-termination (worker)

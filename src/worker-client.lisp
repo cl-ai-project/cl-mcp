@@ -28,7 +28,8 @@
                 #:*retired-leaked-thread-reason*
                 #:+leaked-thread-exit-code+)
   (:import-from #:cl-mcp/src/reset-events
-                #:record-termination)
+                #:record-termination
+                #:amend-termination-output)
   (:export #:worker
            #:make-worker
            #:spawn-worker
@@ -48,6 +49,7 @@
            #:worker-stream-lock
            #:record-worker-termination
            #:worker-process-info
+           #:worker-output-tail
            #:kill-worker
            #:worker-crashed
            #:worker-crashed-reason
@@ -184,6 +186,12 @@ INIT-ERROR holds the failure message in :FAILED state and is NIL otherwise."
   (init-error nil)
   (request-counter 0 :type integer)
   (stderr-thread nil)
+  ;; The last lines the worker wrote to stderr, oldest first, at most
+  ;; +STDERR-TAIL-LINES+ (see %NOTE-STDERR-LINE).  Written by the drain thread
+  ;; and read by whoever explains the worker's death, each under its own lock
+  ;; held for no longer than a push or a copy.
+  (stderr-tail nil)
+  (stderr-tail-lock (make-lock "worker-stderr-tail-lock"))
   ;; Count of threads the worker last reported a deadline could not stop.
   ;; Shown by pool-status, and load-bearing besides: it is the corroborating
   ;; witness in %RETIRED-FOR-LEAKED-THREAD-P, without which an exit code any
@@ -598,12 +606,65 @@ preview_max_depth or max_depth)."
 ;;; Public API — spawn
 ;;; ---------------------------------------------------------------------------
 
-(defun %start-stderr-drain (worker)
+(defconstant +stderr-tail-lines+ 20
+  "How many of a worker's last stderr lines the parent keeps.")
+
+(defconstant +stderr-tail-line-chars+ 240
+  "Longest a kept stderr line is; a longer one is cut and ends in \"...\".")
+
+(defun %runtime-backtrace-frame-p (line)
+  "True when LINE is a frame of the backtrace SBCL's runtime prints when it dies
+(\"  54: fp=0x7492fe5528b0 pc=0xb800baa819 ASDF/PLAN::TRAVERSE-ACTION\").  There
+are about a hundred of them, after the line that says why it died, so kept
+they would push that line out of the tail."
+  (let* ((text (string-left-trim '(#\Space #\Tab) line))
+         (colon (position-if-not #'digit-char-p text)))
+    (and colon
+         (plusp colon)
+         (uiop:string-prefix-p ": fp=0x" (subseq text colon))
+         t)))
+
+(defun %note-stderr-line (worker line &optional withhold)
+  "Keep LINE, a line WORKER wrote to stderr, as one of its last +STDERR-TAIL-LINES+.
+
+The line is cleaned of terminal controls and cut to +STDERR-TAIL-LINE-CHARS+.
+Blank lines and the runtime's backtrace frames (%RUNTIME-BACKTRACE-FRAME-P) are
+not kept.  A line containing the non-empty string WITHHOLD -- the worker's
+secret -- is not kept either: the tail goes into messages that reach clients.
+The worker's stderr lock is held for the push alone."
+  (let ((clean (string-trim '(#\Space #\Tab #\Return) (sanitize-for-json line))))
+    (unless (or (zerop (length clean))
+                (%runtime-backtrace-frame-p clean)
+                (and withhold (plusp (length withhold))
+                     (or (search withhold line) (search withhold clean))))
+      (let ((kept (if (> (length clean) +stderr-tail-line-chars+)
+                      (concatenate 'string
+                                   (subseq clean 0 (- +stderr-tail-line-chars+ 3))
+                                   "...")
+                      clean)))
+        (bt:with-lock-held ((worker-stderr-tail-lock worker))
+          (setf (worker-stderr-tail worker)
+                (last (append (worker-stderr-tail worker) (list kept))
+                      +stderr-tail-lines+)))))))
+
+(defun worker-output-tail (worker)
+  "The last lines WORKER wrote to stderr, oldest first, joined by \" | \", or NIL
+when none were kept.  A snapshot: it takes only the lock that guards the lines,
+for a copy, so it neither waits for the drain thread nor fails when the process
+has died and the drain is still reading what it left."
+  (let ((lines (bt:with-lock-held ((worker-stderr-tail-lock worker))
+                 (copy-list (worker-stderr-tail worker)))))
+    (when lines
+      (format nil "~{~A~^ | ~}" lines))))
+
+(defun %start-stderr-drain (worker &key withhold)
   "Start a daemon thread that reads the worker's stderr line by line
 and forwards each line to the parent's *log-stream*.
 Without this, the child's log output accumulates in an unread OS pipe
 buffer.  Once that buffer fills (typically 64 KB on Linux), the child
 blocks on every write to stderr, causing worker RPC calls to hang.
+The last lines are also kept on the worker (%NOTE-STDERR-LINE, WITHHOLD being
+the text no kept line may contain), to explain its death if it dies.
 Stores the thread in the worker's stderr-thread slot so kill-worker
 can clean it up."
   (let ((process (worker-process-info worker)) (wid (worker-id worker)))
@@ -618,6 +679,8 @@ can clean it up."
                           (loop for line = (read-line err nil nil)
                                 while line
                                 do (ignore-errors
+                                    (%note-stderr-line worker line withhold))
+                                   (ignore-errors
                                     (bt:with-lock-held (*log-lock*)
                                       (write-string line *log-stream*)
                                       (terpri *log-stream*))
@@ -725,7 +788,7 @@ message so callers can see what actually went wrong in the child."
                            :tcp-port tcp-port
                            :swank-port swank-port
                            :pid pid)))
-              (%start-stderr-drain worker)
+              (%start-stderr-drain worker :withhold secret)
               (log-event :info "worker.spawned"
                          "id" id
                          "tcp_port" tcp-port
@@ -791,7 +854,8 @@ worker held a session's state, and only its end is owed to anyone."
                       :owed (if owed-p owed (eq :bound (worker-state worker)))
                       :reason reason
                       :exit-status (worker-last-exit-status worker)
-                      :exit-code (worker-last-exit-code worker)))
+                      :exit-code (worker-last-exit-code worker)
+                      :output-tail (worker-output-tail worker)))
 
 (defun %await-process-exit (process seconds)
   "Wait up to SECONDS for PROCESS to stop running.  Return true once it has;
@@ -911,6 +975,10 @@ Returns nothing."
       (when (bt:thread-alive-p th)
         (ignore-errors (bt:destroy-thread th)))
       (setf (worker-stderr-thread worker) nil)))
+  ;; Whatever the drain read after the death was recorded completes the
+  ;; record: the runtime says why it died in its last lines, which are the
+  ;; ones the drain may still have been reading.
+  (amend-termination-output worker (worker-output-tail worker))
   ;; Read again for the log line below.  The worker's own record was
   ;; written above, before the death was published, because a reader can be
   ;; copying it the moment it is.

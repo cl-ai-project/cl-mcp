@@ -1568,3 +1568,113 @@ and with the once-per-value registry of ignored values emptied for the call."
      (lambda ()
        (let ((env (cl-mcp/src/worker-client::%build-environment "s" 1)))
          (ok (not (find "MCP_WORKER_DYNAMIC_SPACE_SIZE=" env :test #'search))))))))
+
+;;; ---------------------------------------------------------------------------
+;;; The worker's last stderr lines -- kept so that a death can be explained.
+;;; ---------------------------------------------------------------------------
+
+(defun %make-process-worker (id script)
+  "A WORKER whose process is `sh -c SCRIPT' with stderr as a stream."
+  (cl-mcp/src/worker-client::make-worker
+   :id id :state :bound :session-id (format nil "tail-~A" id)
+   :process-info (sb-ext:run-program "/bin/sh" (list "-c" script)
+                                     :output nil :error :stream :wait nil)))
+
+(defun %drained (worker &key withhold)
+  "Drain WORKER's stderr to the end, quietly, and return the tail it kept."
+  (let ((cl-mcp/src/log:*log-stream* (make-broadcast-stream)))
+    (cl-mcp/src/worker-client::%start-stderr-drain worker :withhold withhold)
+    (bt:join-thread (cl-mcp/src/worker-client::worker-stderr-thread worker))
+    (cl-mcp/src/worker-client::worker-output-tail worker)))
+
+(defun %tail-lines (tail)
+  "The lines a worker's output tail joins, as a list."
+  (mapcar (lambda (line) (string-trim " " line))
+          (uiop:split-string tail :separator "|")))
+
+(deftest worker-keeps-the-last-twenty-stderr-lines
+  (let* ((worker (%make-process-worker
+                  -21 "i=1; while [ $i -le 50 ]; do echo line$i >&2; i=$((i+1)); done; exit 1"))
+         (tail (%drained worker))
+         (lines (%tail-lines tail)))
+    (unwind-protect
+         (progn
+           (ok (= 20 (length lines)) (format nil "twenty lines, got ~D" (length lines)))
+           (ok (equal "line31" (first lines)))
+           (ok (equal "line50" (car (last lines)))))
+      (ignore-errors (sb-ext:process-wait (cl-mcp/src/worker-client::worker-process-info worker))))))
+
+(deftest worker-cuts-each-kept-stderr-line
+  (let* ((worker (%make-process-worker
+                  -22 "head -c 5000 /dev/zero | tr '\\0' x >&2; echo >&2; echo after >&2"))
+         (lines (%tail-lines (%drained worker))))
+    (ok (= 2 (length lines)))
+    (ok (<= (length (first lines)) 240) (format nil "cut, got ~D" (length (first lines))))
+    (ok (equal "after" (second lines)))))
+
+(deftest worker-stderr-tail-skips-the-runtime-backtrace-that-would-bury-the-cause
+  (testing "SBCL's fatal exit prints about a hundred frames after its reason"
+    (let* ((worker (%make-process-worker
+                    -23 (format nil "echo 'Heap exhausted, game over.' >&2; echo >&2; ~
+                                     i=0; while [ $i -le 99 ]; do ~
+                                     echo \"  $i: fp=0x7492fe5528b0 pc=0xb800baa819 ASDF/PLAN::TRAVERSE-ACTION\" >&2; ~
+                                     i=$((i+1)); done; exit 1")))
+           (tail (%drained worker)))
+      (ok (equal "Heap exhausted, game over." tail)
+          (format nil "the reason survives, frames and blank lines do not: ~S" tail)))))
+
+(deftest worker-stderr-tail-never-holds-the-worker-secret
+  (testing "a line carrying the secret is withheld, whole"
+    (let* ((worker (%make-process-worker
+                    -24 "echo before >&2; echo 'auth {\"secret\":\"S3CRET-VALUE\"}' >&2; echo after >&2"))
+           (tail (%drained worker :withhold "S3CRET-VALUE")))
+      (ok (not (search "S3CRET-VALUE" tail)))
+      (ok (search "before" tail))
+      (ok (search "after" tail)))))
+
+(deftest worker-stderr-tail-is-readable-while-the-drain-runs
+  (testing "reading the tail neither waits for the drain thread nor fails on a live pipe"
+    (let* ((worker (%make-process-worker -25 "echo first >&2; sleep 3; echo last >&2"))
+           (cl-mcp/src/log:*log-stream* (make-broadcast-stream)))
+      (cl-mcp/src/worker-client::%start-stderr-drain worker)
+      (unwind-protect
+           (let ((start (get-internal-real-time)))
+             (sleep 0.5)
+             (ok (equal "first" (cl-mcp/src/worker-client::worker-output-tail worker)))
+             (ok (< (- (get-internal-real-time) start)
+                    (* 2 internal-time-units-per-second))
+                 "the read did not wait for the drain"))
+        (ignore-errors (sb-ext:process-kill
+                        (cl-mcp/src/worker-client::worker-process-info worker) 9))
+        (ignore-errors (bt:join-thread (cl-mcp/src/worker-client::worker-stderr-thread worker)))))))
+
+(deftest a-worker-that-dies-says-its-last-words-in-the-error
+  (testing "the error the client reads ends with what the worker wrote last"
+    (let* ((worker (%make-process-worker
+                    -26 "echo one >&2; echo two >&2; echo 'Heap exhausted, game over.' >&2; exit 1"))
+           (session (cl-mcp/src/worker-client::worker-session-id worker))
+           (cl-mcp/src/log:*log-stream* (make-broadcast-stream))
+           (cl-mcp/src/proxy::*current-session-id* session)
+           (cl-mcp/src/proxy::%cached-get-or-assign%
+             (lambda (session) (declare (ignore session)) worker))
+           (cl-mcp/src/proxy::%cached-worker-rpc%
+             (lambda (w &rest args)
+               (declare (ignore args))
+               (cl-mcp/src/worker-client::%start-stderr-drain w)
+               (sb-ext:process-wait (cl-mcp/src/worker-client::worker-process-info w))
+               (cl-mcp/src/worker-client::%mark-worker-crashed w "eof")
+               (error 'cl-mcp/src/worker-client:worker-crashed :worker w :reason "eof")))
+           (cl-mcp/src/proxy::%cached-worker-crashed-sym%
+             'cl-mcp/src/worker-client:worker-crashed)
+           (cl-mcp/src/proxy::%cached-worker-crashed-reason%
+             #'cl-mcp/src/worker-client:worker-crashed-reason))
+      (declare (ignorable cl-mcp/src/proxy::%cached-get-or-assign%
+                          cl-mcp/src/proxy::%cached-worker-rpc%
+                          cl-mcp/src/proxy::%cached-worker-crashed-sym%
+                          cl-mcp/src/proxy::%cached-worker-crashed-reason%))
+      (let* ((result (cl-mcp/src/proxy:proxy-to-worker "tail-probe" "repl-eval" nil))
+             (text (gethash "text" (aref (gethash "content" result) 0))))
+        (cl-mcp/src/reset-events:discard-session-resets session)
+        (ok (search "stopped unexpectedly (eof, exit code 1). Last output: one | two | Heap exhausted, game over."
+                    text)
+            (format nil "got ~S" text))))))

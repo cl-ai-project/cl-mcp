@@ -41,7 +41,8 @@
                 #:reset-event-cause
                 #:reset-event-reason
                 #:reset-event-exit-status
-                #:reset-event-exit-code)
+                #:reset-event-exit-code
+                #:reset-event-output-tail)
   (:export #:proxy-to-worker
            #:with-proxy-dispatch
            #:*use-worker-pool*
@@ -191,6 +192,18 @@ cancellation stopped is that decision, not the EOF it produced."
       (:shutdown "was stopped when the worker pool shut down")
       (:stopped "was stopped by the worker pool"))))
 
+(defun explaining-output (event)
+  "What EVENT's worker wrote to stderr last, when that explains its end: the
+output of a worker that crashed, which is where the runtime says why it died
+(\"Heap exhausted, game over.\").  NIL for a worker that was stopped on
+purpose, whose last words say nothing about the decision, and for one that
+wrote nothing the parent kept."
+  (let ((tail (reset-event-output-tail event)))
+    (and (eq :crashed (reset-event-cause event))
+         (stringp tail)
+         (plusp (length tail))
+         tail)))
+
 (defun reset-notice (events &key worker-in-place)
   "Tell EVENTS -- state-loss events a session is being told for the first
 time, oldest first -- as text: one sentence per worker, then what that cost.
@@ -209,9 +222,10 @@ renders it here, the pool-kill-worker response included."
                session is now using another worker.~] Run load-system again to ~
                restore your environment."
           (mapcar (lambda (event)
-                    (format nil "Worker ~A ~A."
+                    (format nil "Worker ~A ~A.~@[ Last output: ~A~]"
                             (reset-event-worker-id event)
-                            (termination-phrase event)))
+                            (termination-phrase event)
+                            (explaining-output event)))
                   events)
           (cdr events)
           worker-in-place))
@@ -436,8 +450,9 @@ told here, once."
                       "outcome" (string-downcase (symbol-name outcome)))
            (cond
              ((eq outcome :not-executed)
-              (fail (format nil "The worker this session was using ~A before this request was sent to it."
-                            (if event (termination-phrase event) "had stopped"))
+              (fail (format nil "The worker this session was using ~A before this request was sent to it.~@[ Last output: ~A~]"
+                            (if event (termination-phrase event) "had stopped")
+                            (and event (explaining-output event)))
                     :not-executed
                     "This request was not run; send it again if you still need it."))
              ((cancellation-requested-p record)
@@ -452,8 +467,9 @@ told here, once."
               (fail "Worker RPC timed out: the worker did not answer within its deadline, so the proxy stopped waiting for it and is stopping it."
                     :execution-unknown))
              (event
-              (fail (format nil "The worker running this request ~A."
-                            (termination-phrase event))
+              (fail (format nil "The worker running this request ~A.~@[ Last output: ~A~]"
+                            (termination-phrase event)
+                            (explaining-output event))
                     :execution-unknown))
              (t
               (fail (format nil "The worker running this request stopped unexpectedly~@[ (~A)~]."
