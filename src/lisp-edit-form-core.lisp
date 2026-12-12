@@ -66,6 +66,7 @@
            #:%skip-blank-and-comments
            #:%feature-prefix-end
            #:%skipped-feature-node-p
+           #:skipped-prefix-forms
            #:%wrapper-head-p
            #:%ffi-definer-head-p
            #:wrapped-definition-nodes
@@ -1747,14 +1748,15 @@ Slots:
   (let ((node (form-location-node location)))
     (subseq (form-location-text location) (cst-node-start node) (cst-node-end node))))
 
-(defun %includes-skipped-sibling-p (target)
-  "Does a reader prefix on TARGET span a skipped form before the active body?
+(defun skipped-prefix-forms (target)
+  "Return skipped sibling forms consumed by the reader prefixes on TARGET.
 A true outer conditional may consume the next expression after an inactive
 one. Only inspect the prefix chain, leaving nested forms in the body alone."
   (loop for node = target then child
         for child = (source-form-child node)
         while child
-        thereis (some #'%skipped-feature-node-p (cst-node-children node))))
+        append (loop for sibling in (cst-node-children node)
+                     when (%skipped-feature-node-p sibling) collect sibling)))
 
 (defun locate-form-in-text (abs text form-type form-name readtable)
   "Find FORM-TYPE FORM-NAME in TEXT from ABS and return its FORM-LOCATION.
@@ -1793,7 +1795,7 @@ error lists available forms. TEXT may be an edit that has not been written yet."
         ;; Inside a wrapper, deleting just the active body can leave a dangling
         ;; reader prefix, while replacing the whole range loses the skipped form.
         (when (and (not (member target nodes :test #'eq))
-                   (%includes-skipped-sibling-p target))
+                   (skipped-prefix-forms target))
           (error "Cannot edit ~A ~A because its source range includes a skipped ~
                   sibling. Separate the stacked feature expressions in the wrapper first."
                  form-type form-name))

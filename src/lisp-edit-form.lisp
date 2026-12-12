@@ -63,6 +63,7 @@
                 #:%skip-blank-and-comments
                 #:%feature-prefix-end
                 #:%skipped-feature-node-p
+                #:skipped-prefix-forms
                 #:feature-key
                 #:%definition-candidates
                 #:%resolve-named-readtable
@@ -900,7 +901,12 @@ since it cannot be shown not to be the twin."
              (target-words (%head-and-name-text (form-text target)))
              (content-words (%head-and-name-text content))
              (wrapper (%target-wrapper-body nodes target))
-             (candidates (if wrapper (append (cst-node-children wrapper) nodes) nodes)))
+             ;; A skipped sibling can appear directly or in the next form's prefix.
+             (siblings (when wrapper
+                         (loop for child in (cst-node-children wrapper)
+                               if (%skipped-feature-node-p child) collect child
+                               else append (skipped-prefix-forms child))))
+             (candidates (append siblings nodes)))
         (dolist (node candidates)
           (when (%skipped-feature-node-p node)
             (let* ((text (form-text node))

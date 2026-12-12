@@ -877,7 +877,10 @@ above its first definition.")
                (format nil "~A~%  (defun s3 () 3))~%" prefix)))))
 
 (deftest lisp-edit-form-refuses-an-inactive-twin-inside-a-wrapper
-  (let ((source "#+(and) (progn #-(and) (defun foo () 0) #+(and) (defun foo () 1))"))
+  (dolist (source '("#+(and) (progn #-(and) (defun foo () 0) #+(and) (defun foo () 1))"
+                    ;; The reader puts the skipped FOO in BAR's prefix chain.
+                    "#+(and) (progn #+(and) #-(and) (defun foo () 0)
+                                    (defun bar () 3) #+(and) (defun foo () 1))"))
     (with-temp-file "tests/tmp/edit-wrapped-twin.lisp" source
       (lambda (path)
         (let ((failure
