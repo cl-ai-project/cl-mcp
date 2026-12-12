@@ -2661,6 +2661,21 @@ handling and return the file's text afterwards."
       (ok (search "(defun foo () :a)" updated))
       (ok (search "(defun foo[1] () :new)" updated)))))
 
+(deftest literal-name-does-not-mask-an-ambiguous-indexed-form-type
+  (dolist (literal '("(defun foo[0] () 3)" "(progn (defun foo[0] () 3))"))
+    (let ((source (format nil "(defun foo () 1)~%(|cl:defun| foo () 2)~%~A~%" literal)))
+      (with-temp-file "tests/tmp/edit-bracket-type-conflict.lisp" source
+        (lambda (path)
+          (ok (handler-case
+                  (progn
+                    (lisp-edit-form :file-path path :form-type "cl:defun" :form-name "foo[0]"
+                                    :operation "delete")
+                    nil)
+                (error (e)
+                  (let ((message (princ-to-string e)))
+                    (and (search "form_type" message) (search "ambiguous" message))))))
+          (ok (equal source (fs-read-file path))))))))
+
 (deftest lisp-edit-form-index-syntax-selects-match
   (testing "index syntax [N] selects specific match from multiple"
     (with-temp-file "tests/tmp/edit-form-index-select.lisp"

@@ -804,6 +804,9 @@ type. Each reading must exhaust its own search order before we choose one."
 the first literal match."
                              form-name (format nil "~A[0~A]" base digits) base
                              (format nil "~A[0]" form-name))))
+            ;; A missing TYPE marks competing form-type readings. A literal
+            ;; can replace an out-of-range index, never a type conflict.
+            ((and index-reason (null index-type)) (values nil index-reason nil))
             ((or literal reason) (values literal reason type))
             (t (values indexed index-reason index-type))))))))
 
@@ -849,7 +852,8 @@ same as WHOLE."
                    unqualified)))))
 
 (defun %locate-reading (nodes form-type form-name base-name index)
-  "Match one reading of FORM-NAME against both spellings of FORM-TYPE in NODES."
+  "Match one reading of FORM-NAME against both spellings of FORM-TYPE in NODES.
+Return NIL for the third value only when the form type itself is ambiguous."
   (multiple-value-bind (whole unqualified) (%form-type-readings form-type)
     (multiple-value-bind (node reason) (%locate-name nodes whole form-name base-name index)
       (if (null unqualified)
