@@ -531,8 +531,8 @@ Returns an alist like extract-toplevel-form, or NIL."
    CONTENT, when supplied, is a snapshot or a disjoint span of it. CHARACTER-OFFSET
    and LINE-OFFSET locate its start in the file. PACKAGE-MAP may cover the entire snapshot.
 
-   Pre-computes toplevel form map and package map once per file for O(n)
-   performance instead of O(n*m) where m is the number of matches."
+   Builds the list spans and package map once per file. Each match still
+   searches the spans in source order."
   (let ((results nil))
     (handler-case
      (let ((content (or content (uiop/stream:read-file-string filepath)))

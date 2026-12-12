@@ -23,6 +23,8 @@
                 #:cst-node-start-line
                 #:parse-source-document
                 #:wrapper-definitions
+                #:source-form-child
+                #:cst-node-children
                 #:stray-right-parenthesis
                 #:readtable-unavailable
                 #:readtable-unavailable-designator
@@ -1745,6 +1747,15 @@ Slots:
   (let ((node (form-location-node location)))
     (subseq (form-location-text location) (cst-node-start node) (cst-node-end node))))
 
+(defun %includes-skipped-sibling-p (target)
+  "Does a reader prefix on TARGET span a skipped form before the active body?
+A true outer conditional may consume the next expression after an inactive
+one. Only inspect the prefix chain, leaving nested forms in the body alone."
+  (loop for node = target then child
+        for child = (source-form-child node)
+        while child
+        thereis (some #'%skipped-feature-node-p (cst-node-children node))))
+
 (defun locate-form-in-text (abs text form-type form-name readtable)
   "Find FORM-TYPE FORM-NAME in TEXT from ABS and return its FORM-LOCATION.
 Signal FILE-UNPARSEABLE-ERROR if parsing fails, or if the lenient reader stops
@@ -1778,6 +1789,14 @@ error lists available forms. TEXT may be an edit that has not been written yet."
                                  matched-type
                                  (inactive-form-nodes nodes text readtable package-name)
                                  text)))
+        ;; Top-level spans have already passed through %SPLIT-SWALLOWED-TWINS.
+        ;; Inside a wrapper, deleting just the active body can leave a dangling
+        ;; reader prefix, while replacing the whole range loses the skipped form.
+        (when (and (not (member target nodes :test #'eq))
+                   (%includes-skipped-sibling-p target))
+          (error "Cannot edit ~A ~A because its source range includes a skipped ~
+                  sibling. Separate the stacked feature expressions in the wrapper first."
+                 form-type form-name))
         (%make-form-location :path abs :text text :nodes nodes :node target
                              :type matched-type :package-name package-name
                              :inactive-p (and skipped t))))))

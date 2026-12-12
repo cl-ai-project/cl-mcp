@@ -34,6 +34,7 @@
            #:cst-node-end-line
            #:parse-top-level-forms
            #:parse-source-document
+           #:source-form-child
            #:source-form-body
            #:node-span
            #:wrapper-definitions
@@ -78,15 +79,18 @@ whitespace still mean what the structural checks assume. Never modified.")
 (defun %pos->line (pos)
   (line-number-at *line-table* pos))
 
+(defun source-form-child (node)
+  "Return the child carrying NODE's value at its end, if one exists.
+The end distinguishes a conditional's body from an equal feature expression."
+  (find-if (lambda (child)
+             (and (eq (cst-node-kind child) :expr)
+                  (= (cst-node-end node) (cst-node-end child))
+                  (eq (cst-node-value node) (cst-node-value child))))
+           (cst-node-children node)))
+
 (defun source-form-body (node)
-  "Descend through active reader conditionals, retaining the original node for
-callers that need the prefix. The body shares its parent's value and end.
-A feature expression with that same value must never be mistaken for the body."
-  (loop for child = (find-if (lambda (child)
-                               (and (eq (cst-node-kind child) :expr)
-                                    (= (cst-node-end node) (cst-node-end child))
-                                    (eq (cst-node-value node) (cst-node-value child))))
-                             (cst-node-children node))
+  "Follow active reader conditionals to the form under their prefixes."
+  (loop for child = (source-form-child node)
         while child do (setf node child))
   node)
 

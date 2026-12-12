@@ -876,6 +876,44 @@ above its first definition.")
                               :content "(defun s3 () 3)")
                (format nil "~A~%  (defun s3 () 3))~%" prefix)))))
 
+(deftest lisp-edit-form-refuses-an-inactive-twin-inside-a-wrapper
+  (let ((source "#+(and) (progn #-(and) (defun foo () 0) #+(and) (defun foo () 1))"))
+    (with-temp-file "tests/tmp/edit-wrapped-twin.lisp" source
+      (lambda (path)
+        (let ((failure
+                (handler-case
+                    (progn
+                      (lisp-edit-form :file-path path :form-type "defun" :form-name "foo"
+                                      :operation "replace" :content "#-(and) (defun foo () 2)")
+                      nil)
+                  (error (e) (princ-to-string e)))))
+          (ok (and failure (search "Refusing to replace" failure)))
+          (ok (not (search "form_name" (or failure ""))))
+          (ok (equal source (fs-read-file path))))))))
+
+(deftest lisp-edit-form-protects-a-skipped-sibling-inside-a-wrapper
+  (let ((source "#+(and) (progn #+(and) #+(and) #-(and) (defun off () 0) (defun live () 1))"))
+    (with-temp-file "tests/tmp/edit-skipped-sibling.lisp" source
+      (lambda (path)
+        (dolist (operation '("replace" "delete"))
+          (let ((failure
+                  (handler-case
+                      (progn
+                        (lisp-edit-form :file-path path :form-type "defun" :form-name "live"
+                                        :operation operation
+                                        :content (unless (equal operation "delete")
+                                                   "(defun live () 2)"))
+                        nil)
+                    (error (e) (princ-to-string e)))))
+            (ok (and failure (search "skipped" failure)))
+            (ok (equal source (fs-read-file path))))))))
+  (testing "comments and active feature prefixes are still safe to replace"
+    (let ((prefix "#+(and) (progn #+(and) #| note |# #-(or) "))
+      (ok (equal (concatenate 'string prefix "(defun live () 2))")
+                 (%default-edit (concatenate 'string prefix "(defun live () 1))")
+                                :form-type "defun" :form-name "live" :operation "replace"
+                                :content "(defun live () 2)"))))))
+
 (deftest lisp-edit-form-inserts-and-deletes-inside-a-wrapper
   ;; Review of PR #341.
   (testing "insert_after the last definition stays inside the wrapper, indented"

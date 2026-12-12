@@ -51,6 +51,11 @@ This also handles stacked feature expressions. `wrapper-definitions` inspects
 one level of that body and returns candidates with their own prefixes intact.
 The read and edit tools apply their existing name and ambiguity rules to them.
 Top-level inactive targets still use the edit selector's separate inactive read.
+Inside a wrapper, an active conditional can consume a skipped sibling before
+reaching its body. The edit selector rejects that combined range. Replacing it
+could erase the sibling, and deleting just the body could leave the conditional
+without an argument. Replacement also checks for inactive twins among direct
+siblings of the target.
 
 Lexical spans start at the opening parenthesis. A feature expression such as
 `(and)` can have its own span. Search uses the match offset to distinguish

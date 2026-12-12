@@ -23,6 +23,16 @@
   (nodes nil :type list :read-only t)
   (read-error nil :read-only t))
 
+;; DEFSTRUCT has no portable per-slot docstring syntax. Document the readers.
+(setf (documentation 'document-text 'function)
+      "Original source characters, including any CRLF pairs. Treat as read-only."
+      (documentation 'document-starts 'function)
+      "Vector of zero-based offsets for the starts of successive lines."
+      (documentation 'document-nodes 'function)
+      "Top-level CST nodes in source order, or NIL for a lexical document."
+      (documentation 'document-read-error 'function)
+      "Condition that stopped a partial read, or NIL when no such error was recorded.")
+
 (defstruct (source-span (:conc-name span-))
   "Half-open character range. Line numbers are one-based and inclusive."
   (start 0 :type fixnum :read-only t)
@@ -30,6 +40,17 @@
   (start-line 1 :type fixnum :read-only t)
   (end-line 1 :type fixnum :read-only t)
   (unterminated-p nil :type boolean :read-only t))
+
+(setf (documentation 'span-start 'function)
+      "Zero-based character offset at the start of the span."
+      (documentation 'span-end 'function)
+      "Exclusive character offset at the end of the span."
+      (documentation 'span-start-line 'function)
+      "One-based line number where the span starts."
+      (documentation 'span-end-line 'function)
+      "One-based line number of the last line in the span."
+      (documentation 'span-unterminated-p 'function)
+      "True for a lexical list still open at the end of the document.")
 
 (defun line-starts (text)
   "Return the character offset of each line start, including an empty final line."
