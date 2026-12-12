@@ -265,20 +265,13 @@
                  (ok (null (guard-overwritable-p)) "the guard would refuse")
                  (ok (string= (gethash "next_tool" res) "lisp-edit-form")
                      "so the hint does not promise the overwrite")))
-             (testing "a token the scanner mis-lexes as a block comment is not sent there either"
-               ;; foo#|bar| is one symbol to the reader; the file parses.
+             (testing "a # inside a token does not start a comment"
                (write-text (format nil "(list foo#|bar|)~%"))
                (let ((res (lisp-check-parens :path (namestring abs))))
-                 (ok (string= (%kind res) "unclosed-block-comment"))
+                 (ok (%ok? res))
                  (ok (null (guard-overwritable-p)))
-                 (ok (string= (gethash "next_tool" res) "lisp-edit-form"))
-                 (let ((text (gethash "diagnosis_text" res)))
-                   (ok (zerop (search "The editing tools' reader parses this file" text))
-                       "the caveat comes first")
-                   (ng (search "Close it with" text) "no instruction to change anything")
-                   (ng (search "Likely fix" text)))
-                 (ok (null (gethash "likely_fixes" res))
-                     "no machine-readable fix for a file that parses")))
+                 (ok (null (gethash "false_positive" res)))
+                 (ok (null (gethash "likely_fixes" res)))))
              (testing "a parseable file with a bracket typo look-alike gets no instruction"
                ;; a] is a symbol: the file parses, the scan says mismatch.
                (write-text (format nil "(defun g ()~%  (list a] 1))~%"))
@@ -368,9 +361,9 @@
       (ok (zerop (search "The editing tools' reader parses" (gethash "diagnosis_text" res))))))
   (testing "a symbol with #| inside is not told to close a comment"
     (let ((res (lisp-check-parens :code "(list foo#|bar| 1)")))
-      (ok (string= (%kind res) "unclosed-block-comment"))
-      (ok (eq (gethash "false_positive" res) t))
-      (ng (search "Close it with" (gethash "diagnosis_text" res)))))
+      (ok (%ok? res))
+      (ok (null (gethash "false_positive" res)))
+      (ok (null (gethash "likely_fixes" res)))))
   (testing "inline code that really is broken keeps its fix"
     (let ((res (lisp-check-parens :code (format nil "(defun f ()~%  (list 1 2"))))
       (ok (null (gethash "false_positive" res)))

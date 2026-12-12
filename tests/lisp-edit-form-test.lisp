@@ -2608,6 +2608,33 @@ handling and return the file's text afterwards."
           ;; File should be unchanged
           (ok (string= before (fs-read-file path))))))))
 
+(deftest lisp-edit-form-numeric-brackets-can-be-part-of-the-name
+  (with-temp-file "tests/tmp/edit-bracket-name.lisp"
+      (format nil "(defun foo[1] () :old)~%~%(defun after () 2)~%")
+    (lambda (path)
+      (lisp-edit-form :file-path path :form-type "defun" :form-name "foo[1]"
+                      :operation "replace" :content "(defun foo[1] () :new)")
+      (ok (equal (format nil "(defun foo[1] () :new)~%~%(defun after () 2)~%")
+                 (fs-read-file path))))))
+
+(deftest numeric-brackets-never-silently-redirect-an-edit
+  (let ((source (format nil "(defun foo () 1)~%~%(defun foo[0] () 2)~%")))
+    (with-temp-file "tests/tmp/edit-bracket-collision.lisp" source
+      (lambda (path)
+        (flet ((replace-name (name)
+                 (lisp-edit-form :file-path path :form-type "defun" :form-name name
+                                 :operation "replace" :content "(defun foo[0] () 3)")))
+          (ok (handler-case (progn (replace-name "foo[0]") nil)
+                (error (e) (search "ambiguous" (princ-to-string e)))))
+          (ok (equal source (fs-read-file path)))
+          (multiple-value-bind (node reason)
+              (locate-form-in-nodes (parse-top-level-forms source) "defun" "foo[00]")
+            (ok (null reason))
+            (ok (eql 1 (cl-mcp/src/cst:cst-node-start-line node))))
+          (replace-name "foo[0][0]")
+          (ok (equal (format nil "(defun foo () 1)~%~%(defun foo[0] () 3)~%")
+                     (fs-read-file path))))))))
+
 (deftest lisp-edit-form-index-syntax-selects-match
   (testing "index syntax [N] selects specific match from multiple"
     (with-temp-file "tests/tmp/edit-form-index-select.lisp"

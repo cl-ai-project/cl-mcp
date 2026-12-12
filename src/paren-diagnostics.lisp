@@ -7,6 +7,9 @@
 
 (defpackage #:cl-mcp/src/paren-diagnostics
   (:use #:cl)
+  (:import-from #:cl-mcp/src/source-lexer
+                #:map-code-characters
+                #:prefix-needs-object-p)
   (:import-from #:cl-mcp/src/parinfer
                 #:apply-indent-mode)
   (:import-from #:uiop
@@ -81,129 +84,6 @@ symbol character) can point at the bracket itself."
                             :opener-column top-col
                             :opener-offset top-off)))))))
 
-(defstruct scan-state
-  (line 1 :type fixnum)
-  (col 1 :type fixnum)
-  (stack '() :type list)
-  (in-string nil :type boolean)
-  ;; Where the current string literal opened, so an unterminated one can be
-  ;; reported at its opening quote rather than as a paren problem.
-  (string-open-line 1 :type fixnum)
-  (string-open-col 1 :type fixnum)
-  (string-open-pos 0 :type fixnum)
-  ;; Inside a |...| multiple-escape symbol: delimiters there are symbol text.
-  (in-multi-escape nil :type boolean)
-  (escape nil :type boolean)
-  (line-comment nil :type boolean)
-  (block-depth 0 :type fixnum)
-  (block-open-pos 0 :type fixnum))
-
-(defun %scan-handle-line-comment (state ch)
-  (when (char= ch #\Newline)
-    (setf (scan-state-line-comment state) nil)))
-
-(defun %scan-handle-string (state ch)
-  (cond
-    ((scan-state-escape state)
-     (setf (scan-state-escape state) nil))
-    ((char= ch #\\)
-     (setf (scan-state-escape state) t))
-    ((char= ch #\")
-     (setf (scan-state-in-string state) nil))))
-
-(defun %scan-handle-block-comment (state ch next)
-  "Handle a character inside a #| ... |# comment. Returns T when a two-character
-sequence was consumed: |# closes one level, and a nested #| opens another, so
-an inner |# does not end the outer comment early."
-  (cond
-    ((and (char= ch #\|) next (char= next #\#))
-     (decf (scan-state-block-depth state))
-     t)
-    ((and (char= ch #\#) next (char= next #\|))
-     (incf (scan-state-block-depth state))
-     t)
-    (t nil)))
-
-(defvar *scan-brackets* t
-  "When true (the default), SCAN-DELIMITERS tracks [ ] and { } as delimiters
-alongside ( ). Bound to NIL for a rescan that must judge the parentheses
-alone, treating brackets as the symbol characters they are in standard
-syntax.")
-
-(defun %scan-handle-normal (state ch next idx base-offset text)
-  "Handle a character in normal (non-string, non-comment) context.
-Returns (VALUES err consumed) where CONSUMED is NIL or a positive integer
-indicating how many additional characters past CH were consumed."
-  (cond
-   ((char= ch #\;) (setf (scan-state-line-comment state) t) (values nil nil))
-   ((char= ch #\")
-    (setf (scan-state-in-string state) t
-          (scan-state-string-open-line state) (scan-state-line state)
-          (scan-state-string-open-col state) (scan-state-col state)
-          (scan-state-string-open-pos state) (+ base-offset idx))
-    (values nil nil))
-   ;; Single escape outside a string: the next character belongs to a symbol,
-   ;; so \( and \) are not delimiters. An escaped newline is left to the
-   ;; normal path so the line counter still advances over it.
-   ((and (char= ch #\\) next (char/= next #\Newline)) (values nil 1))
-   ;; Multiple escape: everything up to the matching | is symbol text. A
-   ;; block-comment opener never reaches here as |, since #| is recognised
-   ;; at its # below, and |# only occurs inside a block comment.
-   ((char= ch #\|) (setf (scan-state-in-multi-escape state) t) (values nil nil))
-   ;; Character literal: #\x or #\Space etc.  Skip past entirely so that
-   ;; delimiter characters like #\( are not treated as open-parens.
-   ((and (char= ch #\#) next (char= next #\\))
-    (let ((skip 1))  ; at minimum skip the backslash
-      (let ((char-pos (+ idx 2)))
-        (when (< char-pos (length text))
-          (incf skip)  ; skip the character after backslash
-          ;; Named character literals: consume remaining alpha chars
-          (when (alpha-char-p (char text char-pos))
-            (loop for k from (1+ char-pos) below (length text)
-                  while (alpha-char-p (char text k))
-                  do (incf skip)))))
-      (values nil skip)))
-   ((and (char= ch #\#) next (char= next #\|))
-    (when (zerop (scan-state-block-depth state))
-      (setf (scan-state-block-open-pos state) (+ base-offset idx)))
-    (incf (scan-state-block-depth state))
-    (values nil 1))
-   ((or (char= ch #\()
-        (and *scan-brackets* (or (char= ch #\[) (char= ch #\{))))
-    (setf (scan-state-stack state)
-            (%scan-parens-push-open (scan-state-stack state)
-             (scan-state-line state) (scan-state-col state) base-offset ch
-             idx))
-    (values nil nil))
-   ((or (char= ch #\))
-        (and *scan-brackets* (or (char= ch #\]) (char= ch #\}))))
-    (multiple-value-bind (new-stack err)
-        (%scan-parens-pop-open (scan-state-stack state) (scan-state-line state)
-         (scan-state-col state) base-offset ch idx)
-      (setf (scan-state-stack state) new-stack)
-      (values err nil)))
-   (t (values nil nil))))
-
-(defun %scan-advance-position (state ch)
-  (cond
-    ((char= ch #\Newline)
-     (incf (scan-state-line state))
-     (setf (scan-state-col state) 1))
-    (t
-     (incf (scan-state-col state)))))
-
-(defun %scan-handle-multi-escape (state ch)
-  "Handle a character inside a |...| multiple-escape symbol: a \\ escapes the
-next character (so \\| does not end the symbol), an unescaped | ends it,
-and everything else -- parentheses included -- is symbol text."
-  (cond
-    ((scan-state-escape state)
-     (setf (scan-state-escape state) nil))
-    ((char= ch #\\)
-     (setf (scan-state-escape state) t))
-    ((char= ch #\|)
-     (setf (scan-state-in-multi-escape state) nil))))
-
 (defun scan-delimiters (text &key (base-offset 0) (brackets t))
   "Return a plist describing balance of delimiters in TEXT.
 Keys: :ok (boolean), :kind (string|nil), :expected, :found, :offset, :line, :column.
@@ -211,83 +91,37 @@ With BRACKETS true (the default) [ ] and { } are tracked as delimiters as
 well; with BRACKETS NIL only ( ) count and brackets are symbol characters.
 :kind is one of \"extra-close\", \"mismatch\", \"unclosed\",
 \"unclosed-block-comment\", \"unclosed-string\". BASE-OFFSET is added to
-:offset only; :line and :column are always relative to the start of TEXT.
-Known divergence from the reader, shared by every lexer here: #| is taken
-to open a block comment even directly after token constituents, where the
-reader would read foo#|bar| as one symbol."
-  (let ((*scan-brackets* brackets)
-        (state (make-scan-state))
-        (len (length text))
-        (idx 0))
-    (loop while (< idx len)
-          for ch = (char text idx)
-          for next = (and (< (1+ idx) len) (char text (1+ idx)))
-          do
-            (cond
-              ((scan-state-line-comment state)
-               (%scan-handle-line-comment state ch))
-              ((scan-state-in-string state)
-               (%scan-handle-string state ch))
-              ((scan-state-in-multi-escape state)
-               (%scan-handle-multi-escape state ch))
-              ((plusp (scan-state-block-depth state))
-               (when (%scan-handle-block-comment state ch next)
-                 (incf idx)
-                 (incf (scan-state-col state))))
-              (t
-               (multiple-value-bind (err consumed)
-                   (%scan-handle-normal state ch next idx base-offset text)
-                 (when err
-                   (return-from scan-delimiters err))
-                 (when consumed
-                   (let ((n (if (integerp consumed) consumed 1)))
-                     ;; #\<Newline> is the one skipped construct that spans
-                     ;; a line: keep the line counter honest over it.
-                     (if (find #\Newline text :start (1+ idx)
-                                              :end (min len (+ idx n 1)))
-                         (setf (scan-state-line state) (1+ (scan-state-line state))
-                               (scan-state-col state) 0)
-                         (incf (scan-state-col state) n))
-                     (incf idx n))))))
-            (%scan-advance-position state ch)
-            (incf idx))
-    (when (scan-state-in-string state)
-      ;; Input ended inside a string literal: report the opening quote, not
-      ;; the enclosing form, so the caller is not sent chasing parentheses.
-      (return-from scan-delimiters
-        (list :ok nil
-              :kind "unclosed-string"
-              :expected "\""
-              :found nil
-              :offset (scan-state-string-open-pos state)
-              :line (scan-state-string-open-line state)
-              :column (scan-state-string-open-col state))))
-    (when (plusp (scan-state-block-depth state))
-      (let* ((open-pos  (scan-state-block-open-pos state))
-             (local-pos (- open-pos base-offset))
-             (pre       (subseq text 0 (min local-pos (length text))))
-             (r-line    (1+ (count #\Newline pre)))
-             (col-start (or (position #\Newline pre :from-end t) -1))
-             (r-col     (- local-pos col-start)))
-        (return-from scan-delimiters
-          (list :ok nil
-                :kind "unclosed-block-comment"
-                :expected nil
-                :found nil
-                :offset open-pos
-                :line r-line
-                :column r-col))))
-    (when (scan-state-stack state)
-      (destructuring-bind (ch l c off) (pop (scan-state-stack state))
-        (return-from scan-delimiters
-          (list :ok nil
-                :kind "unclosed"
-                :expected (string (%closing ch))
-                :found nil
-                :offset off
-                :line l
-                :column c))))
-    (list :ok t)))
+:offset only; :line and :column are always relative to the start of TEXT."
+  (let ((stack nil))
+    (flet ((visit (ch idx line col)
+             (cond
+               ((or (char= ch #\() (and brackets (find ch "[{")))
+                (setf stack (%scan-parens-push-open stack line col base-offset ch idx)))
+               ((or (char= ch #\)) (and brackets (find ch "]}")))
+                (multiple-value-bind (rest err)
+                    (%scan-parens-pop-open stack line col base-offset ch idx)
+                  (when err (return-from scan-delimiters err))
+                  (setf stack rest))))))
+      (multiple-value-bind (state depth end-line opener)
+          (map-code-characters text #'visit)
+        (declare (ignore state end-line))
+        (cond
+          (opener
+           ;; A trailing # or | can leave the scan pending inside a comment.
+           ;; DEPTH still distinguishes that case from an unfinished string.
+           (let ((comment-p (plusp depth)))
+             (list :ok nil
+                   :kind (if comment-p "unclosed-block-comment" "unclosed-string")
+                   :expected (unless comment-p "\"")
+                   :found nil
+                   :offset (+ base-offset opener)
+                   :line (1+ (count #\Newline text :end opener))
+                   :column (- opener (or (position #\Newline text :end opener :from-end t) -1)))))
+          (stack
+           (destructuring-bind (ch line col offset) (first stack)
+             (list :ok nil :kind "unclosed" :expected (string (%closing ch))
+                   :found nil :offset offset :line line :column col)))
+          (t (list :ok t)))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Diagnosis and repair hints
@@ -323,158 +157,6 @@ unclosed string returns the plain scan plist."
                             :unclosed-form-line line
                             :unclosed-form-head (%form-head text line)))))))))
 
-(defun %prefix-needs-object-p (ch before)
-  "Return T when CH, read as code, needs an object after it, so that a )
-placed right after it would not read: a quote, backquote, comma or single
-escape always; an @ only as the second half of ,@ (a lone @ is a symbol
-constituent, so bar@ is a symbol); a # only when it starts a token (BEFORE,
-the preceding character, is NIL at the start of the text, or whitespace, a
-paren, a prefix or a string quote -- the terminating characters, ) among
-them, since (g x)# starts a dispatch too), since # is non-terminating and
-bar# is a symbol. The one rule behind both %MAP-CODE-CHARACTERS' :pending
-state at END and %ANY-FIX-OUTSIDE-CODE-P's rejection of a closer after a
-prefix at the end of a line."
-  (case ch
-    ((#\' #\` #\, #\\) t)
-    (#\@ (eql before #\,))
-    (#\# (or (null before)
-             (and (member before '(#\Space #\Tab #\Newline #\Return
-                                   #\( #\) #\' #\` #\, #\"))
-                  t)))
-    (t nil)))
-
-(defun %map-code-characters (text function &key end state-fn)
-  "Call FUNCTION with (CH IDX LINE COL) for every character of TEXT that is
-outside strings, line comments, block comments, character literals,
-single-escaped characters (a \\ outside a string makes the next character
-part of a symbol, so \\) is not a delimiter) and |...| multiple-escape
-symbols (whose parentheses are symbol text). LINE and COL are 1-based.
-When STATE-FN is given it is called with (IDX STATE) for every position the
-scan visits, STATE being the lexical state in effect just before IDX; this
-lets a caller classify many positions in one pass instead of rescanning.
-Scanning stops at position END (default: the end of TEXT) and returns two
-values: the lexical state reached there (:code, :string, :string-escape,
-:symbol, :symbol-escape, :line-comment, :block-comment or :pending) and the
-block-comment nesting depth at that point. Nothing at or past END is ever
-consulted, so
-the state at END depends only on the text before it: a construct that would
-need the character at END (\\x, #\\x, #|, |#, or a reader prefix such as
-' ` , @ # that needs a following object) is reported as :pending instead."
-  (let ((len (min (length text) (or end (length text))))
-        (idx 0) (line 1) (col 1)
-        (in-string nil) (in-symbol nil) (escape nil) (line-comment nil)
-        (block-depth 0) (pending nil) (in-token nil) (prefix-end nil))
-    (flet ((state ()
-             (cond (pending :pending)
-                   (line-comment :line-comment)
-                   ((and in-string escape) :string-escape)
-                   (in-string :string)
-                   ((and in-symbol escape) :symbol-escape)
-                   (in-symbol :symbol)
-                   ((plusp block-depth) :block-comment)
-                   (t :code))))
-      (loop while (< idx len)
-            do (let* ((ch (char text idx))
-                      (last-p (>= (1+ idx) len))
-                      (next (and (not last-p) (char text (1+ idx)))))
-                 (when state-fn
-                   (funcall state-fn idx (state)))
-                 (cond
-                   (line-comment
-                    (when (char= ch #\Newline) (setf line-comment nil)))
-                   (in-string
-                    (cond (escape (setf escape nil))
-                          ((char= ch #\\) (setf escape t))
-                          ((char= ch #\") (setf in-string nil))))
-                   (in-symbol
-                    ;; |...|: \ escapes the next character, an unescaped |
-                    ;; ends the symbol, everything else is symbol text.
-                    (cond (escape (setf escape nil))
-                          ((char= ch #\\) (setf escape t))
-                          ((char= ch #\|) (setf in-symbol nil))))
-                   ((plusp block-depth)
-                    (cond ((and last-p (or (char= ch #\|) (char= ch #\#)))
-                           ;; |# or a nested #| would need the character at END.
-                           (setf pending t)
-                           (return))
-                          ((and (char= ch #\|) next (char= next #\#))
-                           (decf block-depth) (incf idx) (incf col))
-                          ((and (char= ch #\#) next (char= next #\|))
-                           (incf block-depth) (incf idx) (incf col))))
-                   (prefix-end
-                    ;; The numeric argument and sub-character of a dispatch macro
-                    ;; (or the @ or . after comma) belong to the reader prefix.
-                    (when (= idx prefix-end)
-                      (when (and last-p (%prefix-needs-object-p ch (char text (1- idx))))
-                        (setf pending t)
-                        (return))
-                      (setf prefix-end nil
-                            in-token (find ch ":*bBoOxXrR")))
-                    (funcall function ch idx line col))
-                   ((and last-p
-                         (if (char= ch #\#)
-                             (not in-token)
-                             (%prefix-needs-object-p ch (and (plusp idx) (char text (1- idx))))))
-                    ;; A two-character construct or a reader prefix would reach
-                    ;; past END: stop here and report the token as pending
-                    ;; instead of consulting text the caller asked us not to.
-                    ;; The same rule %ANY-FIX-OUTSIDE-CODE-P applies mid-text,
-                    ;; so bar@ and bar# at END stay symbols, not prefixes.
-                    (setf pending t)
-                    (return))
-                   ((char= ch #\;) (setf line-comment t in-token nil))
-                   ((char= ch #\") (setf in-string t in-token nil))
-                   ((char= ch #\\)
-                    ;; The escaped character is part of a token, even when it is whitespace.
-                    (setf in-token t)
-                    (incf idx)
-                    (if (char= next #\Newline)
-                        (setf line (1+ line) col 0)
-                        (incf col)))
-                   ((and (char= ch #\#) (not in-token))
-                    ;; # is nonterminating inside a token: in pre#|a| the
-                    ;; bars escape symbol characters. Only an initial # dispatches.
-                    (let* ((sub (position-if-not #'digit-char-p text :start (1+ idx) :end len))
-                           (sub-char (and sub (char text sub))))
-                      (case sub-char
-                        ((nil) (setf pending t) (return))
-                        (#\|
-                         (incf block-depth)
-                         (incf col (- sub idx))
-                         (setf idx sub))
-                        (#\\
-                         (let ((literal (1+ sub)))
-                           (when (>= literal len) (setf pending t) (return))
-                           (let* ((ch (char text literal))
-                                  (last (if (alpha-char-p ch)
-                                            (1- (or (position-if-not #'alpha-char-p text
-                                                                     :start literal :end len)
-                                                    len))
-                                            literal)))
-                             (if (char= ch #\Newline)
-                                 (setf line (1+ line) col 0)
-                                 (incf col (- last idx)))
-                             (setf idx last))))
-                        (otherwise
-                         (setf prefix-end sub)
-                         (funcall function ch idx line col)))))
-                   ((char= ch #\|)
-                    ;; Multiple escape (checked after #| above).
-                    (setf in-symbol t in-token t))
-                   (t
-                    (setf in-token (not (member ch '(#\Space #\Tab #\Newline #\Return #\Page
-                                                     #\( #\) #\' #\` #\,))))
-                    (when (and (char= ch #\,) (member next '(#\@ #\.)))
-                      (setf prefix-end (1+ idx)))
-                    (funcall function ch idx line col)))
-                 (if (char= ch #\Newline)
-                     (setf line (1+ line) col 1)
-                     (incf col))
-                 (incf idx)))
-      (when state-fn
-        (funcall state-fn len (state)))
-      (values (state) block-depth))))
-
 (defun lexical-state-at (text pos)
   "Return the lexical state in effect just before position POS of TEXT, as
 scanned from its beginning: :code, :string, :string-escape (inside a string
@@ -488,18 +170,19 @@ lisp-patch-form compares this at the end of a replacement in the original
 and patched form texts; a mismatch means new_text opened a string or comment
 that swallows the unchanged suffix, so region parenthesis counts no longer
 describe a real delimiter difference."
-  (%map-code-characters text
-                        (lambda (ch idx line col)
-                          (declare (ignore ch idx line col))
-                          nil)
-                        :end pos))
+  (multiple-value-bind (state depth)
+      (map-code-characters text
+                           (lambda (ch idx line col)
+                             (declare (ignore ch idx line col)))
+                           :end pos)
+    (values state depth)))
 
 (defun %next-top-level-line (text)
   "Return the 1-based line of the first \"(\" in column 1 that appears while an
 earlier form is still open, or NIL. Such a line almost always means the
 previous top-level form was never closed."
   (let ((depth 0))
-    (%map-code-characters
+    (map-code-characters
      text
      (lambda (ch idx line col)
        (declare (ignore idx))
@@ -540,7 +223,7 @@ token (the character behind a \\, the body of a #\\x literal) are marked
 :token, which counts as non-code.
 The final element is the state at the end of TEXT."
   (let ((mask (make-array (1+ (length text)) :initial-element :token)))
-    (%map-code-characters text
+    (map-code-characters text
                           (lambda (ch idx line col)
                             (declare (ignore ch idx line col))
                             nil)
@@ -552,7 +235,7 @@ The final element is the state at the end of TEXT."
 A literal newline and an escaped Return before a newline are data, not formatting."
   (let* ((size (length text))
          (mask (make-array size :element-type 'bit :initial-element 0)))
-    (%map-code-characters
+    (map-code-characters
      text (constantly nil)
      :state-fn (lambda (i state)
                  (when (and (< i size) (member (char text i) '(#\Return #\Newline))
@@ -616,7 +299,7 @@ character. Linear in the size of TEXT: the lexical states come from one
                  (or (not (eq (svref mask pos) :code))
                      (and (plusp pos)
                           (eq (svref mask (1- pos)) :code)
-                          (%prefix-needs-object-p
+                          (prefix-needs-object-p
                            (char text (1- pos))
                            (and (> pos 1) (char text (- pos 2)))))))))
         (loop for fix in fixes
@@ -681,7 +364,7 @@ that opened before START is not code."
   (let ((opens 0)
         (closes 0)
         (end (or end (length text))))
-    (%map-code-characters
+    (map-code-characters
      text
      (lambda (ch idx line col)
        (declare (ignore line col))

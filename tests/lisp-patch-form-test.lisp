@@ -122,6 +122,15 @@ running as root), THUNK is skipped instead."
           (ok (search "(* x 2)" updated))
           (ok (null (search "(+ x 1)" updated))))))))
 
+(deftest lisp-patch-form-matches-literal-numeric-brackets
+  (with-temp-file "tests/tmp/patch-bracket-name.lisp"
+      (format nil "(defun foo () 1)~%~%(defun foo[1] () 1)~%")
+    (lambda (path)
+      (lisp-patch-form :file-path path :form-type "defun" :form-name "foo[1]"
+                       :old-text "() 1" :new-text "() 2")
+      (ok (equal (format nil "(defun foo () 1)~%~%(defun foo[1] () 2)~%")
+                 (fs-read-file path))))))
+
 (deftest lisp-patch-form-preserves-surrounding
   (testing "patch only modifies target form, rest of file unchanged"
     (with-temp-file "tests/tmp/patch-preserve.lisp"

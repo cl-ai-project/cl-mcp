@@ -52,6 +52,12 @@ protocol sessions. Issue #132 tracks explicit handles for cross-call state. [202
 
 ## Phase 3 · Source, tests, and tool contracts
 
+Search, delimiter diagnostics and patch checks now share the standard-syntax
+traversal in [source-lexer](../src/source-lexer.lisp). It tracks token boundaries,
+escapes, comments and source positions without loading the project. The shared
+form selector also handles [literal names ending in numeric brackets](tools.md#lisp-edit-form).
+The CST reader and indentation repair still have their own responsibilities.
+
 The proposed source document would retain feature conditionals, expose source spans, and
 share a lexer and symbol parser across reading, editing, search, and diagnostics. Compare
 those spans on active and inactive forms, named readtables, and CRLF input. Verify which

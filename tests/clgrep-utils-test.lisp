@@ -666,6 +666,21 @@ said of the same tree."
                                :form-types '("define-endpoint")
                                :include-form nil))))))
 
+(deftest search-respects-symbol-escapes-and-dispatch-boundaries
+  (dolist (token '("foo#|bar|" "|left( ; #|suffix" "a\\(" "a\\ #|x)|" "|a\\|(|"))
+    (let* ((first (format nil "(defun before () '~A)" token))
+           (text (format nil "~A~C~%#| #| ( |# ) |#~C~%(defun after () 2)"
+                         first #\Return #\Return))
+           (forms (scan-toplevel-forms text)))
+      (ok (equal '(1 3) (mapcar #'toplevel-form-start-line forms)) token)
+      (ok (eql (length first) (toplevel-form-end-pos (first forms))))
+      (ok (notany #'toplevel-form-unterminated-p forms))))
+  (with-temp-dsl-project (dir (format nil "(defun before () 'foo#|bar|)~%(defun after () 2)"))
+    (let ((results (semantic-grep dir "after" :include-form nil)))
+      (ok (= 1 (length results)))
+      (ok (equal "after" (cdr (assoc :form-name (first results)))))
+      (ok (null (assoc :unterminated (first results)))))))
+
 (deftest test-scan-toplevel-forms-keeps-unterminated-form
   (testing "a form still open at EOF is returned, flagged, and spans to the end"
     (let* ((content (format nil "(defun a ()~%  (list 1))~%~%(defun b ()~%  (list 2)~%~%~

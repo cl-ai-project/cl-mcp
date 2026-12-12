@@ -2,6 +2,8 @@
 
 (defpackage #:cl-mcp/src/utils/clgrep
   (:use #:cl)
+  (:import-from #:cl-mcp/src/source-lexer
+                #:map-code-characters)
   (:import-from #:cl-ppcre
                 #:scan
                 #:create-scanner)
@@ -81,106 +83,32 @@ lines it swallowed still belong to a form."
   (unterminated-p nil))
 
 (defun scan-toplevel-forms (content)
-  "Scan CONTENT and return a list of TOPLEVEL-FORM structs.
-   Handles strings, comments, character literals, nested block comments,
-   and escape sequences correctly."
+  "Return the spans of top-level lists in CONTENT, including any unfinished last list.
+Use the same standard-syntax traversal as delimiter diagnostics and patch checks."
   (let ((forms nil)
-        (state :normal)
-        (paren-depth 0)
-        (block-comment-depth 0)
-        (current-line 1)
-        (form-start-pos nil)
-        (form-start-line nil)
-        (pos 0)
-        (len (length content)))
-    (loop while (< pos len)
-          for char = (char content pos)
-          do (case state
-               (:normal
-                (cond
-                 ;; Character literal #\x
-                 ((and (char= char #\#)
-                       (< (1+ pos) len)
-                       (char= (char content (1+ pos)) #\\))
-                  (incf pos 2)
-                  (when (< pos len)
-                    (when (char= (char content pos) #\Newline)
-                      (incf current-line))
-                    (incf pos))
-                  (decf pos))
-                 ;; String start
-                 ((char= char #\") (setf state :string))
-                 ;; Line comment
-                 ((char= char #\;) (setf state :comment))
-                 ;; Block comment start #|
-                 ((and (char= char #\#)
-                       (< (1+ pos) len)
-                       (char= (char content (1+ pos)) #\|))
-                  (setf state :block-comment)
-                  (setf block-comment-depth 1)
-                  (incf pos))
-                 ;; Open paren
-                 ((char= char #\()
-                  (when (zerop paren-depth)
-                    (setf form-start-pos pos
-                          form-start-line current-line))
-                  (incf paren-depth))
-                 ;; Close paren
-                 ((char= char #\))
-                  (when (plusp paren-depth)
-                    (decf paren-depth)
-                    (when (zerop paren-depth)
-                      (push
-                       (make-toplevel-form :start-pos form-start-pos
-                                           :end-pos (1+ pos)
-                                           :start-line form-start-line
-                                           :end-line current-line)
-                       forms)
-                      (setf form-start-pos nil
-                            form-start-line nil))))))
-               (:string
-                (cond
-                 ((char= char #\\) (setf state :escape))
-                 ((char= char #\") (setf state :normal))))
-               (:escape (setf state :string))
-               (:comment
-                (when (char= char #\Newline) (setf state :normal)))
-               (:block-comment
-                (cond
-                 ;; Nested block comment start #|
-                 ((and (char= char #\#)
-                       (< (1+ pos) len)
-                       (char= (char content (1+ pos)) #\|))
-                  (incf block-comment-depth)
-                  (incf pos))
-                 ;; Block comment end |#
-                 ((and (char= char #\|)
-                       (< (1+ pos) len)
-                       (char= (char content (1+ pos)) #\#))
-                  (decf block-comment-depth)
-                  (when (zerop block-comment-depth)
-                    (setf state :normal))
-                  (incf pos)))))
-             (when (char= char #\Newline)
-               (incf current-line))
-             (incf pos))
-    ;; A form still open at EOF swallows the rest of the file. Keep it, flagged,
-    ;; so the lines it swallowed still belong to a form instead of vanishing
-    ;; from every result; callers decide how to present it.
-    (when form-start-pos
-      ;; CURRENT-LINE has already moved past a trailing newline, so step back to
-      ;; the last line holding content: the closing-paren path above reports that
-      ;; line, and both paths must agree on what END-LINE means.
-      (let ((last-line (if (and (plusp len)
-                                (char= (char content (1- len)) #\Newline))
-                           (1- current-line)
-                           current-line)))
-        (push (make-toplevel-form :start-pos form-start-pos
-                                  :end-pos len
-                                  :start-line form-start-line
-                                  :end-line last-line
-                                  :unterminated-p t)
-              forms)))
+        (depth 0)
+        start-pos start-line)
+    (flet ((visit (ch idx line col)
+             (declare (ignore col))
+             (case ch
+               (#\(
+                (when (zerop depth)
+                  (setf start-pos idx start-line line))
+                (incf depth))
+               (#\)
+                (when (and (plusp depth) (zerop (decf depth)))
+                  (push (make-toplevel-form :start-pos start-pos :end-pos (1+ idx)
+                                            :start-line start-line :end-line line)
+                        forms))))))
+      (let ((end-line (nth-value 2 (map-code-characters content #'visit))))
+        (when (plusp depth)
+          ;; As for a closed list, END-LINE is the last line holding content.
+          (when (char= (char content (1- (length content))) #\Newline)
+            (decf end-line))
+          (push (make-toplevel-form :start-pos start-pos :end-pos (length content)
+                                    :start-line start-line :end-line end-line
+                                    :unterminated-p t)
+                forms))))
     (nreverse forms)))
 
 (defun split-lines (text)

@@ -670,42 +670,26 @@ is kept."
                      (write-char c out)
                      (incf i)))))))))))
 
-(defun %locate-form-of-type (nodes form-type form-name)
-  "Find the CST node among NODES -- top-level nodes as PARSE-TOP-LEVEL-FORMS
-returns them -- whose head's lower-cased symbol name is FORM-TYPE and which
-matches FORM-NAME (the [N] index suffix, defmethod's normalized signature
-matching, reader-prefix stripping).  Returns (VALUES NODE ERROR-STRING).
-LOCATE-FORM-IN-NODES decides which FORM-TYPE strings to try.
-
-NODE is the sole matching node, or NIL when it cannot be resolved to exactly
-one: zero matches, an [N] index out of range, or more than one match without
-a disambiguating index.  ERROR-STRING is NIL for zero matches -- a plain,
-non-exceptional absence -- and a descriptive message for the other two: an
-out-of-range index, or an ambiguous set of matches (naming each candidate's
-own signature and its [N] index).  A FORM-NAME that strips down to the empty
-string is also reported this way, before any node is searched."
-  (multiple-value-bind (base-name index)
-      ;; (?s): a name broken over lines still carries its [N] suffix.
-      (let ((match (nth-value 1 (scan-to-strings "(?s)^(.+?)\\[(\\d+)\\]$" form-name))))
-        (if match
-            (values (aref match 0) (parse-integer (aref match 1)))
-            (values form-name nil)))
-    (let* ((stripped (%strip-hash-colon
-                      (string-downcase
-                       ;; Feature expressions in front of the name choose
-                       ;; among NODES (%FIND-TARGET); the name is what is left.
-                       (%strip-name-prefix (%split-feature-qualified-name base-name)))))
-           ;; A method's signature and a list-valued name are compared as
-           ;; %DEFINITION-CANDIDATES writes them: whitespace collapsed, no
-           ;; package prefixes; the text with only its whitespace collapsed
-           ;; is an earlier listing's form.  Those readings are offered to a
-           ;; form whose name IS a list only: a string name such as
-           ;; "(pkg:value)" is compared as written, so "(pkg:value)" never
-           ;; selects (defthing "(value)").
-           ;; Whitespace around a symbol or string name is part of it ("foo "
-           ;; is not "foo"); only the method and list readings, which
-           ;; collapse whitespace anyway, see the name trimmed.
-           (trimmed (string-trim '(#\Space #\Tab #\Newline #\Return #\Page) stripped))
+(defun %locate-name (nodes form-type form-name &optional (base-name form-name) index)
+  "Find BASE-NAME in NODES, selecting INDEX among its matches when supplied.
+FORM-NAME is the original request for diagnostics. Return the node and NIL,
+or NIL and a reason for an invalid or ambiguous request. A plain absence
+returns two NIL values."
+  ;; Feature expressions choose among NODES in %FIND-TARGET.
+  (let ((stripped (%strip-hash-colon
+                   (string-downcase
+                    (%strip-name-prefix (%split-feature-qualified-name base-name))))))
+    ;; A method's signature and a list-valued name are compared as
+    ;; %DEFINITION-CANDIDATES writes them: whitespace collapsed, no
+    ;; package prefixes; the text with only its whitespace collapsed
+    ;; is an earlier listing's form.  Those readings are offered to a
+    ;; form whose name IS a list only: a string name such as
+    ;; "(pkg:value)" is compared as written, so "(pkg:value)" never
+    ;; selects (defthing "(value)").
+    ;; Whitespace around a symbol or string name is part of it ("foo "
+    ;; is not "foo"); only the method and list readings, which
+    ;; collapse whitespace anyway, see the name trimmed.
+    (let* ((trimmed (string-trim '(#\Space #\Tab #\Newline #\Return #\Page) stripped))
            (list-reading-p (and (string/= form-type "defmethod")
                                 (plusp (length trimmed))
                                 (char= (char trimmed 0) #\()))
@@ -722,7 +706,7 @@ string is also reported this way, before any node is searched."
            ;; The form_name a "Multiple matches" listing spells for [N] is the
            ;; caller's own text: the same query, so the same list, whatever
            ;; mix of string, symbol and list names the file holds.  The [N]
-           ;; regex above reads it back across line breaks.
+           ;; suffix also works on names spanning several lines.
            (listed-name base-name)
            (plain-targets (list target))
            (matches nil))
@@ -800,6 +784,28 @@ provide a non-empty name (e.g. \"my-pkg\" instead of \"#:\" alone)"))
                                                (format nil "~A[~D]" listed-name i))))))
                  (values nil (format nil "Multiple matches for ~A ~A. Specify an index:~%~{  ~A~%~}"
                                      form-type form-name descriptions))))))))))
+
+(defun %locate-form-of-type (nodes form-type form-name)
+  "Resolve FORM-NAME both as a literal name and with an optional [N] index.
+Brackets are symbol constituents. Refuse to choose between different forms
+when both readings work. Preserve the indexed diagnostic if no literal exists."
+  (let ((suffix (nth-value 1 (scan-to-strings "(?s)^(.+?)\\[(\\d+)\\]$" form-name))))
+    (multiple-value-bind (literal reason) (%locate-name nodes form-type form-name)
+      (unless suffix
+        (return-from %locate-form-of-type (values literal reason)))
+      (let ((base (aref suffix 0))
+            (digits (aref suffix 1)))
+        (multiple-value-bind (indexed index-reason)
+            (%locate-name nodes form-type form-name base (parse-integer digits))
+          (cond
+            ((and indexed (or literal reason) (not (eq indexed literal)))
+             (values nil
+                     (format nil "form_name ~S is ambiguous. Use ~S to index ~S or ~S for ~
+the first literal match."
+                             form-name (format nil "~A[0~A]" base digits) base
+                             (format nil "~A[0]" form-name))))
+            ((or literal reason) (values literal reason))
+            (t (values indexed index-reason))))))))
 
 (defun %form-type-readings (form-type)
   "Return the ways FORM-TYPE can name a form's head, as (values WHOLE UNQUALIFIED).
