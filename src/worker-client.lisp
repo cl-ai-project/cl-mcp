@@ -22,7 +22,8 @@
   (:import-from #:cl-mcp/src/utils/nesting #:json-too-deep-p #:+max-json-nesting+)
   (:import-from #:cl-mcp/src/wire/framing
                 #:%read-line-limited #:+max-json-line-bytes+ #:line-too-long)
-  (:import-from #:cl-mcp/src/utils/sanitize #:decode-json-text #:encode-json-line)
+  (:import-from #:cl-mcp/src/utils/sanitize
+                #:decode-json-text #:encode-json-line #:sanitize-for-json)
   (:import-from #:cl-mcp/src/utils/deadline
                 #:*retired-leaked-thread-reason*
                 #:+leaked-thread-exit-code+)
@@ -225,11 +226,14 @@ INIT-ERROR holds the failure message in :FAILED state and is NIL otherwise."
     ;; from leaking into every worker's environment.
     "MCP_WORKER_INIT_SYSTEM" "MCP_WORKER_INIT_ENTRY" "MCP_WORKER_INIT_EVAL"
     "MCP_WORKER_INIT_PACKAGE" "MCP_WORKER_INIT_MAX_FAILURES"
-    "MCP_WORKER_INIT_MODE" "MCP_WORKER_INIT_DEPENDENCY_WARNINGS")
+    "MCP_WORKER_INIT_MODE" "MCP_WORKER_INIT_DEPENDENCY_WARNINGS"
+    ;; Read only where the parent builds a worker's command line.
+    "MCP_WORKER_DYNAMIC_SPACE_SIZE")
   "Environment variables that must NOT be inherited from the parent.
 MCP_WORKER_SECRET/ID/PARENT_PID are set explicitly per-worker.
 MCP_LOG_FILE is excluded so workers don't write to the parent's log file.
-MCP_WORKER_INIT_* are read only by the parent and passed as RPC params.")
+MCP_WORKER_INIT_* are read only by the parent and passed as RPC params.
+MCP_WORKER_DYNAMIC_SPACE_SIZE is read only by the parent, for the command line.")
 
 (defun %build-environment (secret id)
   "Build the environment for worker processes.
@@ -324,6 +328,73 @@ loaded in the current image, or NIL otherwise."
   "Return the file loaded before workers can compile into their shared ASDF cache."
   (asdf:system-relative-pathname :cl-mcp "scripts/worker-bootstrap.lisp"))
 
+(defvar *ignored-dynamic-space-values* nil
+  "Values of MCP_WORKER_DYNAMIC_SPACE_SIZE already reported as unusable, so that
+a bad value is logged once rather than at every worker launch.")
+
+(defconstant +min-dynamic-space-megabytes+ 128
+  "Least heap MCP_WORKER_DYNAMIC_SPACE_SIZE may ask for: SBCL's core alone takes
+12 MB and a worker has to load systems.")
+
+(defconstant +max-dynamic-space-megabytes+ (* 1024 1024)
+  "Most heap MCP_WORKER_DYNAMIC_SPACE_SIZE may ask for (1 TB).  SBCL itself dies
+at start-up, on this platform, a little beyond that.")
+
+(defun %dynamic-space-megabytes (text)
+  "The size TEXT names in megabytes, or NIL when SBCL's --dynamic-space-size
+would not read it as one.  TEXT is digits with an optional KB, MB, GB or TB
+suffix in either case; digits alone are megabytes."
+  (let* ((length (length text))
+         (suffix (and (> length 2)
+                      (let ((unit (string-upcase (subseq text (- length 2)))))
+                        (find unit '("KB" "MB" "GB" "TB") :test #'string=))))
+         (digits (if suffix (subseq text 0 (- length 2)) text)))
+    (when (and (<= 1 (length digits) 12)
+               (every (lambda (char) (char<= #\0 char #\9)) digits))
+      (let ((number (parse-integer digits)))
+        (cond ((null suffix) number)
+              ((string= suffix "KB") (/ number 1024))
+              ((string= suffix "MB") number)
+              ((string= suffix "GB") (* number 1024))
+              (t (* number 1024 1024)))))))
+
+(defun %worker-dynamic-space-size ()
+  "The heap to launch workers with, as MCP_WORKER_DYNAMIC_SPACE_SIZE gives it,
+or NIL to take SBCL's default.
+
+The text is passed on exactly as written, and only when SBCL would read it as
+a size between +MIN-DYNAMIC-SPACE-MEGABYTES+ and +MAX-DYNAMIC-SPACE-MEGABYTES+:
+a worker that cannot start takes every request down with it, so anything else
+is ignored, with one log line per distinct value, and never reaches a command
+line."
+  (let ((value (uiop:getenv "MCP_WORKER_DYNAMIC_SPACE_SIZE")))
+    (when (and value (plusp (length value)))
+      (let ((megabytes (%dynamic-space-megabytes value)))
+        (cond ((and megabytes
+                    (<= +min-dynamic-space-megabytes+ megabytes
+                        +max-dynamic-space-megabytes+))
+               value)
+              (t (unless (member value *ignored-dynamic-space-values* :test #'string=)
+                   (push value *ignored-dynamic-space-values*)
+                   (log-event :warn "worker.dynamic-space-size.ignored"
+                              "variable" "MCP_WORKER_DYNAMIC_SPACE_SIZE"
+                              "value" (sanitize-for-json
+                                       (subseq value 0 (min (length value) 64)))
+                              "reason" "not a size SBCL accepts (digits with an optional KB, MB, GB or TB suffix, 128MB to 1TB); workers keep the default heap"))
+                 nil))))))
+
+(defun %build-ros-args ()
+  "Build command-line arguments for spawning a worker via Roswell.
+With MCP_WORKER_DYNAMIC_SPACE_SIZE set (see %WORKER-DYNAMIC-SPACE-SIZE), the
+first argument is Roswell's `dynamic-space-size=<value>' option.  Roswell reads
+-l as a Lisp pathname, where SBCL's --load takes a native filename."
+  (append (let ((size (%worker-dynamic-space-size)))
+            (and size (list (format nil "dynamic-space-size=~A" size))))
+          (list "run" "-l" (namestring (%bootstrap-script))
+                "-s" "cl-mcp/worker"
+                "-e" "(cl-mcp/scripts/worker-bootstrap:release)"
+                "-e" "(cl-mcp/worker:start)")))
+
 (defun %build-sbcl-args ()
   "Build command-line arguments for spawning a worker via bare SBCL.
 Configures ASDF source registry to find cl-mcp, optionally loads
@@ -335,10 +406,16 @@ embed package-qualified references to sb-posix:getpid etc.  SBCL
 resolves those package names at FASL-load time, so the contrib must
 be present before any cl-mcp FASL is loaded.  cl-mcp.asd also issues
 this require, but doing it here guards against future changes that
-might bypass the .asd."
+might bypass the .asd.
+
+With MCP_WORKER_DYNAMIC_SPACE_SIZE set (see %WORKER-DYNAMIC-SPACE-SIZE), the
+first runtime argument is --dynamic-space-size <value>."
   (let ((source-dir (namestring (asdf:system-source-directory :cl-mcp)))
-        (ql-setup (%quicklisp-setup-path)))
+        (ql-setup (%quicklisp-setup-path))
+        (heap (%worker-dynamic-space-size)))
     (append
+     (when heap
+       (list "--dynamic-space-size" heap))
      (list "--noinform" "--non-interactive"
            "--eval" "(require :sb-posix)")
      (when ql-setup
@@ -360,12 +437,7 @@ Uses ros-run when running under Roswell, bare sbcl otherwise."
     (if (%roswell-p)
         (let ((ros-path (%find-ros-path)))
           (sb-ext:run-program ros-path
-                              ;; Roswell reads -l as a Lisp pathname.
-                              ;; SBCL --load takes a native filename.
-                              (list "run" "-l" (namestring (%bootstrap-script))
-                                    "-s" "cl-mcp/worker"
-                                    "-e" "(cl-mcp/scripts/worker-bootstrap:release)"
-                                    "-e" "(cl-mcp/worker:start)")
+                              (%build-ros-args)
                               :output :stream :error :stream :wait nil
                               :search t :environment env))
         (let ((sbcl-path (%find-sbcl-path)))
