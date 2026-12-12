@@ -2608,6 +2608,74 @@ handling and return the file's text afterwards."
           ;; File should be unchanged
           (ok (string= before (fs-read-file path))))))))
 
+(deftest lisp-edit-form-numeric-brackets-can-be-part-of-the-name
+  (with-temp-file "tests/tmp/edit-bracket-name.lisp"
+      (format nil "(defun foo[1] () :old)~%~%(defun after () 2)~%")
+    (lambda (path)
+      (lisp-edit-form :file-path path :form-type "defun" :form-name "foo[1]"
+                      :operation "replace" :content "(defun foo[1] () :new)")
+      (ok (equal (format nil "(defun foo[1] () :new)~%~%(defun after () 2)~%")
+                 (fs-read-file path))))))
+
+(deftest numeric-brackets-never-silently-redirect-an-edit
+  (let ((source (format nil "(defun foo () 1)~%~%(defun foo[0] () 2)~%")))
+    (with-temp-file "tests/tmp/edit-bracket-collision.lisp" source
+      (lambda (path)
+        (flet ((replace-name (name)
+                 (lisp-edit-form :file-path path :form-type "defun" :form-name name
+                                 :operation "replace" :content "(defun foo[0] () 3)")))
+          (ok (handler-case (progn (replace-name "foo[0]") nil)
+                (error (e) (search "ambiguous" (princ-to-string e)))))
+          (ok (equal source (fs-read-file path)))
+          (multiple-value-bind (node reason)
+              (locate-form-in-nodes (parse-top-level-forms source) "defun" "foo[00]")
+            (ok (null reason))
+            (ok (eql 1 (cl-mcp/src/cst:cst-node-start-line node))))
+          (replace-name "foo[0][0]")
+          (ok (equal (format nil "(defun foo () 1)~%~%(defun foo[0] () 3)~%")
+                     (fs-read-file path))))))))
+
+(deftest numeric-brackets-check-both-readings-across-lookup-scopes
+  (dolist (source (list (format nil "(defun foo[1] () :literal)~%~
+                                     (progn~%  (defun foo () :a)~%  (defun foo () :b))~%")
+                        (format nil "(defun foo () :a)~%(defun foo () :b)~%~
+                                     (progn (defun foo[1] () :literal))~%")
+                        (format nil "(defun foo[1] () :literal)~%~
+                                     #+(or) (defun foo () :a)~%#+(or) (defun foo () :b)~%")
+                        (format nil "(defun foo () :a)~%(defun foo () :b)~%~
+                                     #+(or) (defun foo[1] () :literal)~%")))
+    (with-temp-file "tests/tmp/edit-bracket-scopes.lisp" source
+      (lambda (path)
+        (ok (handler-case
+                (progn
+                  (lisp-edit-form :file-path path :form-type "defun" :form-name "foo[1]"
+                                  :operation "delete")
+                  nil)
+              (error (e) (search "ambiguous" (princ-to-string e))))
+            source)
+        (ok (equal source (fs-read-file path))))))
+  (testing "an out-of-range top-level index does not hide a literal inside a wrapper"
+    (let ((updated (%replace-in-feature-fixture
+                    (format nil "(defun foo () :a)~%(progn (defun foo[1] () :old))~%")
+                    "foo[1]" "(defun foo[1] () :new)")))
+      (ok (search "(defun foo () :a)" updated))
+      (ok (search "(defun foo[1] () :new)" updated)))))
+
+(deftest literal-name-does-not-mask-an-ambiguous-indexed-form-type
+  (dolist (literal '("(defun foo[0] () 3)" "(progn (defun foo[0] () 3))"))
+    (let ((source (format nil "(defun foo () 1)~%(|cl:defun| foo () 2)~%~A~%" literal)))
+      (with-temp-file "tests/tmp/edit-bracket-type-conflict.lisp" source
+        (lambda (path)
+          (ok (handler-case
+                  (progn
+                    (lisp-edit-form :file-path path :form-type "cl:defun" :form-name "foo[0]"
+                                    :operation "delete")
+                    nil)
+                (error (e)
+                  (let ((message (princ-to-string e)))
+                    (and (search "form_type" message) (search "ambiguous" message))))))
+          (ok (equal source (fs-read-file path))))))))
+
 (deftest lisp-edit-form-index-syntax-selects-match
   (testing "index syntax [N] selects specific match from multiple"
     (with-temp-file "tests/tmp/edit-form-index-select.lisp"

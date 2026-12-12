@@ -401,8 +401,8 @@ it is flagged in \"diagnosis_text\" as a likely artifact of the window."
                          (%file-unparseable-by-edit-tools-p
                           (fs-resolve-read-path path) text)))
                        ;; Inline code gets the same reader check: a snippet
-                       ;; the editing reader accepts (a] or foo#|bar| as
-                       ;; symbols) must not be told to change anything.
+                       ;; the editing reader accepts (such as the symbol
+                       ;; a]) must not be told to change anything.
                        ((null path) (values nil (%code-verdict text) nil)))
                (let ((false-positive (eq verdict :parsed))
                      (overwrite-hint (and overwritable (%under-project-root-p path))))

@@ -2,6 +2,7 @@
 
 (defpackage #:cl-mcp/tests/paren-diagnostics-test
   (:use #:cl)
+  (:import-from #:cl-mcp/src/source-lexer #:map-code-characters)
   (:import-from #:rove
                 #:deftest #:testing #:ok #:ng)
   (:import-from #:cl-mcp/src/paren-diagnostics
@@ -136,6 +137,18 @@
       (ok (not (getf d :ok)))
       (ng (getf d :likely-fixes)))))
 
+(deftest dispatch-boundaries-agree-with-delimiter-depth
+  (dolist (text '("(list foo#|bar|)" "(list a\\ #|)|)" "(foo |a|#|(|)"
+                  "(foo #| #| ) |# |# bar)" "(foo #\\( #\\))"))
+    (ok (getf (scan-delimiters text) :ok) text)
+    (ok (equal '(1 1) (multiple-value-list (count-delimiter-depth text))) text))
+  (testing "an unfinished nested comment still points to the outer opener"
+    (let ((scan (scan-delimiters (format nil "(a#|b|~%  #| #| x |# #") :base-offset 100)))
+      (ok (equal "unclosed-block-comment" (getf scan :kind)))
+      (ok (eql 109 (getf scan :offset)))
+      (ok (eql 2 (getf scan :line)))
+      (ok (eql 3 (getf scan :column))))))
+
 (deftest escaped-newline-keeps-line-numbers
   (testing "a \\ before a physical newline still advances the scanner's line counter"
     (let ((res (scan-delimiters (format nil "(foo a\\~%b))"))))
@@ -192,7 +205,7 @@
         (ok (string= (getf res :kind) "unclosed"))
         (ok (= (getf res :line) 3) "scanner: the unclosed ( is on line 3"))
       (let ((seen nil))
-        (cl-mcp/src/paren-diagnostics::%map-code-characters
+        (map-code-characters
          text (lambda (ch idx line col)
                 (declare (ignore idx col))
                 (when (char= ch #\() (push line seen))))

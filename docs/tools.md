@@ -850,7 +850,7 @@ Output:
   next top-level form hint).
 - `false_positive` (`true`, present only then): the editing tools' reader
   accepts the input (a `path` or inline `code`), so the scan's finding is most
-  likely a false positive (`a]`, `foo#|bar|`, a reader macro); no
+  likely a false positive (for example, `a]` or a custom reader macro). No
   `likely_fixes` or instruction is attached in that case.
 - The summary text repeats the diagnosis in prose: the unclosed form's line and
   head, a `Likely fix, inferred from indentation:` block, and the next top-level
@@ -1049,6 +1049,15 @@ matched the same way, keywords kept: the "not found" listing writes it on one li
 text, or the same name broken over lines, addresses the form. A name longer than 1000 characters
 (a data form's quoted list or vector, say) is matched only by the text the listing shows for it. Other form types compare
 `form_name` as written, so a string name such as `"/users/:id"` keeps its colon and spaces.
+
+Brackets can also belong to a name. The shared form selector tries both the literal
+name and the indexed reading of a final `[N]`. Each reading follows the same search
+order independently, so a top-level literal cannot hide an indexed target inside a
+wrapper or an inactive feature conditional. For example, `foo[1]` selects a definition
+named `foo[1]` if there is no second `foo`. If both readings select different definitions,
+the tool reports an ambiguity and leaves the file unchanged. In that case, `foo[1][0]`
+selects the first literal `foo[1]` and `foo[01]` selects the second `foo`, provided those
+spellings are themselves unambiguous.
 
 Operations:
 - **replace**: Replace the entire matched form with `content` (one form)
@@ -1265,6 +1274,11 @@ Search Lisp files for a regular expression and report, for each hit, the top-lev
 sits in. Runs in the parent process and needs nothing loaded, so it is the first stop for
 finding where something is defined or used; `code-find-references` then gives the resolved,
 xref-backed answer once the system is loaded.
+
+Search, delimiter diagnostics and patch checks share a standard-syntax scanner.
+In `foo#|bar|` the bars escape part of a symbol. A block comment starts with
+`#|` at a token boundary. Parentheses inside escaped symbols do not affect the
+reported extent of a form.
 
 Input:
 - `pattern` (string, required): a CL-PPCRE regular expression, matched line by line. An empty

@@ -122,6 +122,30 @@ running as root), THUNK is skipped instead."
           (ok (search "(* x 2)" updated))
           (ok (null (search "(+ x 1)" updated))))))))
 
+(deftest lisp-patch-form-matches-literal-numeric-brackets
+  (with-temp-file "tests/tmp/patch-bracket-name.lisp"
+      (format nil "(defun foo () 1)~%~%(defun foo[1] () 1)~%")
+    (lambda (path)
+      (lisp-patch-form :file-path path :form-type "defun" :form-name "foo[1]"
+                       :old-text "() 1" :new-text "() 2")
+      (ok (equal (format nil "(defun foo () 1)~%~%(defun foo[1] () 2)~%")
+                 (fs-read-file path))))))
+
+(deftest lisp-patch-form-refuses-bracket-collisions-across-scopes
+  (dolist (other '("(progn (defun foo () 1))" "#+(or) (defun foo () 1)"))
+    (let ((source (format nil "(defun foo[0] () 1)~%~A~%" other)))
+      (with-temp-file "tests/tmp/patch-bracket-collision.lisp" source
+        (lambda (path)
+          (flet ((patch (name)
+                   (lisp-patch-form :file-path path :form-type "defun" :form-name name
+                                    :old-text "() 1" :new-text "() 2")))
+            (ok (handler-case (progn (patch "foo[0]") nil)
+                  (error (e) (search "ambiguous" (princ-to-string e)))))
+            (ok (equal source (fs-read-file path)))
+            (patch "foo[00]")
+            (ok (search "(defun foo[0] () 1)" (fs-read-file path)))
+            (ok (search "(defun foo () 2)" (fs-read-file path)))))))))
+
 (deftest lisp-patch-form-preserves-surrounding
   (testing "patch only modifies target form, rest of file unchanged"
     (with-temp-file "tests/tmp/patch-preserve.lisp"
