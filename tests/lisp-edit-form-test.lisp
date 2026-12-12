@@ -2635,6 +2635,32 @@ handling and return the file's text afterwards."
           (ok (equal (format nil "(defun foo () 1)~%~%(defun foo[0] () 3)~%")
                      (fs-read-file path))))))))
 
+(deftest numeric-brackets-check-both-readings-across-lookup-scopes
+  (dolist (source (list (format nil "(defun foo[1] () :literal)~%~
+                                     (progn~%  (defun foo () :a)~%  (defun foo () :b))~%")
+                        (format nil "(defun foo () :a)~%(defun foo () :b)~%~
+                                     (progn (defun foo[1] () :literal))~%")
+                        (format nil "(defun foo[1] () :literal)~%~
+                                     #+(or) (defun foo () :a)~%#+(or) (defun foo () :b)~%")
+                        (format nil "(defun foo () :a)~%(defun foo () :b)~%~
+                                     #+(or) (defun foo[1] () :literal)~%")))
+    (with-temp-file "tests/tmp/edit-bracket-scopes.lisp" source
+      (lambda (path)
+        (ok (handler-case
+                (progn
+                  (lisp-edit-form :file-path path :form-type "defun" :form-name "foo[1]"
+                                  :operation "delete")
+                  nil)
+              (error (e) (search "ambiguous" (princ-to-string e))))
+            source)
+        (ok (equal source (fs-read-file path))))))
+  (testing "an out-of-range top-level index does not hide a literal inside a wrapper"
+    (let ((updated (%replace-in-feature-fixture
+                    (format nil "(defun foo () :a)~%(progn (defun foo[1] () :old))~%")
+                    "foo[1]" "(defun foo[1] () :new)")))
+      (ok (search "(defun foo () :a)" updated))
+      (ok (search "(defun foo[1] () :new)" updated)))))
+
 (deftest lisp-edit-form-index-syntax-selects-match
   (testing "index syntax [N] selects specific match from multiple"
     (with-temp-file "tests/tmp/edit-form-index-select.lisp"

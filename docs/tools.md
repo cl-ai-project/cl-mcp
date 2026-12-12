@@ -1051,7 +1051,9 @@ text, or the same name broken over lines, addresses the form. A name longer than
 `form_name` as written, so a string name such as `"/users/:id"` keeps its colon and spaces.
 
 Brackets can also belong to a name. The shared form selector tries both the literal
-name and the indexed reading of a final `[N]`. For example, `foo[1]` selects a definition
+name and the indexed reading of a final `[N]`. Each reading follows the same search
+order independently, so a top-level literal cannot hide an indexed target inside a
+wrapper or an inactive feature conditional. For example, `foo[1]` selects a definition
 named `foo[1]` if there is no second `foo`. If both readings select different definitions,
 the tool reports an ambiguity and leaves the file unchanged. In that case, `foo[1][0]`
 selects the first literal `foo[1]` and `foo[01]` selects the second `foo`, provided those

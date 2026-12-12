@@ -785,18 +785,18 @@ provide a non-empty name (e.g. \"my-pkg\" instead of \"#:\" alone)"))
                  (values nil (format nil "Multiple matches for ~A ~A. Specify an index:~%~{  ~A~%~}"
                                      form-type form-name descriptions))))))))))
 
-(defun %locate-form-of-type (nodes form-type form-name)
-  "Resolve FORM-NAME both as a literal name and with an optional [N] index.
-Brackets are symbol constituents. Refuse to choose between different forms
-when both readings work. Preserve the indexed diagnostic if no literal exists."
+(defun %resolve-form-name (form-name lookup)
+  "Resolve FORM-NAME literally and with a trailing [N] index.
+LOOKUP takes a base name and optional index and returns a node, reason and
+type. Each reading must exhaust its own search order before we choose one."
   (let ((suffix (nth-value 1 (scan-to-strings "(?s)^(.+?)\\[(\\d+)\\]$" form-name))))
-    (multiple-value-bind (literal reason) (%locate-name nodes form-type form-name)
+    (multiple-value-bind (literal reason type) (funcall lookup form-name nil)
       (unless suffix
-        (return-from %locate-form-of-type (values literal reason)))
+        (return-from %resolve-form-name (values literal reason type)))
       (let ((base (aref suffix 0))
             (digits (aref suffix 1)))
-        (multiple-value-bind (indexed index-reason)
-            (%locate-name nodes form-type form-name base (parse-integer digits))
+        (multiple-value-bind (indexed index-reason index-type)
+            (funcall lookup base (parse-integer digits))
           (cond
             ((and indexed (or literal reason) (not (eq indexed literal)))
              (values nil
@@ -804,8 +804,8 @@ when both readings work. Preserve the indexed diagnostic if no literal exists."
 the first literal match."
                              form-name (format nil "~A[0~A]" base digits) base
                              (format nil "~A[0]" form-name))))
-            ((or literal reason) (values literal reason))
-            (t (values indexed index-reason))))))))
+            ((or literal reason) (values literal reason type))
+            (t (values indexed index-reason index-type))))))))
 
 (defun %form-type-readings (form-type)
   "Return the ways FORM-TYPE can name a form's head, as (values WHOLE UNQUALIFIED).
@@ -848,30 +848,14 @@ same as WHOLE."
                    (string/= unqualified whole)
                    unqualified)))))
 
-(defun locate-form-in-nodes (nodes form-type form-name)
-  "Find the CST node among NODES -- top-level nodes as PARSE-TOP-LEVEL-FORMS
-returns them -- matching FORM-TYPE and FORM-NAME.  Returns (VALUES NODE
-ERROR-STRING TYPE), TYPE being the lower-cased head name that matched (or, on
-no match, the one tried last, which a \"not found\" message lists forms of).
-
-FORM-TYPE is tried both ways %FORM-TYPE-READINGS gives: whole, then without a
-package prefix.  When only one reading finds anything, it is used.  When both
-do and they do not land on the same form, neither is picked: ERROR-STRING says
-FORM-TYPE is ambiguous and how to spell each reading, since editing the other
-form would be a silent wrong edit.  %LOCATE-FORM-OF-TYPE documents the rest of
-the matching and the other ERROR-STRINGs: an [N] index out of range, several
-matches, an empty FORM-NAME.
-
-%FIND-TARGET re-signals ERROR-STRING as a Lisp error, preserving its own
-contract for lisp-edit-form/lisp-patch-form.  The clos-describe observer
-calls this directly instead, to decide a round trip failed (spec 3.5)
-without installing a condition handler around every candidate it checks."
+(defun %locate-reading (nodes form-type form-name base-name index)
+  "Match one reading of FORM-NAME against both spellings of FORM-TYPE in NODES."
   (multiple-value-bind (whole unqualified) (%form-type-readings form-type)
-    (multiple-value-bind (node reason) (%locate-form-of-type nodes whole form-name)
+    (multiple-value-bind (node reason) (%locate-name nodes whole form-name base-name index)
       (if (null unqualified)
           (values node reason whole)
           (multiple-value-bind (other other-reason)
-              (%locate-form-of-type nodes unqualified form-name)
+              (%locate-name nodes unqualified form-name base-name index)
             (let ((whole-found (or node reason))
                   (other-found (or other other-reason)))
               (cond
@@ -885,6 +869,28 @@ the second."
                 (whole-found (values node reason whole))
                 (other-found (values other other-reason unqualified))
                 (t (values nil nil unqualified)))))))))
+
+(defun locate-form-in-nodes (nodes form-type form-name)
+  "Find the CST node among NODES -- top-level nodes as PARSE-TOP-LEVEL-FORMS
+returns them -- matching FORM-TYPE and FORM-NAME.  Returns (VALUES NODE
+ERROR-STRING TYPE), TYPE being the lower-cased head name that matched (or, on
+no match, the one tried last, which a \"not found\" message lists forms of).
+
+FORM-TYPE is tried both ways %FORM-TYPE-READINGS gives: whole, then without a
+package prefix.  When only one reading finds anything, it is used.  When both
+do and they do not land on the same form, neither is picked: ERROR-STRING says
+FORM-TYPE is ambiguous and how to spell each reading, since editing the other
+form would be a silent wrong edit.  A trailing [N] may be literal or an
+index. Different targets, multiple matches, an out-of-range index without a
+literal match and empty names all produce an ERROR-STRING.
+
+%FIND-TARGET re-signals ERROR-STRING as a Lisp error, preserving its own
+contract for lisp-edit-form/lisp-patch-form.  The clos-describe observer
+calls this directly instead, to decide a round trip failed (spec 3.5)
+without installing a condition handler around every candidate it checks."
+  (%resolve-form-name form-name
+                      (lambda (base-name index)
+                        (%locate-reading nodes form-type form-name base-name index))))
 
 (defun wrapped-definition-nodes (nodes)
   "Return the definitions directly inside the wrapper forms among NODES
@@ -926,44 +932,44 @@ So a definition and its skipped twin never make each other ambiguous: the one
 this process reads is the plain name's, the other its expressions'.
 Last, a plain FORM-NAME reaches a definition directly inside a wrapper
 (WRAPPED-DEFINITION-NODES) when no top-level form has it: NODE is then that
-nested node, which is not one of NODES."
-  (flet ((locate (candidates)
-           (multiple-value-bind (node reason type)
-               (locate-form-in-nodes candidates form-type form-name)
-             (when reason (error "~A" reason))
-             (values node type))))
-    (let ((feature-key (and text (nth-value 1 (%split-feature-qualified-name form-name)))))
-      (cond
-        ((null text) (locate nodes))
-        (feature-key
-         (let* ((inactive (inactive-form-nodes nodes text readtable package-name))
-                (candidates
-                  (sort (remove feature-key
-                                (append (remove :expr nodes :key #'cst-node-kind
-                                                            :test-not #'eq)
-                                        (mapcar #'cdr inactive))
-                                :key (lambda (node) (feature-key text (cst-node-start node)))
-                                :test-not #'equal)
-                        #'< :key #'cst-node-start)))
-           (multiple-value-bind (node type) (locate candidates)
-             (values node type (car (rassoc node inactive))))))
-        (t
-         (multiple-value-bind (node type) (locate nodes)
-           (if node
-               (values node type nil)
-               (let ((inactive (inactive-form-nodes nodes text readtable package-name)))
-                 (multiple-value-bind (skipped-node skipped-type)
-                     (locate (mapcar #'cdr inactive))
-                   (cond
-                     (skipped-node
-                      (values skipped-node skipped-type (car (rassoc skipped-node inactive))))
-                     (t
-                      ;; Finally, look inside the wrappers shown in the collapsed view.
-                      (multiple-value-bind (nested nested-type)
-                          (locate (wrapped-definition-nodes nodes))
-                        (if nested
-                            (values nested nested-type nil)
-                            (values nil type nil))))))))))))))
+nested node, which is not one of NODES. The literal and indexed readings
+of a bracketed name each follow this order independently."
+  (let ((key (and text (nth-value 1 (%split-feature-qualified-name form-name))))
+        (inactive nil)
+        (inactive-loaded-p nil))
+    (labels ((skipped ()
+               ;; Both readings must see the same nodes. Read inactive forms
+               ;; only when needed, even if the list turns out to be empty.
+               (unless inactive-loaded-p
+                 (setf inactive (inactive-form-nodes nodes text readtable package-name)
+                       inactive-loaded-p t))
+               inactive)
+             (lookup (base-name index)
+               (flet ((try (candidates)
+                        (multiple-value-bind (node reason type)
+                            (%locate-reading candidates form-type form-name base-name index)
+                          (when (or node reason)
+                            (return-from lookup (values node reason type)))
+                          (values nil nil type))))
+                 (try nodes)
+                 (try (mapcar #'cdr (skipped)))
+                 (try (wrapped-definition-nodes nodes)))))
+      (multiple-value-bind (node reason type)
+          (cond
+            ((null text) (locate-form-in-nodes nodes form-type form-name))
+            (key
+             (let ((candidates
+                     (remove key
+                             (append (remove-if-not (lambda (n) (eq :expr (cst-node-kind n)))
+                                                    nodes)
+                                     (mapcar #'cdr (skipped)))
+                             :key (lambda (n) (feature-key text (cst-node-start n)))
+                             :test-not #'equal)))
+               (locate-form-in-nodes (sort candidates #'< :key #'cst-node-start)
+                                     form-type form-name)))
+            (t (%resolve-form-name form-name #'lookup)))
+        (when reason (error "~A" reason))
+        (values node type (car (rassoc node inactive)))))))
 
 (defparameter *not-found-forms-listed* 30
   "Most top-level forms a \"not found\" error lists to choose from.")
