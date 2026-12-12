@@ -869,6 +869,13 @@ and the file's text afterwards."
   "A wrapper whose last definition closes it on the same line, with a comment
 above its first definition.")
 
+(deftest lisp-edit-form-inserts-inside-a-conditional-wrapper
+  (let ((prefix (format nil "#+(and)~%#-(or) (progn~%  ;; Keep this comment.~%  (defun s2 () 2)")))
+    (ok (equal (%default-edit (format nil "~A)~%" prefix)
+                              :form-type "defun" :form-name "s2" :operation "insert_after"
+                              :content "(defun s3 () 3)")
+               (format nil "~A~%  (defun s3 () 3))~%" prefix)))))
+
 (deftest lisp-edit-form-inserts-and-deletes-inside-a-wrapper
   ;; Review of PR #341.
   (testing "insert_after the last definition stays inside the wrapper, indented"
@@ -4715,6 +4722,29 @@ under a guard fell under, instead of only that some error was signalled."
                             :content "(defun helper () :h)"
                             :guard fresh-guard)
             (ok (search "defun helper" (fs-read-file path)))))))))
+
+(deftest conditional-source-document-guard-and-crlf
+  (let* ((crlf (format nil "~C~%" #\Return))
+         (prefix (format nil ";; 日本語~A#+(and) " crlf))
+         (suffix (format nil "~A#+(or) (defun target () 0)~A" crlf crlf))
+         (before (octets prefix "(defun target () 1)" suffix))
+         (after (octets prefix "(defun target () 2)" suffix)))
+    (with-octet-file "tests/tmp/doc-guard.lisp" before
+      (lambda (path)
+        (let ((guard (%edit-guard-for path "defun" "target")))
+          (flet ((replace-target (dry-run)
+                   (lisp-edit-form :file-path path :operation "replace"
+                                   :form-type "defun" :form-name "target"
+                                   :content "(defun target () 2)"
+                                   :guard guard :dry-run dry-run)))
+            (ok (gethash "would_change" (replace-target t)))
+            (ok (equalp before (file-octets path)))
+            (replace-target nil)
+            (ok (equalp after (file-octets path)))
+            (dolist (dry-run '(t nil))
+              (ok (handler-case (progn (replace-target dry-run) nil)
+                    (edit-guard-conflict-error () t)))
+              (ok (equalp after (file-octets path))))))))))
 
 (deftest lisp-edit-form-guard-applies-to-dry-run-and-guardless-calls
   (testing "dry_run runs the same guard validation as a real write"

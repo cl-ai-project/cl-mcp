@@ -7,6 +7,9 @@
 
 (defpackage #:cl-mcp/src/paren-diagnostics
   (:use #:cl)
+  (:import-from #:cl-mcp/src/source-document
+                #:make-source-document #:document-position #:document-line-bounds
+                #:document-text)
   (:import-from #:cl-mcp/src/source-lexer
                 #:map-code-characters
                 #:prefix-needs-object-p)
@@ -284,11 +287,7 @@ character. Linear in the size of TEXT: the lexical states come from one
     (let ((mask (%code-state-mask text))
           (orig-lines (coerce (split-string text :separator '(#\Newline)) 'vector))
           (rep-lines (coerce (split-string repaired :separator '(#\Newline)) 'vector))
-          (line-starts (make-array (1+ (count #\Newline text)) :fill-pointer 0)))
-      (vector-push 0 line-starts)
-      (loop for i from 0 below (length text)
-            when (char= (char text i) #\Newline)
-              do (vector-push (1+ i) line-starts))
+          (line-starts (cl-mcp/src/source-document:line-starts text)))
       (flet ((outside-code-p (line offset)
                (let ((pos (min (+ (aref line-starts (1- line)) offset) (length text))))
                  ;; :pending (a # or \ cut off at the end of TEXT) is not a
@@ -943,33 +942,14 @@ a ) closes nothing."
                        (pop stack)
                        (return-from %code-elements nil))))))))))
 
-(defun %newline-positions (text)
-  "Return a vector of the positions of every newline in TEXT, in order."
-  (let ((out (make-array 0 :adjustable t :fill-pointer t)))
-    (loop for i from 0 below (length text)
-          when (char= (char text i) #\Newline)
-            do (vector-push-extend i out))
-    out))
-
-(defun %element-line-and-head (text index newlines)
-  "Return the 1-based line of position INDEX in TEXT and the text from INDEX to
-the end of that line, right-trimmed and cut to 40 characters, for naming the
-element that starts there. NEWLINES is TEXT's %NEWLINE-POSITIONS: the line is
-found by binary search, and only the head's 40 characters are copied, so
-naming many elements costs O(log lines) each, however long their line."
-  (let ((lo 0) (hi (length newlines)))
-    ;; The number of newlines before INDEX.
-    (loop while (< lo hi)
-          do (let ((mid (floor (+ lo hi) 2)))
-               (if (< (aref newlines mid) index)
-                   (setf lo (1+ mid))
-                   (setf hi mid))))
-    ;; Copy only the 40 characters the head keeps. Copying the rest of the
-    ;; line for each moved element takes quadratic time on a long line.
-    (let ((eol (if (< lo (length newlines)) (aref newlines lo) (length text))))
-      (values (1+ lo)
-              (string-right-trim '(#\Space #\Tab #\Return)
-                                 (subseq text index (min eol (+ index 40))))))))
+(defun %element-line-and-head (document index)
+  "Return the line of INDEX and up to 40 characters from INDEX on that line.
+Bound the copy for every element even on a very long line."
+  (let* ((line (document-position document index))
+         (end (nth-value 1 (document-line-bounds document line))))
+    (values line
+            (string-right-trim '(#\Space #\Tab #\Return)
+                               (subseq (document-text document) index (min end (+ index 40)))))))
 
 (defun %without-code-closers (text)
   "Return TEXT with every ) that is code removed: what is left is what a repair
@@ -998,23 +978,22 @@ COUNT-DELIMITER-DEPTH per region would rescan TEXT from its start each time."
       (setf (aref balance (1+ i)) net))
     balance))
 
-(defun %reparented-in-form (original start end missing newlines repaired-form)
-  "Compare one top-level form for REPARENTED-FORMS: ORIGINAL's text from START to
+(defun %reparented-in-form (document start end missing repaired-form)
+  "Compare one top-level form for REPARENTED-FORMS: DOCUMENT's text from START to
 END, read by its own parens with MISSING closers appended, against
 REPAIRED-FORM, the same form as the repair wrote it. Return an entry for every
-element whose enclosing list differs; NEWLINES indexes ORIGINAL."
-  (let ((literal (concatenate 'string (subseq original start end)
+element whose enclosing list differs."
+  (let ((literal (concatenate 'string (subseq (document-text document) start end)
                               (string #\Newline)
                               (make-string missing :initial-element #\))))
-        (form-line (%element-line-and-head original start newlines)))
+        (form-line (%element-line-and-head document start)))
     (multiple-value-bind (l-starts l-parents) (%code-elements literal)
       (multiple-value-bind (s-starts s-parents) (%code-elements repaired-form)
         (declare (ignore s-starts))
         (when (and l-starts s-parents (= (length l-parents) (length s-parents)))
           (flet ((where (ordinal)
                    (if ordinal
-                       (%element-line-and-head original (+ start (aref l-starts ordinal))
-                                               newlines)
+                       (%element-line-and-head document (+ start (aref l-starts ordinal)))
                        (values nil nil))))
             (loop for i below (length l-parents)
                   for by-parens = (aref l-parents i)
@@ -1070,7 +1049,7 @@ the parens reading appended to that form."
       (unless (and o-starts r-starts (= (length o-starts) (length r-starts)))
         (return-from reparented-forms nil))
       (let ((balance (%code-paren-balance original))
-            (newlines (%newline-positions original))
+            (document (make-source-document original))
             ;; A top-level element of REPAIRED starts a new form only in
             ;; column 1. One still indented is a body the repair pushed out
             ;; to the top level (a docstring after a closed DEFVAR head), so
@@ -1089,7 +1068,7 @@ the parens reading appended to that form."
               for missing = (- (aref balance end) (aref balance start))
               when (plusp missing)
                 nconc (%reparented-in-form
-                       original start end missing newlines
+                       document start end missing
                        (subseq repaired (aref r-starts top)
                                (if next (aref r-starts next) (length repaired)))))))))
 

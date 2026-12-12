@@ -108,6 +108,17 @@ running as root), THUNK is skipped instead."
 ;;; Basic operations
 ;;; ============================================================
 
+(deftest lisp-patch-form-preserves-conditional-wrapper-boundaries
+  (let ((prefix (format nil ";; 日本語~C~%#+(and) (progn~C~%  " #\Return #\Return))
+        (suffix (format nil "~C~%  (defun neighbor () 42))~C~%" #\Return #\Return)))
+    (with-temp-file "tests/tmp/patch-conditional-wrapper.lisp"
+        (concatenate 'string prefix "(defun target () 42)" suffix)
+      (lambda (path)
+        (lisp-patch-form :file-path path :form-type "defun" :form-name "target"
+                         :old-text "42" :new-text "43")
+        (ok (equal (concatenate 'string prefix "(defun target () 43)" suffix)
+                   (fs-read-file path)))))))
+
 (deftest lisp-patch-form-basic
   (testing "patch replaces a sub-expression within a defun"
     (with-temp-file "tests/tmp/patch-basic.lisp"

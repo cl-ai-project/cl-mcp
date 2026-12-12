@@ -6,6 +6,8 @@
 
 (defpackage #:cl-mcp/src/lisp-edit-form-core
   (:use #:cl)
+  (:import-from #:cl-mcp/src/source-document
+                #:document-nodes #:document-read-error #:wrapper-name-p)
   (:shadowing-import-from #:cl-mcp/src/cst
                           #:cst-node
                           #:cst-node-kind
@@ -19,7 +21,8 @@
   (:import-from #:cl-mcp/src/cst
                 #:parse-top-level-forms
                 #:cst-node-start-line
-                #:cst-node-children
+                #:parse-source-document
+                #:wrapper-definitions
                 #:stray-right-parenthesis
                 #:readtable-unavailable
                 #:readtable-unavailable-designator
@@ -337,18 +340,9 @@ lisp-read-file, which shows it in the collapsed view."
                (setf pos (%skip-blank-and-comments text after))))
     (values pos (nreverse spans))))
 
-(defparameter *wrapper-heads*
-  '("EVAL-WHEN" "PROGN" "MACROLET" "SYMBOL-MACROLET" "LET" "LET*" "LOCALLY"
-    "FLET" "LABELS" "WITH-UPGRADABILITY" "COMPILER-LET")
-  "Names of the forms a top-level definition is often wrapped in.  The collapsed
-view lists the definitions directly inside one, one level deep (issue #322).")
-
 (defun %wrapper-head-p (head)
-  "True when HEAD, a form's head, names a wrapper of *WRAPPER-HEADS* (by name,
-so ASDF's uiop:with-upgradability and a project's own copy both count)."
-  (and (symbolp head)
-       (member (symbol-name head) *wrapper-heads* :test #'string=)
-       t))
+  "Recognize wrapper heads by symbol name, regardless of the defining package."
+  (and (symbolp head) (wrapper-name-p (symbol-name head))))
 
 (defun %skipped-feature-node-p (node)
   "True when NODE is a form the reader skipped for its #+ or #- feature
@@ -897,22 +891,8 @@ without installing a condition handler around every candidate it checks."
                         (%locate-reading nodes form-type form-name base-name index))))
 
 (defun wrapped-definition-nodes (nodes)
-  "Return the definitions directly inside the wrapper forms among NODES
-(%WRAPPER-HEAD-P: eval-when, progn, with-upgradability ...), one level deep, as
-their own CST nodes.  A wrapper read by the CL-reader pass carries no children,
-so it contributes none."
-  (loop for node in nodes
-        for value = (and (typep node 'cst-node) (eq (cst-node-kind node) :expr)
-                         (cst-node-value node))
-        when (and (consp value) (%wrapper-head-p (car value)))
-          append (loop for child in (cst-node-children node)
-                       for child-value = (and (typep child 'cst-node)
-                                              (eq (cst-node-kind child) :expr)
-                                              (cst-node-value child))
-                       when (and (consp child-value) (symbolp (car child-value))
-                                 (consp (cdr child-value))
-                                 (not (%wrapper-head-p (car child-value))))
-                         collect child)))
+  "Return direct definition candidates from the wrappers among NODES, in source order."
+  (loop for node in nodes append (wrapper-definitions node)))
 
 (defun %find-target (nodes form-type form-name &key text readtable package-name)
   "Find a target node matching FORM-TYPE and FORM-NAME (LOCATE-FORM-IN-NODES
@@ -1770,12 +1750,14 @@ Slots:
 Signal FILE-UNPARSEABLE-ERROR if parsing fails, or if the lenient reader stops
 early and the form is absent. When the file parses and the form is absent, the
 error lists available forms. TEXT may be an edit that has not been written yet."
-  (multiple-value-bind (nodes swallowed)
-      (handler-case
-          (parse-top-level-forms text :readtable readtable :source-path abs)
-        (error (e)
-          (signal-file-unparseable abs text e :readtable readtable)))
-    (let ((package-name (extract-in-package-name-from-text text)))
+  (let ((document
+          (handler-case
+              (parse-source-document text :readtable readtable :source-path abs)
+            (error (e)
+              (signal-file-unparseable abs text e :readtable readtable)))))
+    (let ((nodes (document-nodes document))
+          (swallowed (document-read-error document))
+          (package-name (extract-in-package-name-from-text text)))
       (multiple-value-bind (target matched-type skipped)
           (%find-target nodes form-type form-name
                         :text text :readtable readtable :package-name package-name)

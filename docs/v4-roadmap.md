@@ -21,7 +21,7 @@ registry, and ASDF's public `test-op` still propagates a failing Rove suite.
 The public ASDF entry points are `cl-mcp/wire` for framing, `cl-mcp/source` for the source
 reader, `cl-mcp/worker` for a managed worker, `cl-mcp/server` for stdio and TCP, and
 `cl-mcp/http` for HTTP. Existing Lisp integrations can continue loading `cl-mcp` for its
-transport entry points. The unified CST and source document are scheduled for Phase 3.
+transport entry points. The source package also exposes the [source document](source-document.md).
 
 The three extracted extensions ship in this repository. With the worker pool enabled,
 the standard server exposes 22 tools, including the standalone file and structural editing
@@ -58,11 +58,13 @@ escapes, comments and source positions without loading the project. The shared
 form selector also handles [literal names ending in numeric brackets](tools.md#lisp-edit-form).
 The CST reader and indentation repair still have their own responsibilities.
 
-The proposed source document would retain feature conditionals, expose source spans, and
-share a lexer and symbol parser across reading, editing, search, and diagnostics. Compare
-those spans on active and inactive forms, named readtables, and CRLF input. Verify which
-bytes an edit changes, including dry-run and stale-guard cases. Decide how v3 auto-repair
-and warnings migrate. [Feature-wrapped forms](https://github.com/cl-ai-project/cl-mcp/issues/420) · [CRLF cases](https://github.com/cl-ai-project/cl-mcp/issues/394)
+The [source document](source-document.md) shares a line index and span conventions across
+the CST reader, search, references and repair diagnostics. Reading and both editing tools
+now descend into active feature-wrapped definitions. Regression tests compare search and
+edit ranges and check CRLF bytes, dry runs, stale guards and partial named-readtable reads.
+Remaining work includes a common symbol parser, child spans for custom syntax where
+available, and the v4 defaults for auto-repair and warnings.
+[Feature-wrapped forms](https://github.com/cl-ai-project/cl-mcp/issues/420) · [CRLF cases](https://github.com/cl-ai-project/cl-mcp/issues/394)
 
 The test runner would share the ASDF reloader and dispatch to Rove, FiveAM, Prove, and ASDF
 backends. Check test selection with two systems that define the same test name and inspect

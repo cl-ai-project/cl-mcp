@@ -9,6 +9,7 @@
                           #:cst-node-start
                           #:cst-node-end)
   (:import-from #:cl-mcp/src/cst
+                #:source-form-body
                 #:cst-node-children
                 #:cst-node-start-line
                 #:parse-top-level-forms
@@ -987,8 +988,9 @@ wrapper's ( for its first child."
                            nodes)))
       (when parent
         (return-from %comment-floor
-          (let ((floor (1+ (cst-node-start parent))))
-            (dolist (child (cst-node-children parent) floor)
+          (let* ((body (source-form-body parent))
+                 (floor (1+ (cst-node-start body))))
+            (dolist (child (cst-node-children body) floor)
               ;; Expressions only: a comment is among the children too, and
               ;; the comment above TARGET is what the floor must not pass.
               (when (and (typep child 'cst-node)

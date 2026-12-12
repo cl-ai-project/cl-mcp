@@ -762,7 +762,10 @@ Inputs:
   its Lisp name `c-strlen` -- or of any other form whose second element is a symbol (FiveAM's
   `(test name …)`). The collapsed view lists the definitions directly inside a wrapper
   (`eval-when`, `progn`, `macrolet`, `let`, `with-upgradability` …) indented under it, and
-  `name_pattern` expands the one that matches (#322). When no name matches, the content opens
+  `name_pattern` expands the one that matches (#322). With the standard CST reader,
+  active feature prefixes on the wrapper also work for reading, editing and patching
+  (#420). For example, `#+sbcl (progn (defun f () 1))` exposes `f` on SBCL.
+  When no name matches, the content opens
   with `NOTE: no definition's name matches name_pattern …`; `meta.name_matches` counts them.
 - `content_pattern` (string, optional): CL-PPCRE regex applied to form bodies; if
   it matches, the full form is expanded. For non-Lisp files, this triggers a
@@ -1297,7 +1300,9 @@ Input:
   signature), so `["test"]` keeps a FiveAM project's tests (#322). A hit inside a wrapper
   (`eval-when`, `progn`, `macrolet`, `let`, `locally`, `flet`, `labels`, ASDF's
   `with-upgradability`) is attributed to the definition directly inside it that holds the hit,
-  so `["defclass"]` finds `(eval-when (...) (defclass ...))`. Hits inside an unterminated form
+  so `["defclass"]` finds `(eval-when (...) (defclass ...))`. When several lists share a
+  line, the start of the first regex match selects the list. Search sees both active
+  and inactive feature branches. Hits inside an unterminated form
   bypass the filter.
 - `limit` (positive integer, default `200`): cap on the line hits that pass `form_types`, counted
   **before** hits are grouped by form, so fewer entries than `limit` can come back.
