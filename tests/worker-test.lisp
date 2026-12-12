@@ -1536,8 +1536,10 @@ and with the once-per-value registry of ignored values emptied for the call."
            (format nil "~S is passed through" value))))))
 
 (deftest worker-heap-setting-ignores-what-sbcl-rejects-and-says-so-once
+  ;; SBCL reads the number with strtoul in base 0, so a leading zero is octal:
+  ;; 0128 kills the worker at start-up, 0512 is 330 MB, 010GB is 8 GB.
   (dolist (value '("abc" "4G" "1.5GB" "4 GB" "0" "0MB" "-1" "4GB;rm" "--eval" "4GB --eval"
-                   "99999999999999999999GB"))
+                   "99999999999999999999GB" "0128" "0512" "00512" "010GB" "0256MB" "0x200"))
     (%call-with-dynamic-space-env
      value
      (lambda ()

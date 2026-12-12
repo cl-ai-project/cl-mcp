@@ -349,15 +349,21 @@ a bad value is logged once rather than at every worker launch.")
 at start-up, on this platform, a little beyond that.")
 
 (defun %dynamic-space-megabytes (text)
-  "The size TEXT names in megabytes, or NIL when SBCL's --dynamic-space-size
-would not read it as one.  TEXT is digits with an optional KB, MB, GB or TB
-suffix in either case; digits alone are megabytes."
+  "The size TEXT names in megabytes, or NIL when it is not one of the forms that
+SBCL's --dynamic-space-size is known to read the same way.  TEXT is decimal
+digits, the first 1 to 9, with an optional KB, MB, GB or TB suffix in either
+case; digits alone are megabytes.  Stricter than SBCL, which also reads KiB,
+MiB, GiB and TiB, hexadecimal, and octal for a leading 0: those are refused
+rather than risk reading them differently."
   (let* ((length (length text))
          (suffix (and (> length 2)
                       (let ((unit (string-upcase (subseq text (- length 2)))))
                         (find unit '("KB" "MB" "GB" "TB") :test #'string=))))
          (digits (if suffix (subseq text 0 (- length 2)) text)))
+    ;; The first digit is 1 to 9: SBCL reads the number with strtoul in base 0,
+    ;; so a leading 0 is octal ("0128" is fatal, "0512" is 330 MB).
     (when (and (<= 1 (length digits) 12)
+               (char<= #\1 (char digits 0) #\9)
                (every (lambda (char) (char<= #\0 char #\9)) digits))
       (let ((number (parse-integer digits)))
         (cond ((null suffix) number)
@@ -388,7 +394,11 @@ line."
                               "variable" "MCP_WORKER_DYNAMIC_SPACE_SIZE"
                               "value" (sanitize-for-json
                                        (subseq value 0 (min (length value) 64)))
-                              "reason" "not a size SBCL accepts (digits with an optional KB, MB, GB or TB suffix, 128MB to 1TB); workers keep the default heap"))
+                              "reason" (concatenate 'string
+                                                    "not a size SBCL accepts (digits, the first "
+                                                    "1 to 9, with an optional KB, MB, GB or TB "
+                                                    "suffix, 128MB to 1TB); workers keep the "
+                                                    "default heap")))
                  nil))))))
 
 (defun %build-ros-args ()
