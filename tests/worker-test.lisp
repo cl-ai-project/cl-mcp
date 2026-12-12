@@ -1604,7 +1604,9 @@ and with the once-per-value registry of ignored values emptied for the call."
            (ok (= 20 (length lines)) (format nil "twenty lines, got ~D" (length lines)))
            (ok (equal "line31" (first lines)))
            (ok (equal "line50" (car (last lines)))))
-      (ignore-errors (sb-ext:process-wait (cl-mcp/src/worker-client::worker-process-info worker))))))
+      (ignore-errors
+       (sb-ext:process-wait
+        (cl-mcp/src/worker-client::worker-process-info worker))))))
 
 (deftest worker-cuts-each-kept-stderr-line
   (let* ((worker (%make-process-worker
@@ -1619,7 +1621,8 @@ and with the once-per-value registry of ignored values emptied for the call."
     (let* ((worker (%make-process-worker
                     -23 (format nil "echo 'Heap exhausted, game over.' >&2; echo >&2; ~
                                      i=0; while [ $i -le 99 ]; do ~
-                                     echo \"  $i: fp=0x7492fe5528b0 pc=0xb800baa819 ASDF/PLAN::TRAVERSE-ACTION\" >&2; ~
+                                     echo \"  $i: fp=0x7492fe5528b0 pc=0xb800baa819 ~
+                                     ASDF/PLAN::TRAVERSE-ACTION\" >&2; ~
                                      i=$((i+1)); done; exit 1")))
            (tail (%drained worker)))
       (ok (equal "Heap exhausted, game over." tail)
@@ -1628,7 +1631,9 @@ and with the once-per-value registry of ignored values emptied for the call."
 (deftest worker-stderr-tail-never-holds-the-worker-secret
   (testing "a line carrying the secret is withheld, whole"
     (let* ((worker (%make-process-worker
-                    -24 "echo before >&2; echo 'auth {\"secret\":\"S3CRET-VALUE\"}' >&2; echo after >&2"))
+                    -24 (concatenate 'string "echo before >&2; "
+                                     "echo 'auth {\"secret\":\"S3CRET-VALUE\"}' >&2; "
+                                     "echo after >&2")))
            (tail (%drained worker :withhold "S3CRET-VALUE")))
       (ok (not (search "S3CRET-VALUE" tail)))
       (ok (search "before" tail))
@@ -1636,8 +1641,8 @@ and with the once-per-value registry of ignored values emptied for the call."
 
 (deftest worker-stderr-tail-is-readable-while-the-drain-runs
   (testing "reading the tail neither waits for the drain thread nor fails on a live pipe"
-    (let* ((worker (%make-process-worker -25 "echo first >&2; sleep 3; echo last >&2"))
-           (cl-mcp/src/log:*log-stream* (make-broadcast-stream)))
+    (let ((worker (%make-process-worker -25 "echo first >&2; sleep 3; echo last >&2"))
+          (cl-mcp/src/log:*log-stream* (make-broadcast-stream)))
       (cl-mcp/src/worker-client::%start-stderr-drain worker)
       (unwind-protect
            (let ((start (get-internal-real-time)))
@@ -1650,33 +1655,102 @@ and with the once-per-value registry of ignored values emptied for the call."
                         (cl-mcp/src/worker-client::worker-process-info worker) 9))
         (ignore-errors (bt:join-thread (cl-mcp/src/worker-client::worker-stderr-thread worker)))))))
 
+(defun %text-of-a-death (id state script)
+  "The error text PROXY-TO-WORKER gives for a request whose worker, in STATE,
+runs `sh -c SCRIPT' and dies while the request is in flight (the process has
+exited by the time its death is recorded)."
+  (let* ((worker (%make-process-worker id script))
+         (session (cl-mcp/src/worker-client::worker-session-id worker))
+         (cl-mcp/src/log:*log-stream* (make-broadcast-stream))
+         (cl-mcp/src/proxy::*current-session-id* session)
+         (cl-mcp/src/proxy::%cached-get-or-assign%
+           (lambda (session) (declare (ignore session)) worker))
+         (cl-mcp/src/proxy::%cached-worker-rpc%
+           (lambda (w &rest args)
+             (declare (ignore args))
+             (cl-mcp/src/worker-client::%start-stderr-drain w)
+             (sb-ext:process-wait (cl-mcp/src/worker-client::worker-process-info w))
+             (cl-mcp/src/worker-client::%mark-worker-crashed w "eof")
+             (error 'cl-mcp/src/worker-client:worker-crashed :worker w :reason "eof")))
+         (cl-mcp/src/proxy::%cached-worker-crashed-sym%
+           'cl-mcp/src/worker-client:worker-crashed)
+         (cl-mcp/src/proxy::%cached-worker-crashed-reason%
+           #'cl-mcp/src/worker-client:worker-crashed-reason))
+    (declare (ignorable cl-mcp/src/proxy::%cached-get-or-assign%
+                        cl-mcp/src/proxy::%cached-worker-rpc%
+                        cl-mcp/src/proxy::%cached-worker-crashed-sym%
+                        cl-mcp/src/proxy::%cached-worker-crashed-reason%))
+    (setf (cl-mcp/src/worker-client::worker-state worker) state)
+    (unwind-protect
+         (let ((result (cl-mcp/src/proxy:proxy-to-worker "tail-probe" "repl-eval" nil)))
+           (gethash "text" (aref (gethash "content" result) 0)))
+      (cl-mcp/src/reset-events:discard-session-resets session))))
+
+(defun %occurrences (needle text)
+  "How many times NEEDLE occurs in TEXT, not counting overlaps."
+  (loop with start = 0
+        for at = (search needle text :start2 start)
+        while at
+        count t
+        do (setf start (+ at (length needle)))))
+
 (deftest a-worker-that-dies-says-its-last-words-in-the-error
-  (testing "the error the client reads ends with what the worker wrote last"
-    (let* ((worker (%make-process-worker
-                    -26 "echo one >&2; echo two >&2; echo 'Heap exhausted, game over.' >&2; exit 1"))
-           (session (cl-mcp/src/worker-client::worker-session-id worker))
-           (cl-mcp/src/log:*log-stream* (make-broadcast-stream))
-           (cl-mcp/src/proxy::*current-session-id* session)
-           (cl-mcp/src/proxy::%cached-get-or-assign%
-             (lambda (session) (declare (ignore session)) worker))
-           (cl-mcp/src/proxy::%cached-worker-rpc%
-             (lambda (w &rest args)
-               (declare (ignore args))
-               (cl-mcp/src/worker-client::%start-stderr-drain w)
-               (sb-ext:process-wait (cl-mcp/src/worker-client::worker-process-info w))
-               (cl-mcp/src/worker-client::%mark-worker-crashed w "eof")
-               (error 'cl-mcp/src/worker-client:worker-crashed :worker w :reason "eof")))
-           (cl-mcp/src/proxy::%cached-worker-crashed-sym%
-             'cl-mcp/src/worker-client:worker-crashed)
-           (cl-mcp/src/proxy::%cached-worker-crashed-reason%
-             #'cl-mcp/src/worker-client:worker-crashed-reason))
-      (declare (ignorable cl-mcp/src/proxy::%cached-get-or-assign%
-                          cl-mcp/src/proxy::%cached-worker-rpc%
-                          cl-mcp/src/proxy::%cached-worker-crashed-sym%
-                          cl-mcp/src/proxy::%cached-worker-crashed-reason%))
-      (let* ((result (cl-mcp/src/proxy:proxy-to-worker "tail-probe" "repl-eval" nil))
-             (text (gethash "text" (aref (gethash "content" result) 0))))
-        (cl-mcp/src/reset-events:discard-session-resets session)
-        (ok (search "stopped unexpectedly (eof, exit code 1). Last output: one | two | Heap exhausted, game over."
+  (let ((script "echo one >&2; echo two >&2; echo 'Heap exhausted, game over.' >&2; exit 1")
+        (words "Last output: one | two | Heap exhausted, game over."))
+    (testing "a worker bound to the session: the notice that names it carries the output"
+      (let ((text (%text-of-a-death -26 :bound script)))
+        (ok (search "stopped unexpectedly (eof, exit code 1). Last output: one | two | Heap exh"
                     text)
-            (format nil "got ~S" text))))))
+            (format nil "got ~S" text))
+        (ok (= 1 (%occurrences words text))
+            (format nil "the output is quoted once, not twice: ~D times in ~S"
+                    (%occurrences words text) text))))
+    (testing "a worker nobody is owed a reset for: the request's own sentence carries it"
+      (let ((text (%text-of-a-death -27 :standby script)))
+        (ok (= 1 (%occurrences words text))
+            (format nil "quoted once: ~D times in ~S" (%occurrences words text) text))))))
+
+(defun %crash-event-after-eof (id script)
+  "Start `sh -c SCRIPT' as a bound worker with its stderr drain running, call
+%MARK-WORKER-CRASHED with \"eof\" at once -- the socket closing is all that
+has been seen, the process may well still be running -- and return the ledger's
+event, the seconds that call took, and whether the process was still alive when
+it was made."
+  (let* ((worker (%make-process-worker id script))
+         (process (cl-mcp/src/worker-client::worker-process-info worker))
+         (cl-mcp/src/log:*log-stream* (make-broadcast-stream)))
+    (cl-mcp/src/worker-client::%start-stderr-drain worker)
+    (let ((alive-p (sb-ext:process-alive-p process))
+          (start (get-internal-real-time)))
+      (unwind-protect
+           (progn
+             (cl-mcp/src/worker-client::%mark-worker-crashed worker "eof")
+             (values (cl-mcp/src/reset-events:worker-termination worker)
+                     (/ (- (get-internal-real-time) start)
+                        (float internal-time-units-per-second))
+                     alive-p))
+        (cl-mcp/src/reset-events:discard-session-resets
+         (cl-mcp/src/worker-client::worker-session-id worker))
+        (ignore-errors (sb-ext:process-kill process 9))
+        (cl-mcp/src/worker-client::%await-process-exit process 3)))))
+
+(deftest a-death-seen-before-the-process-is-reaped-still-tells-its-last-words
+  (testing "the process exits a moment after its connection closed"
+    ;; The child is still running when the death is recorded, as when the
+    ;; kernel has closed a dying process's descriptors but not yet made it
+    ;; waitable.  Its last line comes after, and so does its exit.
+    (multiple-value-bind (event seconds alive-p)
+        (%crash-event-after-eof -31 "echo early >&2; sleep 0.3; echo last >&2; exit 1")
+      (ok alive-p "the process was still running when the death was recorded")
+      (ok (equal "early | last" (cl-mcp/src/reset-events:reset-event-output-tail event))
+          (format nil "the tail has the line written after the death was seen: ~S"
+                  (cl-mcp/src/reset-events:reset-event-output-tail event)))
+      (ok (eql 1 (cl-mcp/src/reset-events:reset-event-exit-code event))
+          (format nil "and the exit code is known: ~S"
+                  (cl-mcp/src/reset-events:reset-event-exit-code event)))
+      (ok (< seconds 2.5) (format nil "within the bounds, took ~,2F s" seconds))))
+  (testing "a process that does not exit is not waited for beyond the bounds"
+    (multiple-value-bind (event seconds)
+        (%crash-event-after-eof -32 "echo early >&2; exec sleep 30")
+      (ok (equal "early" (cl-mcp/src/reset-events:reset-event-output-tail event)))
+      (ok (< seconds 3.5) (format nil "returned after ~,2F s, not 30" seconds)))))

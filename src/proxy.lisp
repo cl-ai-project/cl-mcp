@@ -204,6 +204,14 @@ wrote nothing the parent kept."
          (plusp (length tail))
          tail)))
 
+(defun output-not-told (event events)
+  "EVENT's explaining output (EXPLAINING-OUTPUT), unless the reset notice that
+%PROXY-ERROR-RESULT appends for EVENTS tells EVENT, and so quotes it already:
+the sentence before the notice then leaves it out, and the output appears in
+the message once."
+  (and (not (member event events))
+       (explaining-output event)))
+
 (defun reset-notice (events &key worker-in-place)
   "Tell EVENTS -- state-loss events a session is being told for the first
 time, oldest first -- as text: one sentence per worker, then what that cost.
@@ -450,9 +458,10 @@ told here, once."
                       "outcome" (string-downcase (symbol-name outcome)))
            (cond
              ((eq outcome :not-executed)
-              (fail (format nil "The worker this session was using ~A before this request was sent to it.~@[ Last output: ~A~]"
+              (fail (format nil "The worker this session was using ~A before this ~
+                                 request was sent to it.~@[ Last output: ~A~]"
                             (if event (termination-phrase event) "had stopped")
-                            (and event (explaining-output event)))
+                            (and event (output-not-told event events)))
                     :not-executed
                     "This request was not run; send it again if you still need it."))
              ((cancellation-requested-p record)
@@ -469,7 +478,7 @@ told here, once."
              (event
               (fail (format nil "The worker running this request ~A.~@[ Last output: ~A~]"
                             (termination-phrase event)
-                            (explaining-output event))
+                            (output-not-told event events))
                     :execution-unknown))
              (t
               (fail (format nil "The worker running this request stopped unexpectedly~@[ (~A)~]."

@@ -117,7 +117,9 @@
   (let ((text (cl-mcp/src/proxy:reset-notice
                (list (make-event :reason "eof" :exit-status "exited" :exit-code 1
                                  :output-tail "fatal error | Heap exhausted, game over.")))))
-    (ok (search "Worker 7 stopped unexpectedly (eof, exit code 1). Last output: fatal error | Heap exhausted, game over."
+    (ok (search (concatenate 'string
+                             "Worker 7 stopped unexpectedly (eof, exit code 1). "
+                             "Last output: fatal error | Heap exhausted, game over.")
                 text))))
  (testing "no output, no sentence"
   (ok (not (search "Last output"

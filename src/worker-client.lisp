@@ -867,6 +867,15 @@ worker held a session's state, and only its end is owed to anyone."
                       :exit-code (worker-last-exit-code worker)
                       :output-tail (worker-output-tail worker)))
 
+(defconstant +eof-exit-wait-seconds+ 1
+  "How long %MARK-WORKER-CRASHED waits, on an EOF, for the worker's process to
+be seen to have exited.  A process that has closed its connection exits within
+milliseconds; the bound is for one that closed it and went on running.")
+
+(defconstant +stderr-drain-join-seconds+ 1
+  "How long %MARK-WORKER-CRASHED waits for the stderr drain of a process that
+has exited, to read what the process left in the pipe.")
+
 (defun %await-process-exit (process seconds)
   "Wait up to SECONDS for PROCESS to stop running.  Return true once it has;
 it has then been reaped as well, because each look goes through
@@ -923,6 +932,14 @@ Returns nothing."
   (let ((process (worker-process-info worker))
         (exit-status nil)
         (exit-code nil))
+    ;; An EOF can be seen before the process is: a dying process's descriptors
+    ;; are closed before it can be waited for.  Wait for the exit, at most
+    ;; +EOF-EXIT-WAIT-SECONDS+, so that its status is read (not "running"), and
+    ;; the lines it wrote last are in the pipe for the drain to read.  The
+    ;; caller holds this worker's stream lock, and nothing else.  The other
+    ;; reasons describe a worker that is still alive and abandoned: no wait.
+    (when (and process (equal reason "eof"))
+      (%await-process-exit process +eof-exit-wait-seconds+))
     (when process
       (ignore-errors
         (let ((status (sb-ext:process-status process)))
@@ -981,7 +998,8 @@ Returns nothing."
       (let ((process (worker-process-info worker)))
         (when (and process
                    (not (ignore-errors (sb-ext:process-alive-p process))))
-          (ignore-errors (sb-thread:join-thread th :timeout 1 :default nil))))
+          (ignore-errors (sb-thread:join-thread th :timeout +stderr-drain-join-seconds+
+                                                    :default nil))))
       (when (bt:thread-alive-p th)
         (ignore-errors (bt:destroy-thread th)))
       (setf (worker-stderr-thread worker) nil)))
