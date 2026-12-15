@@ -16,6 +16,7 @@
   (:import-from #:cl-mcp/tests/frame-inspector-test)
   (:import-from #:cl-mcp/tests/inspect-test)
   (:import-from #:cl-mcp/tests/logging-test)
+  (:import-from #:cl-mcp/tests/worker-client-test)
   (:import-from #:cl-mcp/tests/protocol-test)
   (:import-from #:cl-mcp/tests/nesting-test)
   (:import-from #:cl-mcp/tests/transport-encoding-test)
