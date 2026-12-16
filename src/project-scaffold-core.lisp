@@ -16,6 +16,7 @@
                 #:*asd-template-rove*
                 #:*asd-template-fiveam*
                 #:*claude-md-template*
+                #:*common-lisp-claude-md-template*
                 #:*agents-md-template*
                 #:*readme-template*
                 #:*gitignore-template*
@@ -277,7 +278,11 @@ normalized strings."
         (parent-prompts (compute-parent-prompts-path destination)))
     (multiple-value-bind (asd-template main-test-template framework-label)
         (%framework-templates framework)
-      (let* ((raw-bindings `(("name" . ,name)
+      (let* ((claude-template (if coalton-p
+                                  *claude-md-template*
+                                  *common-lisp-claude-md-template*))
+             (raw-bindings `(("name" . ,name)
+                             ("main-package" . ,(format nil "~:@(~A/src/main~)" name))
                              ("description" . ,description)
                              ("author" . ,author)
                              ("license" . ,license)
@@ -317,7 +322,7 @@ SBCL's package-variance checks on reload."))
         (list*
          (cons (format nil "~A.asd" name) (render-template asd-template
                                                            asd-bindings))
-         (cons "CLAUDE.md"            (funcall render *claude-md-template*))
+         (cons "CLAUDE.md"            (funcall render claude-template))
          (cons "AGENTS.md"            (funcall render *agents-md-template*))
          (cons "README.md"            (funcall render *readme-template*))
          (cons ".gitignore"           (funcall render *gitignore-template*))

@@ -619,6 +619,39 @@ exists to prove such a payload cannot execute."
             until (eq form :eof)
             collect form))))
 
+(deftest scaffold-claude-regression-instructions
+  (dolist (case '(("foo-lib" :rove) ("parser-v2" :fiveam)))
+    (destructuring-bind (name framework) case
+      (let* ((description "Keep {{name}} and {{main-package}} literal.")
+             (plan (cl-mcp/src/project-scaffold-core:plan-scaffold
+                    :name name :framework framework :description description
+                    :author "Ada" :license "MIT" :destination "scaffolds"))
+             (md (cdr (assoc "CLAUDE.md" plan :test #'equal)))
+             (asd (cdr (assoc (format nil "~A.asd" name) plan :test #'equal)))
+             (systems (mapcar #'second (read-top-level-forms asd)))
+             (source (cdr (assoc "src/main.lisp" plan :test #'equal)))
+             (package (symbol-name (second (first (read-top-level-forms source)))))
+             (heading "## Fixing a regression")
+             (start (search heading md)))
+        (ok (equal systems (list name (format nil "~A/tests" name))))
+        (ok (equal package (string-upcase (format nil "~A/src/main" name))))
+        (ok (search description md))
+        (ok (search (format nil "{\"system\": \"~A\"}" (second systems)) md))
+        (ok (not (search heading (cdr (assoc "AGENTS.md" plan :test #'equal)))))
+        (ok start (format nil "~A instructions for ~A" framework name))
+        (when start
+          (let ((section (subseq md start)))
+            (ok (not (search heading section :start2 1)))
+            (ok (not (search "{{" section)))
+            (ok (search (format nil "ASDF system `~A`." (first systems)) section))
+            (ok (search (format nil "In the `~A` package" package) section))
+            (ok (search "`probe-regression`" section))
+            (ok (search "call the same function without redefining it" section))
+            (ok (uiop:string-suffix-p
+                 section
+                 (format nil "If the live worker is unavailable, use the project's test runner ~
+                              and report the limitation.~%")))))))))
+
 (deftest escape-lisp-string-escapes-quote-and-backslash
   (testing "leaves ordinary text alone"
     (ok (equal "Ada Lovelace" (escape-lisp-string "Ada Lovelace"))))
@@ -1284,6 +1317,8 @@ path, and signals rather than silently doing nothing when the call is absent."
                (manifest (merge-pathnames ".cl-mcp/coalton.json" target)))
           (ok (gethash "created" result))
           (ok (find "src/main.ct" (gethash "files" result) :test #'equal))
+          (ok (not (search "## Fixing a regression"
+                           (uiop:read-file-string (merge-pathnames "CLAUDE.md" target)))))
           (ok (probe-file manifest))
           (when (probe-file manifest)
             (let ((profile (yason:parse (uiop:read-file-string manifest))))
