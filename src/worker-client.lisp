@@ -320,28 +320,14 @@ loaded in the current image, or NIL otherwise."
               (namestring (merge-pathnames "setup.lisp"
                                            (namestring home))))))))))
 
-(defvar *cached-source-directory* nil
-  "Cached result of %cl-mcp-source-directory.")
-
-(defvar *source-directory-lock* (make-lock "source-directory-lock")
-  "Lock serializing the ASDF lookup behind *cached-source-directory*.")
-
-(defun %cl-mcp-source-directory ()
-  "Return cl-mcp's source directory, asking ASDF only the first time.
-ASDF is not thread-safe, and the first FIND-SYSTEM of cl-mcp after it has
-loaded re-runs DEFINE-OP, which loads cl-mcp.asd again.  The pool spawns
-workers from several threads at once (the warm-up worker and the first
-request's), and two such lookups at once corrupt ASDF's state: the spawn then
-fails with errors such as \"Error while trying to load definition for system
-cl-mcp\" or \"no applicable method\".  So the lookup is made once, under a
-lock."
-  (with-lock-held (*source-directory-lock*)
-    (or *cached-source-directory*
-        (setf *cached-source-directory* (asdf:system-source-directory :cl-mcp)))))
+(defparameter *cl-mcp-source-directory* (asdf:system-source-directory :cl-mcp)
+  "Resolve the source directory when ASDF loads this module. Looking it up during
+worker launch can reload cl-mcp.asd concurrently with another launch or with
+extension loading in the parent.")
 
 (defun %bootstrap-script ()
   "Return the file loaded before workers can compile into their shared ASDF cache."
-  (uiop:subpathname (%cl-mcp-source-directory) "scripts/worker-bootstrap.lisp"))
+  (uiop:subpathname *cl-mcp-source-directory* "scripts/worker-bootstrap.lisp"))
 
 (defun %build-sbcl-args ()
   "Build command-line arguments for spawning a worker via bare SBCL.
@@ -355,7 +341,7 @@ resolves those package names at FASL-load time, so the contrib must
 be present before any cl-mcp FASL is loaded.  cl-mcp.asd also issues
 this require, but doing it here guards against future changes that
 might bypass the .asd."
-  (let ((source-dir (namestring (%cl-mcp-source-directory)))
+  (let ((source-dir (namestring *cl-mcp-source-directory*))
         (ql-setup (%quicklisp-setup-path)))
     (append
      (list "--noinform" "--non-interactive"
