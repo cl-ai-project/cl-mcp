@@ -95,6 +95,18 @@ session is now using another worker. Run load-system again to restore your
 environment. This request was not run; send it again if you still need it.
 ```
 
+If the worker reports an SBCL runtime failure just before it crashes, the
+notice may also say `SBCL reported heap exhaustion` or
+`SBCL reported control stack exhaustion`. The server uses fixed descriptions
+and never copies the worker's stderr into the reset notice. The usual
+server-side logging of worker stderr is unchanged.
+
+On unexpected EOF or a transport failure after the process has exited,
+the server allows up to one second in total for exit and the last stderr
+lines to arrive. A planned stop or request timeout skips this wait. A
+diagnostic can be absent if the pool records the loss first or the output
+arrives too late.
+
 It is told by the first response that can: the request that met the loss,
 or else the session's next request, which is then not run
 (`not-executed`) because it was written against state that no longer

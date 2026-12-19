@@ -1436,6 +1436,137 @@ writes) rather than raw with-open-file."
       (sb-posix:chmod abs #o755)
       abs)))
 
+(defun %make-process-worker (id script)
+  "A WORKER whose process is `sh -c SCRIPT' with stderr as a stream."
+  (cl-mcp/src/worker-client::make-worker
+   :id id :state :bound :session-id (format nil "tail-~A" id)
+   :process-info (sb-ext:run-program "/bin/sh" (list "-c" script)
+                                     :output nil :error :stream :wait nil)))
+
+(defun %text-of-a-death (id state script)
+  "Return the proxy error text when a worker in STATE has run SCRIPT and exited
+before its death is recorded."
+  (let* ((worker (%make-process-worker id script))
+         (session (cl-mcp/src/worker-client::worker-session-id worker))
+         (cl-mcp/src/log:*log-stream* (make-broadcast-stream))
+         (cl-mcp/src/proxy::*current-session-id* session)
+         (cl-mcp/src/proxy::%cached-get-or-assign%
+           (lambda (session) (declare (ignore session)) worker))
+         (cl-mcp/src/proxy::%cached-worker-rpc%
+           (lambda (w &rest args)
+             (declare (ignore args))
+             (cl-mcp/src/worker-client::%start-stderr-drain w)
+             (sb-ext:process-wait (cl-mcp/src/worker-client::worker-process-info w))
+             (cl-mcp/src/worker-client::%mark-worker-crashed w "eof")
+             (error 'cl-mcp/src/worker-client:worker-crashed :worker w :reason "eof")))
+         (cl-mcp/src/proxy::%cached-worker-crashed-sym%
+           'cl-mcp/src/worker-client:worker-crashed)
+         (cl-mcp/src/proxy::%cached-worker-crashed-reason%
+           #'cl-mcp/src/worker-client:worker-crashed-reason))
+    (declare (ignorable cl-mcp/src/proxy::%cached-get-or-assign%
+                        cl-mcp/src/proxy::%cached-worker-rpc%
+                        cl-mcp/src/proxy::%cached-worker-crashed-sym%
+                        cl-mcp/src/proxy::%cached-worker-crashed-reason%))
+    (setf (cl-mcp/src/worker-client::worker-state worker) state)
+    (unwind-protect
+         (let ((result (cl-mcp/src/proxy:proxy-to-worker "tail-probe" "repl-eval" nil)))
+           (gethash "text" (aref (gethash "content" result) 0)))
+      (cl-mcp/src/worker-client:kill-worker worker)
+      (cl-mcp/src/reset-events:discard-session-resets session))))
+
+(defun %occurrences (needle text)
+  "How many times NEEDLE occurs in TEXT, not counting overlaps."
+  (loop with start = 0
+        for at = (search needle text :start2 start)
+        while at
+        count t
+        do (setf start (+ at (length needle)))))
+
+(deftest worker-crash-diagnostic-is-safe-and-unique
+  (let ((script (concatenate 'string
+                             "echo 'Authorization: Bearer private-example' >&2; "
+                             "echo 'Heap exhausted, game over.' >&2; "
+                             "i=0; while [ $i -lt 35 ]; do "
+                             "echo \"  $i: fp=0x1 pc=0x2 private-frame\" >&2; "
+                             "i=$((i+1)); done; exit 1")))
+    (dolist (state '(:bound :standby))
+      (let ((text (%text-of-a-death -26 state script)))
+        (ok (= 1 (%occurrences "SBCL reported heap exhaustion" text)) text)
+        (ok (not (search "private-" text)))
+        (ok (not (search "Authorization" text))))))
+  (testing "unknown output and lookalikes never become part of a crash notice"
+    (let ((text (%text-of-a-death
+                 -27 :bound
+                 "echo 'private-data: Heap exhausted, game over.' >&2; exit 1")))
+      (ok (search "stopped unexpectedly" text))
+      (ok (not (search "private-data" text)))
+      (ok (not (search "heap exhaustion" text))))))
+
+(deftest worker-crash-diagnostics-expire-and-drop-variable-text
+  (let ((text (%text-of-a-death
+               -28 :bound
+               "echo 'Control stack exhausted, fault: private-address' >&2; exit 1")))
+    (ok (search "SBCL reported control stack exhaustion" text))
+    (ok (not (search "private-address" text))))
+  (let ((text (%text-of-a-death
+               -29 :bound (concatenate 'string
+                                       "echo 'Heap exhausted, game over.' >&2; "
+                                       "i=0; while [ $i -lt 20 ]; do "
+                                       "echo private-data >&2; i=$((i+1)); done; exit 1"))))
+    (ok (not (search "private-data" text)))
+    (ok (not (search "heap exhaustion" text)))))
+
+(defun %observe-worker-eof (script &optional decision)
+  "Return the reset notice and elapsed time for a child whose socket just closed."
+  (let* ((worker (%make-process-worker -31 script))
+         (session (cl-mcp/src/worker-client:worker-session-id worker)))
+    (unwind-protect
+         (progn
+           (cl-mcp/src/worker-client::%start-stderr-drain worker)
+           (when decision
+             (cl-mcp/src/worker-client:record-worker-termination worker decision))
+           (let ((start (get-internal-real-time)))
+             (cl-mcp/src/worker-client::%mark-worker-crashed worker "eof")
+             (values (cl-mcp/src/proxy:reset-notice
+                      (cl-mcp/src/reset-events:claim-session-resets session))
+                     (/ (- (get-internal-real-time) start)
+                        (float internal-time-units-per-second)))))
+      (cl-mcp/src/worker-client:kill-worker worker)
+      (cl-mcp/src/reset-events:discard-session-resets session))))
+
+(deftest worker-crash-diagnostic-after-eof
+  (let ((text (%observe-worker-eof
+               "sleep 0.2; echo 'Heap exhausted, game over.' >&2; exit 1")))
+    (ok (search "SBCL reported heap exhaustion" text) text)
+    (ok (search "exit code 1" text)))
+  (multiple-value-bind (text seconds) (%observe-worker-eof "exec sleep 10")
+    (ok (search "stopped unexpectedly" text))
+    (ok (< seconds 2.5))))
+
+(deftest worker-dead-stream-error-finishes-drain
+  (testing "a dead process can still have unread stderr after a socket error"
+    (let* ((worker (%make-process-worker
+                    -32 "(sleep 0.2; echo 'Heap exhausted, game over.' >&2) & exit 1"))
+           (session (cl-mcp/src/worker-client:worker-session-id worker)))
+      (unwind-protect
+           (progn
+             (sb-ext:process-wait (cl-mcp/src/worker-client::worker-process-info worker))
+             (cl-mcp/src/worker-client::%start-stderr-drain worker)
+             (cl-mcp/src/worker-client::%mark-worker-crashed worker "stream-error")
+             (let ((text (cl-mcp/src/proxy:reset-notice
+                          (cl-mcp/src/reset-events:claim-session-resets session))))
+               (ok (search "SBCL reported heap exhaustion" text) text)))
+        (cl-mcp/src/worker-client:kill-worker worker)
+        (cl-mcp/src/reset-events:discard-session-resets session)))))
+
+(deftest worker-planned-stops-skip-diagnostic-wait
+  (dolist (cause '(:cancelled :killed :released :shutdown))
+    (multiple-value-bind (text seconds)
+        (%observe-worker-eof "echo 'Heap exhausted, game over.' >&2; exec sleep 10" cause)
+      (ok (< seconds 0.8) (format nil "~S took ~F seconds" cause seconds))
+      (ok (not (search "heap exhaustion" text)))
+      (ok (not (search "stopped unexpectedly" text))))))
+
 (deftest spawn-worker-includes-child-stderr-in-error
   (testing "spawn-worker surfaces child stderr in WORKER-SPAWN-FAILED message"
     (let ((rel-path (format nil "tests/tmp/cl-mcp-fake-sbcl-~A.sh"

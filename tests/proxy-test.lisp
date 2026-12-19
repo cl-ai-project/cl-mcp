@@ -112,6 +112,18 @@
     (ok (not (search "next request" text)))
     (ok (not (search "new worker" text))))))
 
+(deftest reset-notice-shows-only-crash-diagnostics
+  (testing "the process details and a fixed explanation appear together"
+    (let ((text (cl-mcp/src/proxy:reset-notice
+                 (list (make-event :reason "eof" :exit-status "exited" :exit-code 1
+                                   :diagnostic :heap-exhausted)))))
+      (ok (search "Worker 7 stopped unexpectedly (eof, exit code 1, SBCL reported heap exhaustion)."
+                  text))))
+  (testing "a planned stop or timeout keeps its recorded cause"
+    (dolist (cause '(:cancelled :released :shutdown :killed :timeout :retired))
+      (let ((event (make-event :cause cause :diagnostic :heap-exhausted)))
+        (ok (not (search "heap exhaustion" (cl-mcp/src/proxy:reset-notice (list event)))))))))
+
 (defun count-matches (needle haystack)
   "Count the occurrences of NEEDLE in HAYSTACK."
   (loop with start = 0
