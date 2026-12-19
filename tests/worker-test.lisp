@@ -1510,6 +1510,21 @@ before its death is recorded."
                  "echo 'private-data: Heap exhausted, game over.' >&2; exit 1")))
       (ok (search "stopped unexpectedly" text))
       (ok (not (search "private-data" text)))
+      (ok (not (search "heap exhaustion" text)))))
+  (testing "the wording for a heap that runs out during a collection starts its line"
+    (let ((text (%text-of-a-death
+                 -35 :bound
+                 (concatenate 'string
+                              "echo 'Heap exhausted during garbage collection: "
+                              "private-count bytes available, 16 requested.' >&2; exit 1"))))
+      (ok (= 1 (%occurrences "SBCL reported heap exhaustion" text)) text)
+      (ok (not (search "private-count" text))))
+    (let ((text (%text-of-a-death
+                 -35 :bound
+                 (concatenate 'string
+                              "echo 'private-data: Heap exhausted during garbage collection: "
+                              "0 bytes available, 16 requested.' >&2; exit 1"))))
+      (ok (search "stopped unexpectedly" text))
       (ok (not (search "heap exhaustion" text))))))
 
 (deftest worker-crash-diagnostics-expire-and-drop-variable-text
@@ -1546,6 +1561,7 @@ before its death is recorded."
                     "control_stack_guard_page_protected not NIL private-data"
                     "private-data: control_stack_guard_page_protected NIL"
                     "control_stack_guard_page_protected NIL private-data"
+                    "private-data: Control stack exhausted, fault: 0x1"
                     "private-data: Control stack exhausted with gc_active_p, fault: 0x1"
                     "private-data: Control stack exhausted while pseudo-atomic, fault: 0x1"
                     ;; What a recoverable exhaustion says, as a Lisp condition.
