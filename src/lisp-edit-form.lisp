@@ -993,6 +993,65 @@ form itself that the summary would otherwise leave unmentioned."
     (format nil "~%The blank lines around the form were normalized too; pass ~
                  normalize_blank_lines=false to leave them as they were.")))
 
+(defun %pending-conditional (text nodes target after-p)
+  "Return a stacked conditional that can still take an argument at TARGET.
+AFTER-P checks the gap after TARGET instead. The CST splits skipped forms
+from the sibling the reader used as the outer conditional's argument. Which
+forms are skipped can change at load time, so count only unconditional forms
+as guaranteed arguments. Every additional #+ or #- can cost one more form."
+  (let ((pending '()))
+    (flet ((next-body (body end)
+             ;; A skipped outer conditional can already include its next
+             ;; sibling. Walk those bodies without evaluating reader forms.
+             ;; On unfamiliar syntax retain the conservative count.
+             (let ((*read-suppress* t)
+                   (*read-eval* nil)
+                   (*readtable* *standard-readtable*))
+               (ignore-errors
+                 (let ((next (nth-value 1 (read-from-string text t nil :start body :end end
+                                                                       :preserve-whitespace t))))
+                   (and (< body next end) (%skip-blank-and-comments text next)))))))
+      (dolist (node nodes)
+        (when (and (eq node target) (not after-p))
+          (return (first pending)))
+        (when (or (eq (cst-node-kind node) :expr) (%skipped-feature-node-p node))
+          (let ((start (cst-node-start node))
+                (end (cst-node-end node)))
+            (loop while (and start (< start end)) do
+              (multiple-value-bind (body spans) (%feature-prefix-end text start)
+                (cond ((null spans) (pop pending))
+                      ((rest spans)
+                       (loop repeat (1- (length spans)) do (push node pending))))
+                (setf start (and pending (%skipped-feature-node-p node)
+                                 (next-body body end)))))))
+        (when (eq node target)
+          (return (first pending)))))))
+
+(defun %preserves-conditional-argument-p (original target replacement)
+  "True if REPLACEMENT supplies a form with TARGET's same feature expressions.
+Compare their exact spelling, ignoring comments and gaps between expressions."
+  (flet ((expressions (text start)
+           (loop for (from . to) in (nth-value 1 (%feature-prefix-end text start))
+                 collect (subseq text from to))))
+    (let ((start (%form-start replacement)))
+      (and start
+           (equal (expressions replacement start)
+                  (expressions original (cst-node-start target)))))))
+
+(defun %check-conditional-argument (text nodes target operation spliced)
+  "Refuse to remove or redirect the argument of an earlier reader conditional."
+  (unless (case operation
+            (:replace (%preserves-conditional-argument-p text target spliced))
+            ((:insert-before :insert-after) (null (%form-start spliced))))
+    (let ((conditional (%pending-conditional text nodes target (eq operation :insert-after))))
+      (when conditional
+        (error "Cannot ~(~A~) at line ~D: the stacked reader conditional ~A on line ~D ~
+                could lose its argument or consume a different form. Keep the form and its ~
+                feature expressions, or separate the stacked conditionals first."
+               operation (cst-node-start-line target)
+               (feature-key text (cst-node-start conditional))
+               (cst-node-start-line conditional))))))
+
 (defun %comment-floor (nodes target)
   "Return where the last node before TARGET among NODES ends, line comments left
 out, or 0 for the first: the comment block %ATTACHED-COMMENT-START may take for
@@ -1421,7 +1480,9 @@ A replace keeps the #+/#- feature expressions in front of the target form
 (%TARGET-FEATURE-PREFIX) when CONTENT does not start with its own and holds a
 form for them.  CONTENT's own expressions are set aside while its form is
 validated (%SPLIT-FEATURE-PREFIX), so a condition false in this process is
-accepted, and put back in front of it.
+accepted, and put back in front of it. Edits that could remove or redirect
+the argument of a preceding stacked reader conditional are refused in both
+preview and apply.
 
 A replace by the form already there changes nothing, normalized spacing
 included.
@@ -1488,6 +1549,8 @@ line changes as \"blank_lines_normalized\"."
                    (let ((would-change (not (string= original updated)))
                          (path (namestring abs))
                          (line (cst-node-start-line target)))
+                     (when would-change
+                       (%check-conditional-argument original nodes target op-key spliced))
                      (log-event :debug "lisp.edit.form" "path" path
                                 "operation" op-normalized "form_type" form-type
                                 "form_name" form-name "normalize_blank_lines"

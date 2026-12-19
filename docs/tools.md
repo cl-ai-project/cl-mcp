@@ -988,6 +988,10 @@ Input:
   for a top-level skipped form, the `form_name` that reaches it. Inside a wrapper,
   stacked conditionals can make one source range cover a skipped sibling and the
   active definition. Both edit and patch refuse that range to preserve the sibling.
+  At top level, an outer conditional can take the next definition as its argument
+  if an inner conditional skips a form. Preview and apply both refuse edits that
+  could remove that argument or redirect the conditional to a different definition.
+  Keep the existing feature expressions when replacing the body.
   A "not found" listing shows skipped forms with
   their expressions in front (`#+ecl (defun impl)`). `insert_before`/`insert_after` read their
   content in the
@@ -1758,8 +1762,12 @@ Input:
 - `framework` (string, optional): Force a specific framework (`"rove"`, `"fiveam"`, `"prove"`, `"asdf"`, or `"auto"` for auto-detect). Auto-detection reads the test system's own `:depends-on`: a framework the system declares directly wins, then one reached transitively, and only for a system ASDF has not registered does it fall back to guessing from the loaded packages. Detection never loads anything.
 - `test` (string, optional): Run only a specific test by fully qualified name (e.g., `"my-package::my-test-name"`)
 - `tests` (array of strings, optional): Run only the listed fully qualified tests
-  For Rove, selections are resolved against the requested ASDF system and its dependencies.
-  An out-of-system test makes the selection `unresolved` before any selected test runs.
+  Rove and FiveAM resolve selections against the requested ASDF system and its dependencies.
+  A foreign test or one whose source cannot be verified makes the entire selection
+  `unresolved` before any selected test runs. FiveAM checks discovered suites too,
+  including child suites and possible branches of test dependencies. If a previously
+  loaded suite matches by name alone, select the intended tests by their qualified
+  names or request the system that defines the suite.
 - `timeout_seconds` (number, default `300`): give up on the run after this long. The result is
   then `framework: "timeout"` with `failed: 1` and a `TIMEOUT` entry in `failed_tests`; when the
   run's thread could not be stopped, its reason says to get a fresh worker with
@@ -1887,6 +1895,14 @@ Example requests:
 Notes:
 - **Auto-reloads the test system** before execution (see `system` above for what is loaded again). Files edited via `lisp-edit-form` are automatically picked up — no need to call `load-system` first.
 - Auto-detects Rove, FiveAM or prove; anything else falls back to ASDF `test-system` for text capture
+- A whole Rove run follows tests when a file moves within the system. Tests from a
+  removed component no longer run merely because they share a package with current tests.
+  A sibling system that still uses the component keeps its registrations.
+- If the implementation and tests have separate primary names, such as `app` and
+  `app-tests`, the runner also checks local dependencies for edits within the same
+  second as compilation. It leaves external and vendored caches alone. To explicitly
+  rebuild the implementation, call `load-system` with `system="app"` and
+  `clear_fasls=true`, then call `run-tests` on `app-tests`.
 - Rove and FiveAM resolve every `test`/`tests` name after the reload, before running any
   selected test. An unknown name returns `✗ UNRESOLVED` with a single `TEST-RESOLUTION`
   entry in `failed_tests`. Its reason names the missing target and lists the registered

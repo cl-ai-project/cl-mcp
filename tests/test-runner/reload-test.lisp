@@ -1,0 +1,94 @@
+;;;; tests/test-runner/reload-test.lisp
+
+(defpackage #:cl-mcp/tests/test-runner/reload-test
+  (:use #:cl)
+  (:import-from #:rove #:deftest #:ok)
+  (:import-from #:cl-mcp/src/project-root #:*project-root*)
+  (:import-from #:cl-mcp/src/utils/fasls #:prepare-local-dependencies)
+  (:import-from #:cl-mcp/src/test-runner #:run-tests))
+
+(in-package #:cl-mcp/tests/test-runner/reload-test)
+
+(defun %write-source (path text date)
+  (with-open-file (out path :direction :output :if-exists :supersede)
+    (write-line text out))
+  (let ((unix (- date (encode-universal-time 0 0 0 1 1 1970 0))))
+    (uiop:symbol-call :sb-posix :utimes (namestring path) unix unix)))
+
+(defun %implementation (value)
+  (format nil "(defpackage #:clmcp-519 (:use #:cl) (:export #:actual))
+(in-package #:clmcp-519)
+(defun actual () ~D)" value))
+
+(defun %call-with-app (thunk &optional (location "project/"))
+  "Run THUNK with the source and compiled paths of a separate dependency."
+  (let* ((base (merge-pathnames (format nil "cl-mcp-519-~A-~A/" (get-universal-time)
+                                        (random 1000000))
+                                (uiop:temporary-directory)))
+         (dir (merge-pathnames "project/" base))
+         (app (merge-pathnames location base))
+         (source (merge-pathnames "app.lisp" app))
+         (tests (merge-pathnames "checks.lisp" dir))
+         (past (- (get-universal-time) 60))
+         (asdf:*central-registry* (list* dir app asdf:*central-registry*))
+         (*project-root* dir))
+    (flet ((output (path)
+             (asdf:apply-output-translations (compile-file-pathname path))))
+      (unwind-protect
+           (progn
+             (ensure-directories-exist source)
+             (ensure-directories-exist tests)
+             (%write-source (merge-pathnames ".gitignore" dir) "vendor/" past)
+             (%write-source (merge-pathnames "clmcp-519.asd" app)
+                            "(asdf:defsystem \"clmcp-519\" :components ((:file \"app\")))" past)
+             (%write-source (merge-pathnames "clmcp-519-tests.asd" dir)
+                            "(asdf:defsystem \"clmcp-519-tests\"
+  :depends-on (\"rove\" \"clmcp-519\") :components ((:file \"checks\")))" past)
+             (%write-source source (%implementation 1) past)
+             (%write-source tests
+                            "(defpackage #:clmcp-519-tests (:use #:cl #:rove))
+(in-package #:clmcp-519-tests)
+(deftest actual-is-one (ok (= 1 (clmcp-519:actual))))" past)
+             (funcall thunk source (output source)))
+        (dolist (name '("clmcp-519-tests" "clmcp-519"))
+          (asdf:clear-system name)
+          (let ((package (find-package (string-upcase name))))
+            (when package
+              (remhash package
+                       (symbol-value
+                        (uiop:find-symbol* :*package-suites* :rove/core/suite/package)))
+              (delete-package package))))
+        (dolist (path (list source tests))
+          (ignore-errors (delete-file (output path))))
+        (uiop:delete-directory-tree base :validate t)))))
+
+(deftest run-tests-reloads-a-separate-local-dependency
+  ;; A surrounding TEST-OP may have marked the dependency's load complete.
+  (asdf/session:with-asdf-session ()
+    (%call-with-app
+     (lambda (source fasl)
+       (ok (= 1 (gethash "passed" (run-tests "clmcp-519-tests"))))
+       (let* ((actual (uiop:find-symbol* :actual :clmcp-519))
+              (original (symbol-function actual)))
+         (ok (< (file-write-date source) (file-write-date fasl)))
+         (ok (= 1 (gethash "passed" (run-tests "clmcp-519-tests"))))
+         (ok (eq original (symbol-function actual)) "the unchanged dependency was not reloaded")
+         (%write-source source (%implementation 2) (file-write-date fasl))
+         (ok (= (file-write-date source) (file-write-date fasl)))
+         (ok (= 1 (gethash "failed" (run-tests "clmcp-519-tests")))
+             "the unchanged test observes the same-second edit")
+         (ok (= 2 (funcall actual)))
+         ;; The recompile itself may have fallen in the edited source's second.
+         (let ((updated (symbol-function actual)))
+           (ok (= 1 (gethash "failed" (run-tests "clmcp-519-tests"))))
+           (ok (eq updated (symbol-function actual)) "a further run keeps the new code")))))))
+
+(deftest dependency-reload-keeps-external-and-vendored-fasls
+  (dolist (location '("external/" "project/.qlot/" "project/vendor/"))
+    (%call-with-app
+     (lambda (source fasl)
+       (ok (= 1 (gethash "passed" (run-tests "clmcp-519-tests"))))
+       (%write-source source (%implementation 2) (file-write-date fasl))
+       (prepare-local-dependencies "clmcp-519-tests")
+       (ok (probe-file fasl) (format nil "keep the cache for ~A" location)))
+     location)))

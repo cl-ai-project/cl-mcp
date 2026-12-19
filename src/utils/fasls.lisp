@@ -8,12 +8,16 @@
   (:use #:cl)
   (:shadowing-import-from #:cl-mcp/src/utils/file-discovery
                           #:collect-target-files)
+  (:import-from #:cl-mcp/src/project-root
+                #:*project-root*)
   (:import-from #:cl-mcp/src/utils/project-files
+                #:project-file-predicate
                 #:project-ignored-predicate
                 #:vendored-project-path-p)
   (:export #:delete-project-fasls
            #:fasl-source-directory
            #:delete-same-second-fasls
+           #:prepare-local-dependencies
            #:registered-source-fasl-pairs
            #:registered-source-owners
            #:registered-project-source-p
@@ -220,3 +224,69 @@ is of the fasls ASDF would have kept."
                (when (= source-date fasl-date)
                  (incf deleted)))
     deleted))
+
+(defvar *dependency-fingerprints* (make-hash-table :weakness :key :synchronized t)
+  "Source and FASL digests for ambiguous builds, keyed by the live ASDF component.")
+
+(defun %file-digest (file)
+  "Return a content fingerprint or NIL when the SBCL contrib is unavailable."
+  (ignore-errors
+    (unless (find-package :sb-md5) (require :sb-md5))
+    (uiop:symbol-call :sb-md5 :md5sum-file file)))
+
+(defun %remember-dependency (file fasl source-date digest)
+  "Keep the input and output fingerprints only if their write dates coincide."
+  (when (eql source-date (ignore-errors (file-write-date fasl)))
+    (let ((output (%file-digest fasl)))
+      (when output
+        (setf (gethash file *dependency-fingerprints*) (cons digest output))))))
+
+(defun %prepare-dependency (file)
+  "Remove a suspect FASL. Return a thunk to remember an ambiguous rebuild."
+  (let* ((source (asdf:component-pathname file))
+         (fasl (%compiled-fasl file))
+         (source-date (ignore-errors (file-write-date source)))
+         (fasl-date (and fasl (ignore-errors (file-write-date fasl)))))
+    (when (and fasl source-date (or (not fasl-date) (>= source-date fasl-date)))
+      ;; Compare bytes only for ties. Read the input before compiling so an
+      ;; edit after the compile cannot be mistaken for the compiled source.
+      (let* ((tie (eql source-date fasl-date))
+             (digest (when (or tie (>= source-date (get-universal-time)))
+                       (%file-digest source)))
+             (known (gethash file *dependency-fingerprints*)))
+        (unless (and tie digest known (equalp digest (car known))
+                     (equalp (%file-digest fasl) (cdr known)))
+          (remhash file *dependency-fingerprints*)
+          (when fasl-date
+            (delete-file fasl)
+            (%forget-file-stamp fasl))
+          (values (when digest
+                    (lambda () (%remember-dependency file fasl source-date digest)))
+                  (not (null fasl-date))))))))
+
+(defun prepare-local-dependencies (system-name)
+  "Invalidate suspect outputs of local dependencies of the test system.
+Return callbacks to run after a successful load and whether an existing output
+was deleted. Keep a dependency's output if it is strictly newer than the source
+or if both files match a known equal-date build. Only check ASDF components
+required by this load and owned by systems inside the project."
+  (let* ((system (asdf:find-system system-name))
+         (directory (fasl-source-directory system-name))
+         (root (if (and directory *project-root* (uiop:subpathp directory *project-root*))
+                   *project-root*
+                   directory))
+         (local-p (and root (project-file-predicate root)))
+         (primary (asdf:primary-system-name system-name))
+         (after-load nil)
+         (invalidated nil))
+    (when local-p
+      (dolist (file (asdf:required-components system :other-systems t))
+        (when (typep file 'asdf:cl-source-file)
+          (let ((owner (asdf:component-system file)))
+            (when (and (string/= primary (asdf:primary-system-name owner))
+                       (funcall local-p (asdf:system-source-file owner))
+                       (funcall local-p (asdf:component-pathname file)))
+              (multiple-value-bind (remember deleted) (%prepare-dependency file)
+                (when deleted (setf invalidated t))
+                (when remember (push remember after-load))))))))
+    (values after-load invalidated)))
