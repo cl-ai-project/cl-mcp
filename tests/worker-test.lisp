@@ -1489,3 +1489,104 @@ writes) rather than raw with-open-file."
       (declare (ignore stderr))
       (ok (eql status 0)
           (if (eql status 0) "saved conditions report their current limits" output)))))
+
+(defun %call-with-dynamic-space-env (value thunk)
+  "Call THUNK with MCP_WORKER_DYNAMIC_SPACE_SIZE set to VALUE (unset when NIL),
+and with the once-per-value registry of ignored values emptied for the call."
+  (let ((previous (uiop:getenv "MCP_WORKER_DYNAMIC_SPACE_SIZE"))
+        (cl-mcp/src/worker-client::*ignored-dynamic-space-values* (make-hash-table :test #'equal)))
+    (unwind-protect
+         (progn (%restore-env "MCP_WORKER_DYNAMIC_SPACE_SIZE" value)
+                (funcall thunk))
+      (%restore-env "MCP_WORKER_DYNAMIC_SPACE_SIZE" previous))))
+
+(deftest worker-launch-arguments-carry-the-heap-setting
+  (testing "unset: today's argument lists, no heap option on either path"
+    (%call-with-dynamic-space-env
+     nil
+     (lambda ()
+       (let ((sbcl (cl-mcp/src/worker-client::%build-sbcl-args))
+             (ros (cl-mcp/src/worker-client::%build-ros-args)))
+         (ok (equal "--noinform" (first sbcl)) "bare SBCL still starts with --noinform")
+         (ok (not (member "--dynamic-space-size" sbcl :test #'equal)))
+         (ok (equal "run" (first ros)) "Roswell still starts with run")
+         (ok (not (find "dynamic-space-size=" ros :test #'search)))))))
+  (testing "set: the heap is the first runtime argument (bare SBCL) / a ros option before run"
+    (%call-with-dynamic-space-env
+     "4GB"
+     (lambda ()
+       (let ((sbcl (cl-mcp/src/worker-client::%build-sbcl-args))
+             (ros (cl-mcp/src/worker-client::%build-ros-args)))
+         (ok (equal '("--dynamic-space-size" "4GB" "--noinform") (subseq sbcl 0 3)))
+         (ok (equal '("dynamic-space-size=4GB" "run") (subseq ros 0 2)))
+         (ok (= 1 (count "--dynamic-space-size" sbcl :test #'equal))))))))
+
+(deftest worker-heap-setting-accepts-what-sbcl-accepts
+  (dolist (value '("4GB" "4gb" "512MB" "512" "128" "131072KB" "1048576KB" "1TB"))
+    (%call-with-dynamic-space-env
+     value
+     (lambda ()
+       (ok (equal value (cl-mcp/src/worker-client::%worker-dynamic-space-size))
+           (format nil "~S is passed through" value))))))
+
+(deftest worker-heap-setting-ignores-what-sbcl-rejects-and-says-so-once
+  ;; SBCL reads the number with strtoul in base 0, so a leading zero is octal:
+  ;; 0128 kills the worker at start-up, 0512 is 330 MB, 010GB is 8 GB.
+  (dolist (value '("127" "131071KB" "1048577MB" "2TB" "abc" "4G" "1.5GB" "4 GB" "0" "0MB" "-1"
+                   "4GB;rm" "--eval" "4GB --eval"
+                   "99999999999999999999GB" "0128" "0512" "00512" "010GB" "0256MB" "0x200"))
+    (%call-with-dynamic-space-env
+     value
+     (lambda ()
+       (let* ((log (make-string-output-stream))
+              (cl-mcp/src/log:*log-stream* log)
+              (sbcl (cl-mcp/src/worker-client::%build-sbcl-args))
+              (ros (cl-mcp/src/worker-client::%build-ros-args)))
+         (cl-mcp/src/worker-client::%build-sbcl-args)
+         (ok (null (cl-mcp/src/worker-client::%worker-dynamic-space-size))
+             (format nil "~S is ignored" value))
+         (ok (not (member "--dynamic-space-size" sbcl :test #'equal)))
+         (ok (equal sbcl (%call-with-dynamic-space-env
+                          nil #'cl-mcp/src/worker-client::%build-sbcl-args))
+             "the rejected text never reaches the command line")
+         (ok (not (find "dynamic-space-size=" ros :test #'search)))
+         (let* ((text (get-output-stream-string log))
+                (lines (remove "" (uiop:split-string text :separator '(#\Newline))
+                               :test #'equal)))
+           (ok (= 1 (length lines))
+               (format nil "one log line for ~S, not one per launch (got ~D)"
+                       value (length lines)))
+           (ok (search "MCP_WORKER_DYNAMIC_SPACE_SIZE" text))))))))
+
+(deftest worker-environment-withholds-the-heap-setting
+  (testing "like MCP_WORKER_INIT_*, the variable is the parent's alone"
+    (%call-with-dynamic-space-env
+     "4GB"
+     (lambda ()
+       (let ((env (cl-mcp/src/worker-client::%build-environment "s" 1)))
+         (ok (not (find "MCP_WORKER_DYNAMIC_SPACE_SIZE=" env :test #'search))))))))
+
+(deftest worker-heap-invalid-setting-logs-once-across-launches
+  (let ((log (make-string-output-stream))
+        (start (sb-thread:make-semaphore))
+        (threads nil)
+        (seen (make-hash-table :test #'equal))
+        (invalid "invalid-size-for-concurrency-test"))
+    (%call-with-dynamic-space-env
+     invalid
+     (lambda ()
+       (unwind-protect
+            (dotimes (i 8)
+              (push (bt:make-thread
+                     (lambda ()
+                       (let ((cl-mcp/src/log:*log-stream* log)
+                             (cl-mcp/src/worker-client::*ignored-dynamic-space-values* seen))
+                         (sb-thread:wait-on-semaphore start)
+                         (cl-mcp/src/worker-client::%worker-dynamic-space-size))))
+                    threads))
+         (sb-thread:signal-semaphore start 8)
+         (mapc #'bt:join-thread threads))))
+    (let ((text (get-output-stream-string log)))
+      (ok (= 1 (count #\Newline text)))
+      (ok (search "worker.dynamic-space-size.ignored" text))
+      (ok (not (search invalid text))))))
