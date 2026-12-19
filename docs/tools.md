@@ -988,6 +988,10 @@ Input:
   for a top-level skipped form, the `form_name` that reaches it. Inside a wrapper,
   stacked conditionals can make one source range cover a skipped sibling and the
   active definition. Both edit and patch refuse that range to preserve the sibling.
+  At top level, an outer conditional can take the next definition as its argument
+  if an inner conditional skips a form. Preview and apply both refuse edits that
+  could remove that argument or redirect the conditional to a different definition.
+  Keep the existing feature expressions when replacing the body.
   A "not found" listing shows skipped forms with
   their expressions in front (`#+ecl (defun impl)`). `insert_before`/`insert_after` read their
   content in the
