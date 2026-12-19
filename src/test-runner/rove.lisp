@@ -9,6 +9,7 @@
 
 (defpackage #:cl-mcp/src/test-runner/rove
   (:use #:cl)
+  (:import-from #:alexandria #:copy-hash-table)
   (:import-from #:cl-mcp/src/log
                 #:log-event)
   (:import-from #:cl-mcp/src/worker/fasl-cache
@@ -32,7 +33,8 @@
                 #:backend-forget-after-asd-reload
                 #:backend-registered-tests
                 #:backend-run-selected
-                #:backend-run-system)
+                #:backend-run-system
+                #:call-with-test-registration)
   (:import-from #:cl-mcp/src/test-runner/reload
                 #:%find-rove-test-sub-systems
                 #:%function-file
@@ -301,11 +303,21 @@ the cache's prefix taken off, as RESOLVE-FILE takes off ASDF:*USER-CACHE*'s."
 Each entry pairs the test's function with its source so a registration made
 after the load cannot borrow the old function's origin.")
 
-(defmethod asdf:perform :around ((operation asdf:load-op) (component asdf:cl-source-file))
+(defmethod call-with-test-registration ((framework (eql :rove)) component thunk)
   ;; REPL compilation deliberately records "repl-eval" as the source name.
   ;; Record the component that actually registered a test while ASDF loads it.
-  (let ((before (ignore-errors (%registered-rove-tests))))
-    (multiple-value-prog1 (call-next-method)
+  (let ((before (ignore-errors (%registered-rove-tests)))
+        ;; Rove sets *STATS* when it initializes. A nested load must not
+        ;; replace the reporter collecting the enclosing run's results.
+        (stats (uiop:find-symbol* '#:*stats* :rove/core/stats nil)))
+    (multiple-value-prog1
+        (if (and stats (boundp stats) (symbol-value stats)
+                 (equal "rove" (asdf:primary-system-name (asdf:component-system component))))
+            (progv (list stats) (list (symbol-value stats))
+              ;; ROVE:RUN can itself reload Rove outside our ASDF load plan.
+              ;; Its reporter lookup prints symbols to construct package names.
+              (with-standard-io-syntax (funcall thunk)))
+            (funcall thunk))
       (when before
         (handler-case
             (let ((after (%registered-rove-tests))
@@ -320,6 +332,74 @@ after the load cannot borrow the old function's origin.")
           (error (condition)
             (log-event :warn "test.runner.rove-source-recording-failed"
                        "error" (princ-to-string condition))))))))
+
+(defun %rove-test-source (name)
+  "Return the source that registered the current function of NAME."
+  (let ((test (uiop:symbol-call :rove/core/suite/package :get-test name))
+        (origin (gethash name *rove-test-source-files*)))
+    (if (eq test (car origin)) (cdr origin) (%function-file test))))
+
+(defun %rove-suite-for-run (suite tests)
+  "Copy SUITE with only TESTS, preserving its hooks and the original registration."
+  (let ((copy (allocate-instance (class-of suite)))
+        (tests-slot (find-symbol "%TESTS" :rove/core/suite/package)))
+    (dolist (slot (sb-mop:class-slots (class-of suite)) copy)
+      (let ((name (sb-mop:slot-definition-name slot)))
+        (when (slot-boundp suite name)
+          (setf (slot-value copy name)
+                (if (eq name tests-slot) (reverse tests) (slot-value suite name))))))))
+
+(defun %call-with-rove-suites (system-name thunk)
+  "Repair Rove's file index and scope shared suites to the current ASDF components.
+Rove indexes a file only when it creates a package's suite. Moving a test to a
+new file in an existing package therefore makes the test invisible. Conversely
+a file dropped from the ASDF definition is never reloaded, so its tests stay
+in the suite. A sibling system may still need them. Bind a private suite table
+only when a package needs filtering and keep Rove's own RUN dispatch."
+  (let* ((system (asdf:registered-system system-name))
+         (suite-var (uiop:find-symbol* '#:*package-suites* :rove/core/suite/package))
+         (suites (symbol-value suite-var))
+         (index (symbol-value (uiop:find-symbol* '#:*file-package* :rove/core/suite/file)))
+         (files (make-hash-table :test 'equal))
+         (packages (make-hash-table :test 'eq))
+         (owners (make-hash-table :test 'equal))
+         (bindings nil))
+    (dolist (file (uiop:symbol-call :rove/core/suite/file :system-files system))
+      (let ((key (uiop:native-namestring file)))
+        (setf (gethash (namestring file) files) key)
+        (when (gethash key index)
+          (setf (gethash (gethash key index) packages) t))))
+    (when (typep system 'asdf:package-inferred-system)
+      ;; Rove also runs the package named by the inferred system itself.
+      (setf (gethash (find-package (string-upcase system-name)) packages) t)
+      (dolist (file (%reloaded-files (list system-name)))
+        (setf (gethash file files) :own)))
+    (maphash
+     (lambda (package suite)
+       (let* ((tests (uiop:symbol-call :rove/core/suite/package :suite-tests suite))
+              (current
+                (loop for name in tests
+                      for key = (gethash (%rove-test-source name) files)
+                      when (stringp key)
+                        do (when (and (gethash key owners)
+                                      (not (eq package (gethash key owners))))
+                             (error 'test-resolution-error
+                                    :system-name system-name
+                                    :detail (format nil "Multiple Rove suites in ~A." key)
+                                    :hint "Put each suite in a separate file or select tests."))
+                           (setf (gethash key owners) package
+                                 (gethash package packages) t)
+                      when key collect name)))
+         (when (and (gethash package packages) (/= (length tests) (length current)))
+           (push (cons package (%rove-suite-for-run suite current)) bindings))))
+     suites)
+    (maphash (lambda (key package) (setf (gethash key index) package)) owners)
+    (if bindings
+        (let ((local (copy-hash-table suites)))
+          (dolist (binding bindings)
+            (setf (gethash (car binding) local) (cdr binding)))
+          (progv (list suite-var) (list local) (funcall thunk)))
+        (funcall thunk))))
 
 (defun run-rove-tests (system-name)
   "Run tests using Rove and return structured results.
@@ -358,7 +438,11 @@ detects test sub-systems from ASDF dependencies and runs each individually."
     (handler-case
      (setf (values successp results)
            (%with-rove-output (report-stream-sym stdout-stream stderr-stream debug-stream)
-             (funcall run-fn (intern (string-upcase system-name) :keyword) :style :none)))
+             (%call-with-rove-suites
+              system-name
+              (lambda ()
+                (funcall run-fn (intern (string-upcase system-name) :keyword) :style :none)))))
+     (test-resolution-error (condition) (error condition))
      (error (c) (setf rove-error (princ-to-string c))
             (log-event :error "test.runner" "message" "rove:run crashed"
                        "error" rove-error)))
@@ -478,9 +562,7 @@ the surrounding passed/failed/pending/skipped/failure-details bindings."
          (systems (cons system-name (%transitive-dependency-names system-name :max-systems nil)))
          (files (%reloaded-files systems)))
     (dolist (name names names)
-      (let* ((test (uiop:symbol-call :rove/core/suite/package :get-test name))
-             (origin (gethash name *rove-test-source-files*))
-             (file (if (eq test (car origin)) (cdr origin) (%function-file test))))
+      (let ((file (%rove-test-source name)))
         (unless (member file files :test #'equal)
           (error 'test-resolution-error
                  :system-name system-name

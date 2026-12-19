@@ -29,16 +29,20 @@
     (flet ((test-fixture (fixture)
              ;; Run one real Rove suite to avoid recursively running this test
              ;; or starting the full tier's worker processes.
-             (unwind-protect
-                  (progn
-                    (setf (symbol-function 'rove:run)
-                          (lambda (suites)
-                            (declare (ignore suites))
-                            (funcall run fixture)))
-                    (handler-case
-                        (progn (asdf:test-system "cl-mcp") nil)
-                      (error (condition) condition)))
-               (setf (symbol-function 'rove:run) run))))
+             ;; Finish loading Rove before temporarily redirecting its generic
+             ;; RUN. A reload would try to define a generic over the stand-in.
+             (asdf/session:with-asdf-session (:override t)
+               (asdf:load-system "rove")
+               (unwind-protect
+                    (progn
+                      (setf (symbol-function 'rove:run)
+                            (lambda (suites)
+                              (declare (ignore suites))
+                              (funcall run fixture)))
+                      (handler-case
+                          (progn (asdf:test-system "cl-mcp") nil)
+                        (error (condition) condition)))
+                 (setf (symbol-function 'rove:run) run)))))
       (testing "ASDF reports a Rove failure after Rove names the failing assertion"
         (let ((failure (test-fixture "cl-mcp/tests/test-runner-test-failures")))
           (ok (typep failure 'error))

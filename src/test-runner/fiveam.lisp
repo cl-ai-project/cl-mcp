@@ -23,7 +23,10 @@
                 #:backend-forget-before-clear
                 #:backend-registered-tests
                 #:backend-run-selected
-                #:backend-run-system)
+                #:backend-run-system
+                #:call-with-test-registration)
+  (:import-from #:cl-mcp/src/test-runner/detection
+                #:%transitive-dependency-names)
   (:import-from #:cl-mcp/src/test-runner/reload
                 #:%packages-also-defined-outside
                 #:%packages-defined-by
@@ -224,7 +227,8 @@ they are compared whole and nothing else."
     (nreverse names)))
 
 (defun %fiveam-suite-matches-system-p (suite-sym system-name)
-  "Return true when the FiveAM suite SUITE-SYM belongs to SYSTEM-NAME.
+  "Return true when the FiveAM suite SUITE-SYM is a candidate for SYSTEM-NAME.
+%CHECK-FIVEAM-SCOPE checks ownership before execution.
 
 Both the suite's own name and its package name are tested, because neither
 alone identifies a suite: the package clause finds the package-inferred layout
@@ -253,7 +257,7 @@ to swallow unrelated sibling projects."
               exact))))
 
 (defun %find-fiveam-suites-for-system (system-name)
-  "Find FiveAM test suites that belong to SYSTEM-NAME.
+  "Find FiveAM test suites whose names suggest they belong to SYSTEM-NAME.
 Returns the suite symbols from *TOPLEVEL-SUITES* accepted by
 %FIVEAM-SUITE-MATCHES-SYSTEM-P, i.e. those whose suite name *or* package name
 matches SYSTEM-NAME (or its primary system name) exactly or as a \"name/\" /
@@ -411,6 +415,71 @@ NAMED-LAMBDA as the file loads, and SBCL names a function compiled then
          (name (and (functionp test-body) (ignore-errors (sb-kernel:%fun-name test-body))))
          (in (and (consp name) (member :in name))))
     (and in (stringp (second in)) (second in))))
+
+(defvar *fiveam-origins* (make-hash-table :test 'eq :weakness :key :synchronized t)
+  "Map FiveAM test and suite objects to their ASDF source files. Reusing a name
+at the REPL or in another system does not give the new object the old origin.")
+
+(defmethod backend-registered-tests ((framework (eql :fiveam)))
+  "Index the tests and suites currently registered with FiveAM, when loaded."
+  (let ((names (%fiveam-symbol "TEST-NAMES"))
+        (lookup (%fiveam-symbol "GET-TEST")))
+    (when (and names lookup (fboundp names) (fboundp lookup))
+      (let ((objects (make-hash-table :test 'eq)))
+        (dolist (name (funcall names) objects)
+          (let ((object (funcall lookup name)))
+            (when (and object (symbolp name)) (setf (gethash name objects) object))))))))
+
+(defmethod call-with-test-registration ((framework (eql :fiveam)) component thunk)
+  ;; A suite has no test lambda, and even a test can carry "repl-eval" as
+  ;; its only source. Observe registrations while ASDF knows the component.
+  (let ((before (ignore-errors (backend-registered-tests framework))))
+    (multiple-value-prog1 (funcall thunk)
+      (when before
+        (handler-case
+            (let ((after (backend-registered-tests framework))
+                  (file (namestring (asdf:component-pathname component))))
+              (when after
+                (maphash (lambda (name object)
+                           (unless (or (eq object (gethash name before))
+                                       ;; Preserve the origin from a nested load.
+                                       (gethash object *fiveam-origins*))
+                             (setf (gethash object *fiveam-origins*) file)))
+                         after)))
+          (error (condition)
+            (log-event :warn "test.runner.fiveam-source-recording-failed"
+                       "error" (princ-to-string condition))))))))
+
+(defun %check-fiveam-scope (system-name names)
+  "Check the entire selection before starting even its first fixture.
+Follow the names FiveAM resolves at run time, including nested suites and
+every potential branch of a test's dependency expression."
+  (let* ((systems (cons system-name (%transitive-dependency-names system-name :max-systems nil)))
+         (files (%reloaded-files systems))
+         (seen (make-hash-table :test 'eq))
+         (depends-on (%fiveam-symbol "DEPENDS-ON")))
+    (labels ((dependency (expression)
+               (cond ((consp expression) (mapc #'dependency (rest expression)))
+                     (expression (visit expression))))
+             (visit (name)
+               (unless (gethash name seen)
+                 (setf (gethash name seen) t)
+                 (let* ((object (%fiveam-test-object name))
+                        (file (or (gethash object *fiveam-origins*)
+                                  (%fiveam-test-file object))))
+                   (unless (member file files :test #'equal)
+                     (error 'test-resolution-error
+                            :system-name system-name
+                            :detail (format nil "FiveAM test or suite ~A has no known source ~
+                                                 in ASDF system ~A or its dependencies."
+                                            (%qualified-test-name name) system-name)
+                            :hint "Select tests with TEST/TESTS from the requested system ~
+                                   or its dependencies, or request the system defining this name."))
+                   (if (%fiveam-suite-p object)
+                       (dolist (child (%fiveam-suite-children object))
+                         (visit (car child)))
+                       (dependency (slot-value object depends-on)))))))
+      (mapc #'visit names))))
 
 (defun %fiveam-purge-ghost-tests (system-names)
   "Remove from FiveAM the tests made by a file the reload of SYSTEM-NAMES loads
@@ -637,8 +706,8 @@ invisible to it.  The Rove backend has the same property."
 
 (defun run-fiveam-tests (system-name)
   "Run the FiveAM suites belonging to SYSTEM-NAME and return results.
-A suite belongs to the system when its own name or its package name matches
-SYSTEM-NAME (see %FIND-FIVEAM-SUITES-FOR-SYSTEM).
+Names identify candidate suites. Their registrations and the tests they
+can reach must come from SYSTEM-NAME or its ASDF dependencies.
 Signals an error when no suite name matches SYSTEM-NAME instead of running
 every suite registered in the image, so an explicit system name is never
 silently widened into a full-image run.  When suite names do not follow the
@@ -660,6 +729,7 @@ ways a FiveAM run and the system's test-op silently part (%FIVEAM-REACHABILITY).
     ;; since it was first defined is listed there too.  fiveam:run of it and of
     ;; the root suite would run it twice; the root's run covers it.
     (setf suite-symbols (%fiveam-specs-to-run system-name suite-symbols))
+    (%check-fiveam-scope system-name suite-symbols)
     (multiple-value-bind (result ran-names finished)
         (%fiveam-run-and-collect suite-symbols (list system-name))
       (multiple-value-bind (unreached outside)
@@ -685,15 +755,9 @@ ways a FiveAM run and the system's test-op silently part (%FIVEAM-REACHABILITY).
   (run-fiveam-tests system-name))
 
 (defmethod backend-run-selected ((framework (eql :fiveam)) system-name test tests)
-  (declare (ignore system-name))
-  (run-fiveam-selected-tests (%selected-test-symbols test tests framework)))
-
-(defmethod backend-registered-tests ((framework (eql :fiveam)))
-  (let ((registered (make-hash-table :test 'eq)))
-    (dolist (name (uiop:symbol-call :fiveam :test-names))
-      (when (and (symbolp name) (uiop:symbol-call :fiveam :get-test name))
-        (setf (gethash name registered) t)))
-    registered))
+  (let ((names (%selected-test-symbols test tests framework)))
+    (%check-fiveam-scope system-name names)
+    (run-fiveam-selected-tests names)))
 
 (defmethod backend-forget-before-clear ((framework (eql :fiveam)) system-names)
   (%fiveam-purge-ghost-tests system-names))

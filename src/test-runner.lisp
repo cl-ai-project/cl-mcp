@@ -96,7 +96,12 @@ dropped first and made again by the load, so a deftest deleted from one of
 those files stops running, and a file the load leaves alone keeps its tests --
 one another system shares, or one sharing a package with a reloaded file.
 Rove and FiveAM resolve every selected name before running any test. An unknown
-name returns UNRESOLVED with the available names in its package.
+name returns UNRESOLVED with the available names in its package. Both require
+selections to come from the system or its dependencies. FiveAM checks discovered
+suites, children and test dependencies too, before starting any test.
+Local dependencies with separate primary names are checked for same-second
+edits. To rebuild one explicitly, call load-system on its implementation system
+with clear_fasls=true before running the tests.
 
 Supports multiple test frameworks with automatic detection:
 - Rove: Full structured results with failure details
