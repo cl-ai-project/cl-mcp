@@ -165,7 +165,9 @@ and the cancellation stands."))
   "Represents a child worker process and its communication channel.
 The pool lock protects INIT-STATE and INIT-ERROR. INIT-STATE is NIL until the
 per-worker hook starts, then :INITIALIZING until it reaches :RUNNING or :FAILED.
-INIT-ERROR holds the failure message in :FAILED state and is NIL otherwise."
+INIT-ERROR holds the failure message in :FAILED state and is NIL otherwise.
+DIAGNOSTIC-LOCK synchronizes the stderr drain with crash reporting.
+DIAGNOSTIC holds the latest recognized runtime failure keyword or NIL."
   (id nil)
   (state :dead :type keyword)
   (process-info nil)

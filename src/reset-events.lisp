@@ -64,13 +64,16 @@ decisions, recorded before the signal that carries them out.")
 
 (defstruct (reset-event (:conc-name reset-event-))
   "One worker's end: which worker, whose state it held, why it ended, and
-whether that session has been told."
+whether that session has been told.
+The DIAGNOSTIC slot records :HEAP-EXHAUSTED or :CONTROL-STACK-EXHAUSTED
+when the worker reported that failure before a crash. Otherwise it is NIL."
   (worker-id nil)
   (session-id nil)
   (cause :crashed :type keyword)
   (reason nil)
   (exit-status nil)
   (exit-code nil)
+  ;; DIAGNOSTIC holds the crash classification or NIL. It never contains worker output.
   (diagnostic nil :type (member nil :heap-exhausted :control-stack-exhausted))
   (status :pending :type keyword))
 
