@@ -225,11 +225,14 @@ INIT-ERROR holds the failure message in :FAILED state and is NIL otherwise."
     ;; from leaking into every worker's environment.
     "MCP_WORKER_INIT_SYSTEM" "MCP_WORKER_INIT_ENTRY" "MCP_WORKER_INIT_EVAL"
     "MCP_WORKER_INIT_PACKAGE" "MCP_WORKER_INIT_MAX_FAILURES"
-    "MCP_WORKER_INIT_MODE" "MCP_WORKER_INIT_DEPENDENCY_WARNINGS")
+    "MCP_WORKER_INIT_MODE" "MCP_WORKER_INIT_DEPENDENCY_WARNINGS"
+    ;; Read only where the parent builds a worker's command line.
+    "MCP_WORKER_DYNAMIC_SPACE_SIZE")
   "Environment variables that must NOT be inherited from the parent.
 MCP_WORKER_SECRET/ID/PARENT_PID are set explicitly per-worker.
 MCP_LOG_FILE is excluded so workers don't write to the parent's log file.
-MCP_WORKER_INIT_* are read only by the parent and passed as RPC params.")
+MCP_WORKER_INIT_* are read only by the parent and passed as RPC params.
+MCP_WORKER_DYNAMIC_SPACE_SIZE is read only by the parent, for the command line.")
 
 (defun %build-environment (secret id)
   "Build the environment for worker processes.
@@ -329,6 +332,72 @@ extension loading in the parent.")
   "Return the file loaded before workers can compile into their shared ASDF cache."
   (uiop:subpathname *cl-mcp-source-directory* "scripts/worker-bootstrap.lisp"))
 
+(defvar *dynamic-space-warning-lock* (make-lock "worker-heap-warnings")
+  "Serialize the check and insertion of invalid heap settings.")
+
+(defvar *ignored-dynamic-space-values* (make-hash-table :test #'equal)
+  "Invalid heap settings already reported, guarded by *DYNAMIC-SPACE-WARNING-LOCK*.")
+
+(defconstant +min-dynamic-space-megabytes+ 128
+  "Minimum worker heap override in megabytes, allowing room for the core and libraries.")
+
+(defconstant +max-dynamic-space-megabytes+ (* 1024 1024)
+  "Maximum worker heap override in megabytes. Platform limits may be lower.")
+
+(defun %dynamic-space-megabytes (text)
+  "The size TEXT names in megabytes, or NIL when it is not one of the forms that
+SBCL's --dynamic-space-size is known to read the same way.  TEXT is decimal
+digits, the first 1 to 9, with an optional KB, MB, GB or TB suffix in either
+case; digits alone are megabytes.  Stricter than SBCL, which also reads KiB,
+MiB, GiB and TiB, hexadecimal, and octal for a leading 0: those are refused
+rather than risk reading them differently."
+  (let* ((length (length text))
+         (suffix (and (> length 2)
+                      (let ((unit (string-upcase (subseq text (- length 2)))))
+                        (find unit '("KB" "MB" "GB" "TB") :test #'string=))))
+         (digits (if suffix (subseq text 0 (- length 2)) text)))
+    ;; The first digit is 1 to 9: SBCL reads the number with strtoul in base 0,
+    ;; so a leading 0 is octal ("0128" is fatal, "0512" is 330 MB).
+    (when (and (<= 1 (length digits) 12)
+               (char<= #\1 (char digits 0) #\9)
+               (every (lambda (char) (char<= #\0 char #\9)) digits))
+      (let ((number (parse-integer digits)))
+        (cond ((null suffix) number)
+              ((string= suffix "KB") (/ number 1024))
+              ((string= suffix "MB") number)
+              ((string= suffix "GB") (* number 1024))
+              (t (* number 1024 1024)))))))
+
+(defun %worker-dynamic-space-size ()
+  "Return a valid worker heap override or NIL to keep the launcher's existing settings."
+  (let ((value (uiop:getenv "MCP_WORKER_DYNAMIC_SPACE_SIZE")))
+    (when (and value (plusp (length value)))
+      (let ((megabytes (%dynamic-space-megabytes value)))
+        (when (and megabytes
+                   (<= +min-dynamic-space-megabytes+ megabytes +max-dynamic-space-megabytes+))
+          (return-from %worker-dynamic-space-size value)))
+      ;; Claim this warning once across simultaneous launches. Log outside the lock
+      ;; and never echo arbitrary environment text.
+      (when (with-lock-held (*dynamic-space-warning-lock*)
+              (unless (gethash value *ignored-dynamic-space-values*)
+                (setf (gethash value *ignored-dynamic-space-values*) t)))
+        (log-event :warn "worker.dynamic-space-size.ignored"
+                   "variable" "MCP_WORKER_DYNAMIC_SPACE_SIZE"
+                   "reason" "Expected 128MB to 1TB in decimal without a leading zero"))
+      nil)))
+
+(defun %build-ros-args ()
+  "Build command-line arguments for spawning a worker via Roswell.
+With MCP_WORKER_DYNAMIC_SPACE_SIZE set (see %WORKER-DYNAMIC-SPACE-SIZE), the
+first argument is Roswell's `dynamic-space-size=<value>' option.  Roswell reads
+-l as a Lisp pathname, where SBCL's --load takes a native filename."
+  (append (let ((size (%worker-dynamic-space-size)))
+            (and size (list (format nil "dynamic-space-size=~A" size))))
+          (list "run" "-l" (namestring (%bootstrap-script))
+                "-s" "cl-mcp/worker"
+                "-e" "(cl-mcp/scripts/worker-bootstrap:release)"
+                "-e" "(cl-mcp/worker:start)")))
+
 (defun %build-sbcl-args ()
   "Build command-line arguments for spawning a worker via bare SBCL.
 Configures ASDF source registry to find cl-mcp, optionally loads
@@ -340,10 +409,16 @@ embed package-qualified references to sb-posix:getpid etc.  SBCL
 resolves those package names at FASL-load time, so the contrib must
 be present before any cl-mcp FASL is loaded.  cl-mcp.asd also issues
 this require, but doing it here guards against future changes that
-might bypass the .asd."
+might bypass the .asd.
+
+With MCP_WORKER_DYNAMIC_SPACE_SIZE set (see %WORKER-DYNAMIC-SPACE-SIZE), the
+first runtime argument is --dynamic-space-size <value>."
   (let ((source-dir (namestring *cl-mcp-source-directory*))
-        (ql-setup (%quicklisp-setup-path)))
+        (ql-setup (%quicklisp-setup-path))
+        (heap (%worker-dynamic-space-size)))
     (append
+     (when heap
+       (list "--dynamic-space-size" heap))
      (list "--noinform" "--non-interactive"
            "--eval" "(require :sb-posix)")
      (when ql-setup
@@ -365,12 +440,7 @@ Uses ros-run when running under Roswell, bare sbcl otherwise."
     (if (%roswell-p)
         (let ((ros-path (%find-ros-path)))
           (sb-ext:run-program ros-path
-                              ;; Roswell reads -l as a Lisp pathname.
-                              ;; SBCL --load takes a native filename.
-                              (list "run" "-l" (namestring (%bootstrap-script))
-                                    "-s" "cl-mcp/worker"
-                                    "-e" "(cl-mcp/scripts/worker-bootstrap:release)"
-                                    "-e" "(cl-mcp/worker:start)")
+                              (%build-ros-args)
                               :output :stream :error :stream :wait nil
                               :search t :environment env))
         (let ((sbcl-path (%find-sbcl-path)))
