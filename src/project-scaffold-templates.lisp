@@ -15,6 +15,7 @@
   (:export #:*asd-template-rove*
            #:*asd-template-fiveam*
            #:*claude-md-template*
+           #:*common-lisp-claude-md-template*
            #:*agents-md-template*
            #:*readme-template*
            #:*gitignore-template*
@@ -137,6 +138,26 @@ Use cl-mcp tools for all Lisp code operations:
 `tests/`    {{test-framework}} test suites
 "
   "Template for the generated project's CLAUDE.md.")
+
+(defparameter *common-lisp-claude-md-template*
+  (concatenate 'string *claude-md-template*
+               "
+## Fixing a regression
+
+1. **Before the first edit**, use cl-mcp's `load-system` to load the ASDF system `{{name}}`.
+   In the `{{main-package}}` package, use `repl-eval` to define and call a temporary function such as
+   `probe-regression`. Build fresh inputs on each call. Compare the result with the
+   requirement and keep an example that exposes the bug. Say if you cannot reproduce it.
+2. Save the fix to source. Prefer `lisp-patch-form` for a small change within a form.
+   Reload with `load-system` and check that it succeeded. A failed reload can leave old
+   definitions in memory.
+3. **In the same worker**, use `repl-eval` to call the same function without redefining it.
+   Retry the original example and a boundary case. Keep the temporary function out of
+   source. Run the project's tests and report the results before and after the fix.
+
+If the live worker is unavailable, use the project's test runner and report the limitation.
+")
+  "Common Lisp CLAUDE.md with regression instructions, rendered in a single pass.")
 
 (defparameter *agents-md-template*
   "# Repository Guidelines
