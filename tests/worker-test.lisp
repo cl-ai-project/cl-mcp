@@ -1516,6 +1516,29 @@ before its death is recorded."
     (ok (not (search "private-data" text)))
     (ok (not (search "heap exhaustion" text)))))
 
+(deftest worker-crash-diagnostic-covers-every-control-stack-wording
+  (testing "each fatal message SBCL prints on a guard page fault names stack exhaustion"
+    (dolist (line '("Control stack exhausted with gc_active_p, fault: private-address, PC: 0x1"
+                    "Control stack exhausted while pseudo-atomic, fault: private-address, PC: 0x1"
+                    "control_stack_guard_page_protected not NIL"
+                    "control_stack_guard_page_protected NIL"))
+      (let ((text (%text-of-a-death
+                   -33 :bound
+                   (format nil "echo 'fatal error encountered in SBCL pid 1 tid 2:' >&2; ~
+                                echo '~A' >&2; exit 1"
+                           line))))
+        (ok (= 1 (%occurrences "SBCL reported control stack exhaustion" text))
+            (format nil "~A: ~A" line text))
+        (ok (not (search "private-address" text))))))
+  (testing "text around one of those messages leaves the death unclassified"
+    (dolist (line '("private-data: control_stack_guard_page_protected not NIL"
+                    "control_stack_guard_page_protected not NIL private-data"
+                    "private-data: Control stack exhausted with gc_active_p, fault: 0x1"))
+      (let ((text (%text-of-a-death -34 :bound (format nil "echo '~A' >&2; exit 1" line))))
+        (ok (search "stopped unexpectedly" text))
+        (ok (not (search "private-data" text)))
+        (ok (not (search "control stack exhaustion" text)) line)))))
+
 (defun %observe-worker-eof (script &optional decision)
   "Return the reset notice and elapsed time for a child whose socket just closed."
   (let* ((worker (%make-process-worker -31 script))

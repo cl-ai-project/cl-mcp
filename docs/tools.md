@@ -97,9 +97,11 @@ environment. This request was not run; send it again if you still need it.
 
 If the worker reports an SBCL runtime failure just before it crashes, the
 notice may also say `SBCL reported heap exhaustion` or
-`SBCL reported control stack exhaustion`. The server uses fixed descriptions
-and never copies the worker's stderr into the reset notice. The usual
-server-side logging of worker stderr is unchanged.
+`SBCL reported control stack exhaustion`. The second covers each fatal
+message SBCL prints on a control stack guard page fault, among them
+`control_stack_guard_page_protected not NIL`. The server uses fixed
+descriptions and never copies the worker's stderr into the reset notice.
+The usual server-side logging of worker stderr is unchanged.
 
 On unexpected EOF or a transport failure after the process has exited,
 the server allows up to one second in total for exit and the last stderr

@@ -612,16 +612,28 @@ preview_max_depth or max_depth)."
     (and colon (plusp colon)
          (eql (search ": fp=0x" line :start2 colon) colon))))
 
+(defun %runtime-failure-tag (text)
+  "Return the tag for TEXT when it is one of SBCL's fatal runtime messages, else NIL.
+The message must start the line. Three control stack messages go on to print
+addresses, so only their constant beginnings are compared. The other two are whole
+lines, printed when a guard page fault finds that page in the wrong state."
+  (flet ((begins (prefix) (uiop:string-prefix-p prefix text)))
+    (cond ((or (string= text "Heap exhausted, game over.")
+               (begins "Heap exhausted during garbage collection:"))
+           :heap-exhausted)
+          ((or (begins "Control stack exhausted, fault:")
+               (begins "Control stack exhausted with gc_active_p, fault:")
+               (begins "Control stack exhausted while pseudo-atomic, fault:")
+               (string= text "control_stack_guard_page_protected NIL")
+               (string= text "control_stack_guard_page_protected not NIL"))
+           :control-stack-exhausted))))
+
 (defun %observe-stderr-line (worker line remaining)
   "Return the number of subsequent lines for which WORKER's diagnostic stays current.
 Only constant tags can cross the client boundary. A runtime backtrace can exceed
 a hundred lines, so its frames do not age the diagnostic."
   (let* ((text (string-trim '(#\Space #\Tab #\Return) line))
-         (tag (cond ((or (string= text "Heap exhausted, game over.")
-                         (uiop:string-prefix-p "Heap exhausted during garbage collection:" text))
-                     :heap-exhausted)
-                    ((uiop:string-prefix-p "Control stack exhausted, fault:" text)
-                     :control-stack-exhausted))))
+         (tag (%runtime-failure-tag text)))
     (cond
       (tag
        (with-lock-held ((worker-diagnostic-lock worker))
