@@ -614,9 +614,10 @@ preview_max_depth or max_depth)."
 
 (defun %runtime-failure-tag (text)
   "Return the tag for TEXT when it is one of SBCL's fatal runtime messages, else NIL.
-The message must start the line. Three control stack messages go on to print
-addresses, so only their constant beginnings are compared. The other two are whole
-lines, printed when a guard page fault finds that page in the wrong state."
+TEXT is a line with the blanks around it removed, and the message must start it.
+Three control stack messages go on to print addresses, so only their constant
+beginnings are compared. The other two are whole lines, printed when a fault near
+the end of the stack finds the guard page recorded in the wrong state."
   (flet ((begins (prefix) (uiop:string-prefix-p prefix text)))
     (cond ((or (string= text "Heap exhausted, game over.")
                (begins "Heap exhausted during garbage collection:"))

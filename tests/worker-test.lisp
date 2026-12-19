@@ -1443,6 +1443,16 @@ writes) rather than raw with-open-file."
    :process-info (sb-ext:run-program "/bin/sh" (list "-c" script)
                                      :output nil :error :stream :wait nil)))
 
+(defun %start-quiet-drain (worker)
+  "Start WORKER's stderr drain with what it forwards to the log discarded.
+The drain is a thread of its own and does not see a binding of *LOG-STREAM* made
+by the test's thread. Without this, the fatal messages a fixture writes would
+reach the real stderr of the process running the suite."
+  (let ((bordeaux-threads:*default-special-bindings*
+          (acons 'cl-mcp/src/log:*log-stream* '(make-broadcast-stream)
+                 bordeaux-threads:*default-special-bindings*)))
+    (cl-mcp/src/worker-client::%start-stderr-drain worker)))
+
 (defun %text-of-a-death (id state script)
   "Return the proxy error text when a worker in STATE has run SCRIPT and exited
 before its death is recorded."
@@ -1455,7 +1465,7 @@ before its death is recorded."
          (cl-mcp/src/proxy::%cached-worker-rpc%
            (lambda (w &rest args)
              (declare (ignore args))
-             (cl-mcp/src/worker-client::%start-stderr-drain w)
+             (%start-quiet-drain w)
              (sb-ext:process-wait (cl-mcp/src/worker-client::worker-process-info w))
              (cl-mcp/src/worker-client::%mark-worker-crashed w "eof")
              (error 'cl-mcp/src/worker-client:worker-crashed :worker w :reason "eof")))
@@ -1529,11 +1539,17 @@ before its death is recorded."
                            line))))
         (ok (= 1 (%occurrences "SBCL reported control stack exhaustion" text))
             (format nil "~A: ~A" line text))
-        (ok (not (search "private-address" text))))))
+        (ok (not (search "private-address" text)))
+        (ok (not (search "guard_page" text))))))
   (testing "text around one of those messages leaves the death unclassified"
     (dolist (line '("private-data: control_stack_guard_page_protected not NIL"
                     "control_stack_guard_page_protected not NIL private-data"
-                    "private-data: Control stack exhausted with gc_active_p, fault: 0x1"))
+                    "private-data: control_stack_guard_page_protected NIL"
+                    "control_stack_guard_page_protected NIL private-data"
+                    "private-data: Control stack exhausted with gc_active_p, fault: 0x1"
+                    "private-data: Control stack exhausted while pseudo-atomic, fault: 0x1"
+                    ;; What a recoverable exhaustion says, as a Lisp condition.
+                    "Control stack exhausted (no more space for function call frames)."))
       (let ((text (%text-of-a-death -34 :bound (format nil "echo '~A' >&2; exit 1" line))))
         (ok (search "stopped unexpectedly" text))
         (ok (not (search "private-data" text)))
@@ -1545,7 +1561,7 @@ before its death is recorded."
          (session (cl-mcp/src/worker-client:worker-session-id worker)))
     (unwind-protect
          (progn
-           (cl-mcp/src/worker-client::%start-stderr-drain worker)
+           (%start-quiet-drain worker)
            (when decision
              (cl-mcp/src/worker-client:record-worker-termination worker decision))
            (let ((start (get-internal-real-time)))
@@ -1574,7 +1590,7 @@ before its death is recorded."
       (unwind-protect
            (progn
              (sb-ext:process-wait (cl-mcp/src/worker-client::worker-process-info worker))
-             (cl-mcp/src/worker-client::%start-stderr-drain worker)
+             (%start-quiet-drain worker)
              (cl-mcp/src/worker-client::%mark-worker-crashed worker "stream-error")
              (let ((text (cl-mcp/src/proxy:reset-notice
                           (cl-mcp/src/reset-events:claim-session-resets session))))
