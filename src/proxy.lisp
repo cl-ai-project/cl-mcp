@@ -41,7 +41,8 @@
                 #:reset-event-cause
                 #:reset-event-reason
                 #:reset-event-exit-status
-                #:reset-event-exit-code)
+                #:reset-event-exit-code
+                #:reset-event-diagnostic)
   (:export #:proxy-to-worker
            #:with-proxy-dispatch
            #:*use-worker-pool*
@@ -165,7 +166,7 @@ has no exit to report, and saying \"running\" would describe nothing."
           ((and (equal status "signaled") (integerp code))
            (format nil "signal ~D" code)))))
 
-(defun termination-phrase (event)
+(defun termination-phrase (event &key (include-diagnostic t))
   "What happened to EVENT's worker, as a predicate: \"stopped unexpectedly
 (eof, exit code 1)\", \"was stopped by pool-kill-worker\".  Said of the
 cause the ledger recorded first, which for a worker the pool or a
@@ -174,9 +175,13 @@ cancellation stopped is that decision, not the EOF it produced."
         (reason (reset-event-reason event)))
     (ecase (reset-event-cause event)
       (:crashed
-       (let ((parts (remove nil (list (and (stringp reason) (plusp (length reason))
-                                           reason)
-                                      detail))))
+       (let* ((diagnostic (and include-diagnostic
+                               (case (reset-event-diagnostic event)
+                                 (:heap-exhausted "SBCL reported heap exhaustion")
+                                 (:control-stack-exhausted
+                                  "SBCL reported control stack exhaustion"))))
+              (parts (remove nil (list (and (stringp reason) (plusp (length reason)) reason)
+                                       detail diagnostic))))
          (format nil "stopped unexpectedly~@[ (~{~A~^, ~})~]" parts)))
       (:timeout "did not answer within its deadline and was abandoned")
       (:retired
@@ -407,7 +412,10 @@ told here, once."
          (events (claim-session-resets session-id))
          (event (and worker (worker-termination worker)))
          (cause (and event (reset-event-cause event))))
-    (flet ((fail (text outcome &optional note)
+    (flet ((describe-end ()
+             ;; The reset notice already explains this crash when it claims the event.
+             (termination-phrase event :include-diagnostic (not (member event events))))
+           (fail (text outcome &optional note)
              (%proxy-error-result text outcome :events events :note note)))
       (cond
         ((typep condition %cached-rpc-not-sent-sym%)
@@ -437,7 +445,7 @@ told here, once."
            (cond
              ((eq outcome :not-executed)
               (fail (format nil "The worker this session was using ~A before this request was sent to it."
-                            (if event (termination-phrase event) "had stopped"))
+                            (if event (describe-end) "had stopped"))
                     :not-executed
                     "This request was not run; send it again if you still need it."))
              ((cancellation-requested-p record)
@@ -453,7 +461,7 @@ told here, once."
                     :execution-unknown))
              (event
               (fail (format nil "The worker running this request ~A."
-                            (termination-phrase event))
+                            (describe-end))
                     :execution-unknown))
              (t
               (fail (format nil "The worker running this request stopped unexpectedly~@[ (~A)~]."

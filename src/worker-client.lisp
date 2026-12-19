@@ -27,7 +27,7 @@
                 #:*retired-leaked-thread-reason*
                 #:+leaked-thread-exit-code+)
   (:import-from #:cl-mcp/src/reset-events
-                #:record-termination)
+                #:record-termination #:termination-cause)
   (:export #:worker
            #:make-worker
            #:spawn-worker
@@ -165,7 +165,9 @@ and the cancellation stands."))
   "Represents a child worker process and its communication channel.
 The pool lock protects INIT-STATE and INIT-ERROR. INIT-STATE is NIL until the
 per-worker hook starts, then :INITIALIZING until it reaches :RUNNING or :FAILED.
-INIT-ERROR holds the failure message in :FAILED state and is NIL otherwise."
+INIT-ERROR holds the failure message in :FAILED state and is NIL otherwise.
+DIAGNOSTIC-LOCK synchronizes the stderr drain with crash reporting.
+DIAGNOSTIC holds the latest recognized runtime failure keyword or NIL."
   (id nil)
   (state :dead :type keyword)
   (process-info nil)
@@ -183,6 +185,9 @@ INIT-ERROR holds the failure message in :FAILED state and is NIL otherwise."
   (init-error nil)
   (request-counter 0 :type integer)
   (stderr-thread nil)
+  ;; The drain publishes only a classification. Never keep arbitrary stderr in a reset.
+  (diagnostic-lock (make-lock "worker-diagnostic"))
+  (diagnostic nil :type (member nil :heap-exhausted :control-stack-exhausted))
   ;; Count of threads the worker last reported a deadline could not stop.
   ;; Shown by pool-status, and load-bearing besides: it is the corroborating
   ;; witness in %RETIRED-FOR-LEAKED-THREAD-P, without which an exit code any
@@ -601,6 +606,35 @@ preview_max_depth or max_depth)."
 ;;; Public API — spawn
 ;;; ---------------------------------------------------------------------------
 
+(defun %runtime-backtrace-frame-p (line)
+  "Recognize the numbered frames SBCL prints after a fatal diagnostic."
+  (let ((colon (position-if-not #'digit-char-p line)))
+    (and colon (plusp colon)
+         (eql (search ": fp=0x" line :start2 colon) colon))))
+
+(defun %observe-stderr-line (worker line remaining)
+  "Return the number of subsequent lines for which WORKER's diagnostic stays current.
+Only constant tags can cross the client boundary. A runtime backtrace can exceed
+a hundred lines, so its frames do not age the diagnostic."
+  (let* ((text (string-trim '(#\Space #\Tab #\Return) line))
+         (tag (cond ((or (string= text "Heap exhausted, game over.")
+                         (uiop:string-prefix-p "Heap exhausted during garbage collection:" text))
+                     :heap-exhausted)
+                    ((uiop:string-prefix-p "Control stack exhausted, fault:" text)
+                     :control-stack-exhausted))))
+    (cond
+      (tag
+       (with-lock-held ((worker-diagnostic-lock worker))
+         (setf (worker-diagnostic worker) tag))
+       20)
+      ((or (zerop remaining) (zerop (length text)) (%runtime-backtrace-frame-p text))
+       remaining)
+      (t
+       (when (= remaining 1)
+         (with-lock-held ((worker-diagnostic-lock worker))
+           (setf (worker-diagnostic worker) nil)))
+       (1- remaining)))))
+
 (defun %start-stderr-drain (worker)
   "Start a daemon thread that reads the worker's stderr line by line
 and forwards each line to the parent's *log-stream*.
@@ -618,9 +652,13 @@ can clean it up."
                    (lambda ()
                      (unwind-protect
                          (ignore-errors
-                          (loop for line = (read-line err nil nil)
+                          (loop with remaining = 0
+                                for line = (read-line err nil nil)
                                 while line
-                                do (ignore-errors
+                                do (setf remaining
+                                         (handler-case (%observe-stderr-line worker line remaining)
+                                           (error () remaining)))
+                                   (ignore-errors
                                     (bt:with-lock-held (*log-lock*)
                                       (write-string line *log-stream*)
                                       (terpri *log-stream*))
@@ -793,6 +831,9 @@ worker held a session's state, and only its end is owed to anyone."
                       :session-id (worker-session-id worker)
                       :owed (if owed-p owed (eq :bound (worker-state worker)))
                       :reason reason
+                      :diagnostic (when (eq cause :crashed)
+                                    (with-lock-held ((worker-diagnostic-lock worker))
+                                      (worker-diagnostic worker)))
                       :exit-status (worker-last-exit-status worker)
                       :exit-code (worker-last-exit-code worker)))
 
@@ -841,12 +882,29 @@ SHUTDOWN-POOL waits for."
                             "id" wid "pid" (worker-pid worker)))))
       (ignore-errors (sb-ext:process-close process)))))
 
+(defun %await-crash-diagnostic (worker reason)
+  "Allow one second for exit and stderr on unexpected EOF or a dead process.
+An intentional stop is recorded before signalling the child. Skip the wait in
+that case, and stop waiting if a decision arrives while the stream lock is held."
+  (let ((process (worker-process-info worker))
+        (drain (worker-stderr-thread worker)))
+    (when (and process drain (eq :crashed (%termination-cause-of-reason reason))
+               (or (equal reason "eof")
+                   (not (ignore-errors (sb-ext:process-alive-p process)))))
+      (loop with deadline = (+ (get-internal-real-time) internal-time-units-per-second)
+            until (or (termination-cause worker)
+                      (and (not (bt:thread-alive-p drain))
+                           (not (ignore-errors (sb-ext:process-alive-p process))))
+                      (>= (get-internal-real-time) deadline))
+            do (sleep 0.01)))))
+
 (defun %mark-worker-crashed (worker reason)
   "Mark WORKER as crashed, record its end in the reset ledger unless it was
 already decided, close its stream to prevent further use, and log the event.
 Process reaping (waitpid) is deferred to a background thread to
 avoid blocking the caller, which typically holds stream-lock.
 Returns nothing."
+  (%await-crash-diagnostic worker reason)
   ;; The reset ledger copies the status, even when process information is
   ;; unavailable. Record both status and reason before publishing the death.
   (let ((process (worker-process-info worker))
@@ -893,27 +951,10 @@ Returns nothing."
       (usocket:socket-close (worker-socket worker))
       (setf (worker-socket worker) nil
             (worker-stream worker) nil)))
-  ;; Wait for the stderr drain thread to finish forwarding remaining
-  ;; log output (including worker.fatal crash messages).  When the worker
-  ;; process is dead its pipe's write end is closed, so read-line returns
-  ;; NIL and the thread exits on its own; the timeout is there in case
-  ;; something goes wrong.
-  ;;
-  ;; Only worth waiting for when the process is actually gone.  Not every
-  ;; caller here has lost one: "timeout" and "stream-error" abandon a worker
-  ;; that is still running, its pipe still open and its drain thread still
-  ;; blocked on read-line, so the wait would run its full second -- with
-  ;; WORKER-STREAM-LOCK held, which is what KILL-WORKER and a cancellation
-  ;; have to take.
-  (let ((th (worker-stderr-thread worker)))
-    (when (and th (bt:thread-alive-p th))
-      (let ((process (worker-process-info worker)))
-        (when (and process
-                   (not (ignore-errors (sb-ext:process-alive-p process))))
-          (ignore-errors (sb-thread:join-thread th :timeout 1 :default nil))))
-      (when (bt:thread-alive-p th)
-        (ignore-errors (bt:destroy-thread th)))
-      (setf (worker-stderr-thread worker) nil)))
+  (let ((thread (worker-stderr-thread worker)))
+    (when (and thread (bt:thread-alive-p thread))
+      (ignore-errors (bt:destroy-thread thread)))
+    (setf (worker-stderr-thread worker) nil))
   ;; Read again for the log line below.  The worker's own record was
   ;; written above, before the death was published, because a reader can be
   ;; copying it the moment it is.

@@ -30,6 +30,7 @@
            #:reset-event-reason
            #:reset-event-exit-status
            #:reset-event-exit-code
+           #:reset-event-diagnostic
            #:reset-event-status
            #:*termination-causes*
            #:record-termination
@@ -63,13 +64,17 @@ decisions, recorded before the signal that carries them out.")
 
 (defstruct (reset-event (:conc-name reset-event-))
   "One worker's end: which worker, whose state it held, why it ended, and
-whether that session has been told."
+whether that session has been told.
+The DIAGNOSTIC slot records :HEAP-EXHAUSTED or :CONTROL-STACK-EXHAUSTED
+when the worker reported that failure before a crash. Otherwise it is NIL."
   (worker-id nil)
   (session-id nil)
   (cause :crashed :type keyword)
   (reason nil)
   (exit-status nil)
   (exit-code nil)
+  ;; DIAGNOSTIC holds the crash classification or NIL. It never contains worker output.
+  (diagnostic nil :type (member nil :heap-exhausted :control-stack-exhausted))
   (status :pending :type keyword))
 
 ;;; A DEFSTRUCT slot takes no documentation, so the exported readers get theirs
@@ -95,6 +100,9 @@ whether that session has been told."
 ledger's lock.")
   'reset-event)
 
+(setf (documentation 'reset-event-diagnostic 'function)
+      "The runtime diagnostic observed for this crash, as a keyword or NIL.")
+
 (defvar *reset-events-lock* (make-lock "reset-events-lock")
   "Guards the ledger: every event's status, and both tables below.")
 
@@ -106,7 +114,7 @@ outlives the worker only in its session's queue.")
   "Sessions owed a reset, each mapped to its undelivered events, oldest first.")
 
 (defun record-termination (worker cause &key worker-id session-id owed
-                                              reason exit-status exit-code)
+                                              reason exit-status exit-code diagnostic)
   "Record that WORKER ended, for CAUSE, and return its event.
 
 Only the first record for a worker counts: a later one returns the existing
@@ -128,6 +136,7 @@ is owed a reset; otherwise the event is recorded as owing nobody."
                   :reason reason
                   :exit-status exit-status
                   :exit-code exit-code
+                  :diagnostic (and (eq cause :crashed) diagnostic)
                   :status (if (and owed session-id) :pending :unowed))))
       (setf (gethash worker *terminations*) event)
       (when (eq :pending (reset-event-status event))
