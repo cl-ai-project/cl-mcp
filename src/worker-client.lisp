@@ -320,9 +320,14 @@ loaded in the current image, or NIL otherwise."
               (namestring (merge-pathnames "setup.lisp"
                                            (namestring home))))))))))
 
+(defparameter *cl-mcp-source-directory* (asdf:system-source-directory :cl-mcp)
+  "Resolve the source directory when ASDF loads this module. Looking it up during
+worker launch can reload cl-mcp.asd concurrently with another launch or with
+extension loading in the parent.")
+
 (defun %bootstrap-script ()
   "Return the file loaded before workers can compile into their shared ASDF cache."
-  (asdf:system-relative-pathname :cl-mcp "scripts/worker-bootstrap.lisp"))
+  (uiop:subpathname *cl-mcp-source-directory* "scripts/worker-bootstrap.lisp"))
 
 (defun %build-sbcl-args ()
   "Build command-line arguments for spawning a worker via bare SBCL.
@@ -336,7 +341,7 @@ resolves those package names at FASL-load time, so the contrib must
 be present before any cl-mcp FASL is loaded.  cl-mcp.asd also issues
 this require, but doing it here guards against future changes that
 might bypass the .asd."
-  (let ((source-dir (namestring (asdf:system-source-directory :cl-mcp)))
+  (let ((source-dir (namestring *cl-mcp-source-directory*))
         (ql-setup (%quicklisp-setup-path)))
     (append
      (list "--noinform" "--non-interactive"
