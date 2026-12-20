@@ -57,7 +57,7 @@
   (:import-from #:cl-mcp/src/lisp-edit-form-core
                 #:source-newline
                 #:%conditional-argument-problem
-                #:%conditional-expressions
+                #:%skip-blank-and-comments
                 #:%form-start
                 #:%skipped-feature-node-p
                 #:%wrapper-head-p
@@ -323,13 +323,44 @@ parentheses as data), so the reader's own failure is reported."
                                         reader-text)
                                 reader-text)))))))))
 
+(defun %patch-reader-prefix (text start)
+  "Return the reader prefixes through the last conditional and the body's start.
+A label such as #1= can occur before or between feature expressions. A quote
+also needs a reader argument when the following conditional skips its form."
+  (let ((parts nil) (last-guard nil) (end (length text)))
+    (loop
+      (multiple-value-bind (body spans) (%feature-prefix-end text start)
+        (dolist (span spans)
+          (push (subseq text (car span) (cdr span)) parts)
+          (setf last-guard parts))
+        (setf start body))
+      (let* ((ch (and (< start end) (char text start)))
+             (next (and (< (1+ start) end) (char text (1+ start))))
+             (stop
+               (cond
+                 ((member ch '(#\' #\`)) (1+ start))
+                 ((eql ch #\,) (+ start (if (member next '(#\@ #\.)) 2 1)))
+                 ((and (eql ch #\#) (member next '(#\' #\.))) (+ start 2))
+                 ((and (eql ch #\#) next (digit-char-p next))
+                  (let ((pos (position-if-not #'digit-char-p text :start (1+ start))))
+                    (when (and pos (char= #\= (char text pos))) (1+ pos)))))))
+        (unless stop (return (values (nreverse last-guard) start)))
+        (push (subseq text start stop) parts)
+        (setf start (%skip-blank-and-comments text stop))))))
+
 (defun %check-patch-siblings (original modified target readtable package-name path)
-  "Check sibling prefixes hidden from a single READ of the patched form.
-A skipped form can precede the visible one. When patching a wrapper as a
-whole, its direct children also have arguments to preserve."
-  (let* ((value (cst-node-value target))
-         (wrapper (and (consp value) (%wrapper-head-p (car value)))))
-    (labels ((prefixes (text)
+  "Check reader prefixes hidden by a single READ, including nested wrappers."
+  (let ((value (cst-node-value target))
+        (stack nil))
+    (labels ((refuse (expressions)
+               (error 'patch-operation-error
+                      :reason (format nil "The reader prefixes ~{~A~^ ~} could consume a ~
+                                           different argument. Patch the guarded definition ~
+                                           directly. No changes were written to disk."
+                                      expressions)))
+             (wrapper-p (form)
+               (and (consp form) (%wrapper-head-p (car form))))
+             (prefixes (text descend)
                (multiple-value-bind (nodes failure)
                    (parse-top-level-forms text :readtable readtable :initial-package package-name
                                               :source-path path)
@@ -337,33 +368,35 @@ whole, its direct children also have arguments to preserve."
                    (error 'patch-operation-error :reason (sanitize-condition-text failure)))
                  (loop for node in nodes
                        when (or (eq (cst-node-kind node) :expr) (%skipped-feature-node-p node))
-                         collect (%conditional-expressions text (cst-node-start node)))))
-             (children (text)
-               ;; Read the inside as a sequence, even when a named readtable
-               ;; supplies no CST children for the enclosing form.
-               (let ((start (%feature-prefix-end text (%form-start text)))
-                     (end (position-if-not #'%whitespace-char-p text :from-end t)))
-                 (when (and (char= #\( (char text start)) (char= #\) (char text end)))
-                   (prefixes (subseq text (1+ start) end)))))
-             (refuse (stack)
-               (error 'patch-operation-error
-                      :reason (format nil "The stacked reader conditional ~{~A~^ ~} could ~
-                                           consume a different argument. Patch the guarded ~
-                                           definition directly. No changes were written to disk."
-                                      stack))))
-      ;; Only a leading conditional can hide another top-level form in
-      ;; the single form already accepted by the reader.
-      (let ((start (%form-start modified)))
-        (when (and start (nth-value 1 (%feature-prefix-end modified start)))
-          (let ((stack (find-if #'rest (rest (prefixes modified)))))
-            (when stack (refuse stack)))))
-      (when (and wrapper (or (search "#+" original) (search "#-" original)
-                             (search "#+" modified) (search "#-" modified)))
-        (let* ((before (children original))
-               (after (children modified))
-               (stack (or (find-if #'rest after) (find-if #'rest before))))
-          (when (and stack (not (equal before after)))
-            (refuse stack)))))))
+                         collect
+                         (multiple-value-bind (guards body)
+                             (%patch-reader-prefix text (cst-node-start node))
+                           (when (rest guards) (setf stack guards))
+                           (if (and descend (wrapper-p (cst-node-value node)))
+                               (list :wrapper guards (children text body (cst-node-end node)))
+                               guards)))))
+             (children (text start end)
+               ;; Named readtables can supply a wrapper with no CST children.
+               (when (and (< start end) (char= #\( (char text start))
+                          (char= #\) (char text (1- end))))
+                 (prefixes (subseq text (1+ start) (1- end)) t)))
+             (layout (text)
+               (children text (nth-value 1 (%patch-reader-prefix text (%form-start text)))
+                         (1+ (position-if-not #'%whitespace-char-p text :from-end t)))))
+      ;; Check the raw start too. The CST can start after a reader label.
+      (let ((before (%patch-reader-prefix original (%form-start original)))
+            (after (%patch-reader-prefix modified (%form-start modified))))
+        (when (and (rest after) (not (equal before after)))
+          (refuse after))
+        (when after
+          (let ((hidden (find-if #'rest (rest (prefixes modified nil)))))
+            (when hidden (refuse hidden)))))
+      (when (and (wrapper-p value)
+                 (or (search "#+" original) (search "#-" original)
+                     (search "#+" modified) (search "#-" modified)))
+        (setf stack nil)
+        (unless (equal (layout original) (layout modified))
+          (when stack (refuse stack)))))))
 
 (defun %patch-located (location old-text new-text readtable
                        &optional (file-package-name (form-location-package-name location)))

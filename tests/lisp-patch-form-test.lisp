@@ -170,6 +170,8 @@ running as root), THUNK is skipped instead."
                                  (defun target () 42)~C~%(defun tail () 1)~C~%"
                             #\Return #\Return #\Return)))
         (refuse source "impl" "#+sbcl" "#+sbcl #+sbcl")
+        (dolist (prefix '("#1=#+sbcl #+sbcl" "#+sbcl #1=#+sbcl" "'#+sbcl"))
+          (refuse source "impl" "#+sbcl" prefix))
         ;; A skipped definition can precede the visible one in a single READ.
         (refuse source "impl" "#+sbcl" "#-sbcl (defun skipped () 9) #+sbcl #+sbcl")
         (refuse source "impl" "#+sbcl" " #+sbcl #| gap |# #-ccl #+sbcl")
@@ -216,7 +218,9 @@ running as root), THUNK is skipped instead."
             (ok (equal source (fs-read-file path)))))))))
 
 (deftest patch-checks-the-children-when-targeting-the-wrapper
-  (let ((source "(progn nil #+sbcl (defun impl () 0) (defun target () 42) (defun tail () 1))"))
+  (dolist (source '("(progn nil #+sbcl (defun impl () 0) (defun target () 42) (defun tail () 1))"
+                    "(progn nil (progn #+sbcl (defun impl () 0) (defun target () 42)
+                                  (defun tail () 1)))"))
     (with-temp-file "tests/tmp/patch-wrapper-children.lisp" source
       (lambda (path)
         (dolist (reader '(nil :standard))
