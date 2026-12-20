@@ -1378,12 +1378,16 @@ determines those roots once per request. It drops hits outside top-level forms,
 such as comments between definitions.
 
 Starting at the search root, each directory's `.gitignore` applies relative to that
-directory. Ignore rules match the path through the link, so `link/hidden.lisp`
-still applies when `link` points to `real/`. The search skips symlinked `.gitignore`
-files and ignore files outside the search root. The last matching rule in the
-nearest applicable file wins. Patterns support `*`, `?`, `**`, `[...]` and `[!...]`
-classes, `\` escapes, a leading or
-middle `/` anchoring a pattern to its directory, a trailing `/` for directories only,
+directory. The search walks ordinary directories before following directory links.
+If it reaches `src/` directly, rules inherited through a link such as `docs/src`
+cannot hide files in `src/` or bring back excluded ones. For directories reached
+only through links, the first link followed supplies the path for inherited rules.
+For example, `link/hidden.lisp` applies when `link` is the only route to `real/`.
+
+The search skips symlinked `.gitignore` files and ignore files outside the search
+root. The last matching rule in the nearest applicable file wins. Patterns support
+`*`, `?`, `**`, `[...]` and `[!...]` classes, `\` escapes, a leading or middle `/`
+anchoring a pattern to its directory, a trailing `/` for directories only,
 and `!` to include a path again. Patterns match whole components (`build` does not
 skip `src/rebuild.lisp`). The search prunes excluded directories and skips `.git/`.
 Passing an excluded directory as `path` starts the search there, outside the scope

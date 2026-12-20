@@ -265,11 +265,13 @@ search reads with interrupts disabled, so no deadline could stop it there."
 (defun collect-target-files (root-directory &key (recursive t) additional-file-p resolve-path)
   "Collect regular Lisp source files under ROOT-DIRECTORY, or the named file.
 Also accept files selected by ADDITIONAL-FILE-P. Apply each directory's ignore rules
-relative to it. Prune excluded directories.
+relative to it. Prune excluded directories. Walk ordinary directories before links
+so an alias cannot choose the ignore rules for a directly reachable directory.
 RESOLVE-PATH takes a candidate and its resolved parent, returning a readable target
 or NIL. Check directories before reading ignore files. Visit each resolved path once."
   (let ((root (truename root-directory))
         (visited (make-hash-table :test #'equal))
+        (links nil)
         (result nil))
     (when (uiop:file-pathname-p root)
       (return-from collect-target-files
@@ -306,8 +308,14 @@ or NIL. Check directories before reading ignore files. Visit each resolved path 
                        (unless (or (equal ".git" (car (last (pathname-directory child))))
                                    (ignored-p name scopes))
                          (let ((target (resolve child dir)))
-                           (when target (walk target name scopes))))))))))
+                           (cond ((equal target child) (walk target name scopes))
+                                 (target (push (list target name scopes) links)))))))))))
       (let* ((exclude (merge-pathnames ".git/info/exclude" root))
              (patterns (%local-ignore-patterns exclude root :follow-links t)))
-        (walk root root (list (cons root (%compile-ignore-patterns patterns))))))
+        (walk root root (list (cons root (%compile-ignore-patterns patterns)))))
+      ;; Drain one batch at a time. Each linked subtree also gets to visit its
+      ;; regular directories before any further aliases discovered inside it.
+      (loop while links
+            do (dolist (link (nreverse (shiftf links nil)))
+                 (apply #'walk link))))
     (nreverse result)))

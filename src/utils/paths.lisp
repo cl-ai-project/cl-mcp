@@ -105,6 +105,12 @@ If RELATIVE-TO is NIL, uses *project-root* as the base."
 (declaim (ftype (function ((or string pathname)) (or null pathname))
                 allowed-read-path))
 
+(defun %resolved-project-directory ()
+  "Resolve the project root alias, leaving missing-path diagnostics to the caller."
+  (let ((dir (uiop:ensure-directory-pathname *project-root*)))
+    (handler-case (uiop:ensure-directory-pathname (truename dir))
+      (file-error () dir))))
+
 (defun allowed-read-path (pn)
   "Return PN (as absolute pathname) if readable per policy, else NIL.
 Allows project-root subpaths and source dirs of registered ASDF systems.
@@ -117,14 +123,7 @@ symlink-based path traversal."
          (normalized-abs (if (uiop/filesystem:directory-exists-p resolved)
                              (uiop/pathname:ensure-directory-pathname resolved)
                              resolved))
-         (project-dir (uiop/pathname:ensure-directory-pathname *project-root*))
-         ;; Also resolve project root symlinks for consistent comparison
-         (resolved-project-dir (or (handler-case
-                                       (uiop/pathname:ensure-directory-pathname
-                                        (truename project-dir))
-                                     (file-error () nil))
-                                   project-dir))
-         (project-ok (path-inside-p normalized-abs resolved-project-dir)))
+         (project-ok (path-inside-p normalized-abs (%resolved-project-directory))))
     (when project-ok
       (return-from allowed-read-path normalized-abs))
     ;; Check ASDF system directories (also resolve symlinks)
@@ -389,17 +388,19 @@ Signals an error if PATH is outside project root."
 Read registered system objects directly. Looking up each name through FIND-SYSTEM
 can reload definitions. Never retain these roots across searches."
   (ensure-project-root)
-  (let ((roots (list (truename (uiop:ensure-directory-pathname *project-root*)))))
+  (let ((seen (make-hash-table :test #'equal)))
+    (setf (gethash (%resolved-project-directory) seen) t)
     (dolist (name (asdf:registered-systems))
       (let* ((system (asdf:registered-system name))
              (dir (and system (ignore-errors (asdf:system-source-directory system))))
              (root (when dir (handler-case (truename dir) (file-error () nil)))))
-        (when root (pushnew root roots :test #'equal))))
-    (flet ((check (path)
-             (let ((target (truename path)))
-               (when (some (lambda (root) (path-inside-p target root)) roots)
-                 target))))
-      (values (%resolve-readable-path path t #'check) roots))))
+        (when root (setf (gethash root seen) t))))
+    (let ((roots (loop for dir being the hash-keys of seen collect dir)))
+      (flet ((check (path)
+               (let ((target (truename path)))
+                 (when (some (lambda (root) (path-inside-p target root)) roots)
+                   target))))
+        (values (%resolve-readable-path path t #'check) roots)))))
 
 (defun resolve-readable-path (path &key (must-exist nil))
   "Resolve PATH to an absolute pathname that is readable per the read policy.
