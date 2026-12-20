@@ -143,7 +143,10 @@ Returns:
   reasons of every test that skipped anything, including one that passed on
   what it did check; also listed under 'Skipped' in the summary text.  When
   every test only skipped, the summary says ALL SKIPPED, not PASS
-- unreached_tests (array, FiveAM whole-system run, present when any) -- tests
+- unreached_tests (array, whole-system runs, present when any) -- for Rove,
+  loaded tests under a package-inferred test system that did not run. Register
+  each child directly in the system's :depends-on. An otherwise passing run
+  reports pass-incomplete. For FiveAM, these are tests
   defined in the system's packages that the run did not reach: in no suite
   that ran, and neither started nor skipped by FiveAM during the run (a test
   run as another's :depends-on, or by a run nested in a test, counts):

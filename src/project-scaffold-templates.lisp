@@ -14,6 +14,7 @@
   (:use #:cl)
   (:export #:*asd-template-rove*
            #:*asd-template-fiveam*
+           #:*rove-suite-guide*
            #:*claude-md-template*
            #:*common-lisp-claude-md-template*
            #:*agents-md-template*
@@ -45,17 +46,21 @@
                \"{{name}}/tests/main-test\")
   :perform (test-op (o c)
                     (declare (ignore o))
-                    (let ((test-packages
-                           (remove-if-not
-                            (lambda (dep)
-                              (and (stringp dep)
-                                   (uiop:string-prefix-p \"{{name}}/tests/\" dep)))
-                            (asdf:system-depends-on c))))
-                      ;; The runner's return value is the only evidence ASDF
-                      ;; gets that the suite went red.  Drop it and test-op
-                      ;; completes normally, so CI passes over failing tests.
-                      (unless (uiop:symbol-call :rove :run test-packages)
-                        (error \"{{name}}: test suite reported failures\")))))
+                    ;; Rove indexes a suite only when it first sees its package.
+                    ;; Register direct test files even after moving this project.
+                    (let ((index (uiop:find-symbol* '#:file-package :rove/core/suite/file)))
+                      (dolist (dep (asdf:system-depends-on c))
+                        (when (and (stringp dep)
+                                   (uiop:string-prefix-p \"{{name}}/tests/\" dep))
+                          (let* ((child (asdf:find-system dep))
+                                 (file (first (asdf:component-children child)))
+                                 (pkg (find-package (string-upcase dep))))
+                            (when (and pkg (typep file 'asdf:cl-source-file))
+                              (funcall (fdefinition (list 'setf index))
+                                       pkg (asdf:component-pathname file)))))))
+                    ;; Running children separately can repeat an imported suite.
+                    (unless (uiop:symbol-call :rove :run (asdf:component-name c))
+                      (error \"{{name}}: test suite reported failures\"))))
 "
   "Template for the generated project's .asd when the framework is Rove.
 PLAN-SCAFFOLD escapes free-text metadata for Lisp string literals.
@@ -100,6 +105,42 @@ wild and the spelling cl-mcp's own run-tests suite matcher looks for.
 See *ASD-TEMPLATE-ROVE* for the escaping contract these placeholders
 share.")
 
+(defparameter *rove-suite-guide*
+  "
+### Adding a second Rove suite
+
+Create `tests/other-test.lisp` with a temporary failing check.
+
+```lisp
+(uiop:define-package #:{{name}}/tests/other-test
+  (:use #:cl #:rove))
+(in-package #:{{name}}/tests/other-test)
+
+(deftest deliberate-red
+  (ok (= 2 3)))
+```
+
+In `{{name}}.asd`, replace the `:depends-on` list of `{{name}}/tests` with
+
+```lisp
+:depends-on (\"rove\"
+             \"{{name}}\"
+             \"{{name}}/tests/main-test\"
+             \"{{name}}/tests/other-test\")
+```
+
+Register each test file directly. An `:import-from` in `main-test` can load a sibling
+without running it. Keep the generated test operation so overlapping names do not
+run a suite twice.
+
+1. Run `run-tests` with {\"system\": \"{{name}}/tests\"}. Expect 1 pass and 1 failure.
+   If `unreached_tests` lists the new test, check the direct dependencies.
+2. Run `(asdf:test-system :{{name}})`. It must signal a test failure.
+3. Replace the failing check with a real assertion and repeat both runs.
+   Expect two passes and a normal return from ASDF.
+"
+  "Instructions for adding a second Rove test package to a generated project.")
+
 (defparameter *claude-md-template*
   "# CLAUDE.md
 
@@ -131,6 +172,7 @@ Use cl-mcp tools for all Lisp code operations:
 ;; From repl-eval
 (asdf:test-system :{{name}})
 ```
+{{rove-suite-guide}}
 
 ## Repository Structure
 

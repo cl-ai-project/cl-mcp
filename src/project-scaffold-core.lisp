@@ -15,6 +15,7 @@
   (:import-from #:cl-mcp/src/project-scaffold-templates
                 #:*asd-template-rove*
                 #:*asd-template-fiveam*
+                #:*rove-suite-guide*
                 #:*claude-md-template*
                 #:*common-lisp-claude-md-template*
                 #:*agents-md-template*
@@ -293,6 +294,10 @@ normalized strings."
                                                   "common-lisp-expert.md"
                                                   parent-prompts bundled-prompts))
                              ("test-framework" . ,framework-label)
+                             ("rove-suite-guide" .
+                              ,(if (eq framework :rove)
+                                   (render-template *rove-suite-guide* `(("name" . ,name)))
+                                   ""))
                              ("source-guide" .
                               ,(if coalton-p
                                    "Edit the typed increment function in `src/main.ct`.

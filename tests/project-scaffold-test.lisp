@@ -253,6 +253,18 @@
       (ok (search "#:rove" test))
       (ok (search "(deftest scaffold-smoke" test)))))
 
+(deftest scaffold-rove-explains-direct-registration
+  (let* ((plan (cl-mcp/src/project-scaffold-core:plan-scaffold
+                :name "two-suite" :description "d" :author "a" :license "MIT"
+                :destination "scaffolds"))
+         (guide (cdr (assoc "CLAUDE.md" plan :test #'equal))))
+    (dolist (text '("tests/other-test.lisp" "#:two-suite/tests/other-test"
+                    "(deftest deliberate-red" "(ok (= 2 3))"
+                    ":depends-on" "\"two-suite/tests/main-test\"" "\"two-suite/tests/other-test\""
+                    "unreached_tests" "run-tests" "{\"system\": \"two-suite/tests\"}"
+                    "(asdf:test-system :two-suite)" "1 pass" "1 failure" "twice"))
+      (ok (search text guide) text))))
+
 (deftest plan-scaffold-fiveam
   (let* ((plan (cl-mcp/src/project-scaffold-core:plan-scaffold
                 :name "fa-demo"
@@ -567,41 +579,29 @@ callers do not need to reference it."
               "load-system is named as the way to register in the worker"))))))
 
 (deftest scaffold-e2e-test-system-runs-smoke-test
-  (with-temp-project-root (root)
-    (let ((prompts (uiop:ensure-directory-pathname
-                    (merge-pathnames "prompts/" root))))
-      (ensure-directories-exist prompts)
-      (with-open-file (s (merge-pathnames "repl-driven-development.md" prompts)
-                         :direction :output :if-exists :supersede)
-        (write-string "stub" s))
-      (with-open-file (s (merge-pathnames "common-lisp-expert.md" prompts)
-                         :direction :output :if-exists :supersede)
-        (write-string "stub" s)))
-    (cl-mcp/src/project-scaffold:write-scaffold
-     :name "test-op-demo" :description "d" :author "a" :license "MIT"
-     :destination "scaffolds")
-    (let ((asd-path (merge-pathnames "scaffolds/test-op-demo/test-op-demo.asd" root)))
-      (asdf:load-asd asd-path)
-      (unwind-protect
-           (progn
-             (with-nested-rove-run (asdf:load-system "test-op-demo/tests"))
-             (let* ((system (asdf:find-system "test-op-demo/tests"))
-                    (deps (asdf:system-depends-on system))
-                    (test-packages
-                     (remove-if-not
-                      (lambda (dep)
-                        (and (stringp dep)
-                             (uiop:string-prefix-p "test-op-demo/tests/" dep)))
-                      deps)))
-               (testing "perform hook would dispatch to the child test packages"
-                 (ok (member "test-op-demo/tests/main-test" test-packages
-                             :test #'string=)))
-               (testing "rove:run on the child packages returns T (all pass)"
-                 (let ((*standard-output* (make-broadcast-stream)))
-                   (ok (rove:run test-packages))))))
-        (ignore-errors (asdf:clear-system "test-op-demo/tests/main-test"))
-        (ignore-errors (asdf:clear-system "test-op-demo/tests"))
-        (ignore-errors (asdf:clear-system "test-op-demo"))))))
+  ;; Recreate the same package under a second root in this worker. Rove's
+  ;; file index normally records only the path of the first registration.
+  (loop repeat 2 do
+    (with-temp-project-root (root)
+      (cl-mcp/src/project-scaffold:write-scaffold
+       :name "test-op-demo" :description "d" :author "a" :license "MIT"
+       :destination "scaffolds")
+      (let ((asd-path (merge-pathnames "scaffolds/test-op-demo/test-op-demo.asd" root))
+            (rove:*last-suite-report* nil)
+            (asdf/session:*asdf-session* nil))
+        (unwind-protect
+             (progn
+               (asdf:load-asd asd-path)
+               (let ((*standard-output* (make-broadcast-stream)))
+                 (with-nested-rove-run (asdf:test-system "test-op-demo")))
+               (let* ((suite (first rove:*last-suite-report*))
+                      (package (and suite (first (rove/core/result:passed-tests suite))))
+                      (tests (and package (rove/core/result:passed-tests package))))
+                 (ok (= 1 (length tests)))
+                 (ok (and tests
+                          (string= "SCAFFOLD-SMOKE" (rove/core/result:test-name (first tests)))))))
+          (dolist (suffix '("/tests/main-test" "/tests" "/src/main" ""))
+            (asdf:clear-system (concatenate 'string "test-op-demo" suffix))))))))
 
 (defun read-top-level-forms (text)
   "Return the list of top-level forms READ from TEXT.
@@ -1167,6 +1167,94 @@ path, and signals rather than silently doing nothing when the call is absent."
                   (when suite (forget-fiveam-toplevel-suite suite)))
                 (dolist (suffix '("/tests/main-test" "/tests" "/src/main" ""))
                   (asdf:clear-system (concatenate 'string name suffix)))))))))))
+
+(defvar *scaffold-invocations* nil)
+
+(defun write-rove-sibling (root name sibling direct indirect)
+  "Extend a generated project and return its ASD. Count bodies independently of Rove."
+  (let* ((dir (merge-pathnames (format nil "scaffolds/~A/" name) root))
+         (asd (merge-pathnames (format nil "~A.asd" name) dir))
+         (package (format nil "~A/tests/~A" name sibling)))
+    (flet ((insert-before (path marker addition)
+             (let* ((source (uiop:read-file-string path))
+                    (pos (or (search marker source) (error "Missing ~A" marker))))
+               (with-open-file (out path :direction :output :if-exists :supersede)
+                 (write-string source out :end pos)
+                 (write-line addition out)
+                 (write-string source out :start pos))))
+           (write-package (suffix tag)
+             (let ((file (merge-pathnames (format nil "~A.lisp" suffix) dir)))
+               (with-open-file (out file :direction :output :if-exists :supersede)
+                 (format out "(uiop:define-package #:~A/~A (:use #:cl #:rove))~%" name suffix)
+                 (format out "(in-package #:~A/~A)~%" name suffix)
+                 (when tag
+                   (format out "(deftest deliberate-red~%  (push ~S ~
+                                cl-mcp/tests/project-scaffold-test::*scaffold-invocations*)~%  ~
+                                (ok (= 2 3)))~%" tag))))))
+      (write-package (format nil "tests/~A" sibling) :extra)
+      (write-package "tests/helper" nil)
+      (write-package "src/support" :unrelated)
+      (when direct
+        (insert-before asd (format nil "~S" (format nil "~A/tests/main-test" name))
+                       (format nil "~S" package)))
+      (insert-before (merge-pathnames "tests/main-test.lisp" dir) "(:use #:cl #:rove)"
+                     (format nil "(:import-from #:~A/tests/helper)~%  ~
+                                  (:import-from #:~A/src/support)~@[~%  (:import-from #:~A)~]"
+                             name name (and indirect package))))
+    asd))
+
+(defun check-rove-sibling (sibling direct indirect)
+  (with-temp-project-root (root)
+    (let* ((name (format nil "rove-sibling-~D" (random #xffffffff)))
+           (system (concatenate 'string name "/tests"))
+           (test (format nil "~:@(~A/~A::deliberate-red~)" system sibling))
+           (omitted (and (not direct) (equal sibling "other-test")))
+           (asdf/session:*asdf-session* nil)
+           (*scaffold-invocations* nil))
+      (cl-mcp/src/project-scaffold:write-scaffold
+       :name name :description "d" :author "a" :license "MIT" :destination "scaffolds")
+      (unwind-protect
+           (progn
+             (asdf:load-asd (write-rove-sibling root name sibling direct indirect))
+             (let ((failure
+                     (handler-case
+                         (let ((*standard-output* (make-broadcast-stream))
+                               (*error-output* (make-broadcast-stream)))
+                           (with-compilation-unit (:override t)
+                             (with-nested-rove-run (asdf:test-system name)))
+                           nil)
+                       (error (e) (princ-to-string e)))))
+               (ok (if omitted (null failure)
+                       (and failure (search "test suite reported failures" failure)))
+                   (or failure "test-op returned normally"))
+               (ok (equal (unless omitted '(:extra)) *scaffold-invocations*)))
+             (dolist (selection (list nil test nil))
+               (setf *scaffold-invocations* nil)
+               (let* ((report (with-nested-rove-run
+                                (build-run-tests-response
+                                 (cl-mcp/src/test-runner:run-tests system :test selection))))
+                      (text (gethash "text" (elt (gethash "content" report) 0)))
+                      (missing (and omitted (not selection))))
+                 (ok (equal (if missing "pass-incomplete" "fail") (gethash "verdict" report))
+                     text)
+                 (ok (= (if selection 0 1) (gethash "passed" report)))
+                 (ok (= (if missing 0 1) (gethash "failed" report)))
+                 (ok (equal (unless missing '(:extra)) *scaffold-invocations*))
+                 (ok (equal (when missing (list test))
+                            (coerce (gethash "unreached_tests" report) 'list)))
+                 (when missing
+                   (ok (search test text))
+                   (ok (search ":depends-on" text))))))
+        (dolist (suffix (list (format nil "/tests/~A" sibling) "/tests/helper"
+                              "/tests/main-test" "/src/support" "/src/main" "/tests" ""))
+          (asdf:clear-system (concatenate 'string name suffix)))))))
+
+(deftest scaffold-rove-runs-each-added-suite-once
+  (dolist (sibling '("other-test" "main-test-second"))
+    (testing (format nil "sibling ~A" sibling)
+      (check-rove-sibling sibling t nil)
+      (check-rove-sibling sibling nil t)
+      (check-rove-sibling sibling t t))))
 
 (deftest scaffold-rove-test-op-signals-when-the-suite-fails
   ;; The runner's return value is the only evidence ASDF gets that a suite
