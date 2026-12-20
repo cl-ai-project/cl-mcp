@@ -461,6 +461,38 @@ only when a package needs filtering and keep Rove's own RUN dispatch."
           (progv (list suite-var) (list local) (funcall thunk)))
         (funcall thunk))))
 
+(defun %unreached-rove-tests (system-name suites ran)
+  "Find loaded test children omitted by Rove's prefix-based traversal.
+Only consider ASDF dependencies below SYSTEM-NAME/ and tests defined in the
+child itself. A warm worker may still hold suites from unrelated or removed files."
+  (when (typep (asdf:registered-system system-name) 'asdf:package-inferred-system)
+    (let ((prefix (concatenate 'string (string-downcase system-name) "/"))
+          (missing nil))
+      (dolist (child (%transitive-dependency-names system-name :max-systems nil))
+        (when (uiop:string-prefix-p prefix child)
+          (let* ((package (find-package (string-upcase child)))
+                 (suite (and package (gethash package suites)))
+                 (files nil))
+            (when suite
+              (dolist (name (uiop:symbol-call :rove/core/suite/package :suite-tests suite))
+                (unless (gethash name ran)
+                  (unless files (setf files (%reloaded-files (list child))))
+                  (when (and (symbol-package name)
+                             (member (%rove-test-source name) files :test #'equal))
+                    (push (%qualified-test-name name) missing))))))))
+      (sort missing #'string<))))
+
+(defun %note-unreached-rove-tests (report system-name pkgs-var ran)
+  "Add optional diagnostics without discarding completed results on registry errors."
+  (handler-case
+      (let ((missing (%unreached-rove-tests system-name (symbol-value pkgs-var) ran)))
+        (when missing
+          (setf (gethash "unreached_tests" report) (coerce missing 'vector))))
+    (error (condition)
+      (log-event :warn "test.runner.rove-unreached-check-failed"
+                 "system" system-name "error_type" (princ-to-string (type-of condition)))))
+  report)
+
 (defun run-rove-tests (system-name)
   "Run tests using Rove and return structured results.
 Uses rove:run to ensure any :around methods (e.g., test environment setup)
@@ -523,6 +555,7 @@ detects test sub-systems from ASDF dependencies and runs each individually."
                                                    :reason (format nil "Test runner crashed: ~A"
                                                                    rove-error))))
           (let ((suite-results (symbol-value last-report-sym))
+                (ran (make-hash-table :test 'eq))
                 (passed 0)
                 (failed 0)
                 (pending 0)
@@ -538,15 +571,16 @@ the surrounding passed/failed/pending/skipped/failure-details bindings."
                      (dolist
                          (pkg-result (append (funcall passed-tests-fn suite-result)
                                              (funcall failed-tests-fn suite-result)))
-                       (multiple-value-bind (p f s skips)
-                           (%rove-count-tests
-                            (append (funcall passed-tests-fn pkg-result)
-                                    (funcall failed-tests-fn pkg-result)
-                                    (funcall pending-tests-fn pkg-result)))
-                         (incf passed p)
-                         (incf failed f)
-                         (incf pending s)
-                         (setf skipped (append skipped skips))))
+                       (let ((tests (append (funcall passed-tests-fn pkg-result)
+                                            (funcall failed-tests-fn pkg-result)
+                                            (funcall pending-tests-fn pkg-result))))
+                         (dolist (node tests)
+                           (setf (gethash (%safe-test-name test-name-fn node) ran) t))
+                         (multiple-value-bind (p f s skips) (%rove-count-tests tests)
+                           (incf passed p)
+                           (incf failed f)
+                           (incf pending s)
+                           (setf skipped (append skipped skips)))))
                      (dolist
                          (pkg-result
                           (append (funcall passed-tests-fn suite-result)
@@ -614,7 +648,9 @@ the surrounding passed/failed/pending/skipped/failure-details bindings."
                         (when run-ok
                           (%extract-suites
                            (symbol-value last-report-sym)))))))))
-            (build-report passed failed pending skipped (nreverse failure-details)))))))
+            (%note-unreached-rove-tests
+             (build-report passed failed pending skipped (nreverse failure-details))
+             system-name pkgs-var ran))))))
 
 (defun %select-rove-tests (system-name test tests)
   "Resolve a Rove selection within SYSTEM-NAME and its ASDF dependencies."

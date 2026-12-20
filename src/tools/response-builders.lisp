@@ -877,7 +877,7 @@ client can branch on, and the headline the summary text opens with.  They are
 decided together so that the two never disagree: a client shown only the
 structured report (Claude Code shows structuredContent in place of the text)
 reads the same judgement as one shown the text.  FAILED-TESTS is the failure
-list, UNREACHED and OUTSIDE the FiveAM tests and suites a pass left out."
+list, UNREACHED the omitted tests and OUTSIDE the FiveAM suites outside the root."
   (cond ((string= framework-name "load-error") (values "load-failed" "✗ LOAD FAILED"))
         ((string= framework-name "unresolved") (values "unresolved" "✗ UNRESOLVED"))
         ((string= framework-name "timeout") (values "timeout" "✗ TIMEOUT"))
@@ -1155,8 +1155,8 @@ Raw stdout/stderr are kept in structured fields only (not in content text)."
               (coerce (or failed-tests 'nil) 'vector)))
          (skipped-tests (coerce (or (gethash "skipped_tests" test-result) #()) 'vector))
          (debug-output-str (gethash "debug_output" test-result))
-         ;; FiveAM: tests the run did not reach, and run suites a root-suite
-         ;; test-op would not reach.  Either makes a green run incomplete.
+         ;; Rove and FiveAM can omit loaded tests. FiveAM can also run
+         ;; suites the root suite's test-op would miss.
          (unreached (coerce (or (gethash "unreached_tests" test-result) #()) 'list))
          (outside (coerce (or (gethash "suites_outside_root" test-result) #()) 'list))
          ;; Set by %WRITE-FAILURES while the summary is written.
@@ -1184,7 +1184,13 @@ Raw stdout/stderr are kept in structured fields only (not in content text)."
                                (let ((status (gethash "status" entry)))
                                  (if (equal status "passed") "passed the rest" status))
                                (coerce (gethash "reasons" entry) 'list))))
-            (when unreached
+            (when (and unreached (string= framework-name "rove"))
+              (format s "~%Did not run (~D): ~{~A~^, ~}~%  Rove loaded these tests but ~
+                         did not run them. List each test system directly in the test ~
+                         aggregate's :depends-on in the .asd. An :import-from alone ~
+                         can leave a sibling suite out.~%"
+                      (length unreached) unreached))
+            (when (and unreached (not (string= framework-name "rove")))
               (format s "~%Did not run (~D): ~{~A~^, ~}~%  Defined in this system's ~
                          packages, but the run did not reach them. Two causes: (1) a ~
                          file declaring its suite :in the root suite loaded before the ~

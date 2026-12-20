@@ -1851,7 +1851,15 @@ Output:
   so a skip is never hidden inside a pass. `status` is how the test was counted: `"pending"` (it
   checked nothing), `"passed"` or `"failed"`; the summary text lists them under `Skipped` as
   `NAME (pending)`, `NAME (passed the rest)` or `NAME (failed)`
-- `unreached_tests` (array, FiveAM whole-system run, present when any): tests defined in the
+- `unreached_tests` (array, Rove or FiveAM whole-system run, present when any) lists
+  loaded tests the run missed. An otherwise passing run reports `pass-incomplete`.
+  For a package-inferred Rove system such as `app/tests`, the check covers test
+  packages below `app/tests/` in the ASDF dependency graph. Names use
+  `PACKAGE::TEST`. An indirect import can load a sibling suite without making
+  Rove run it. List each suite directly in the test system's `:depends-on`.
+  The diagnostic does not run extra suites or flag helper packages with no tests.
+
+  For FiveAM, this field lists tests defined in the
   system's packages that the run did not reach: held by no suite that ran, and neither
   started nor skipped by FiveAM during the run, a run nested in a test included (a test run
   only as another's `:depends-on` counts, the unneeded alternative of a satisfied `(or a b)`
@@ -1898,7 +1906,7 @@ Output:
 - `debug_output` (string, present when non-empty): what the tests wrote to
   `cl-mcp/src/test-runner-core:*test-debug-output*`; shown in the summary text too
 
-The summary line in `content[].text` (and `summary`), named by `verdict`, is `✓ PASS`, `✗ FAIL`, `✗ LOAD FAILED`, `✗ UNRESOLVED`, `✗ TIMEOUT`, `⚠ NO TESTS RAN`, `⚠ ALL SKIPPED`, `⚠ RAN, RESULT UNKNOWN`, or, for a FiveAM run with nothing failed, `⚠ PASS, BUT N TESTS DID NOT RUN` / `⚠ PASS, BUT N SUITES ARE OUTSIDE THE ROOT SUITE` (see `unreached_tests` and `suites_outside_root`). `⚠ ALL SKIPPED` means every test that ran only skipped: nothing was checked, so it is not a pass. `⚠ NO TESTS RAN` means the run completed but executed nothing — a system with no tests, or a selection that matched none. It is not a failure, but it is not a pass either. `⚠ RAN, RESULT UNKNOWN` is the ASDF fallback's: `asdf:test-system` returned without signalling, but it reports no counts, and a runner that reports failures by its return value (prove, `rove:run`) returns normally from a failing suite too. The text shows the last lines of the runner's `stdout` under that headline, since the runner's own summary is the only verdict there is.
+The summary line in `content[].text` (and `summary`), named by `verdict`, is `✓ PASS`, `✗ FAIL`, `✗ LOAD FAILED`, `✗ UNRESOLVED`, `✗ TIMEOUT`, `⚠ NO TESTS RAN`, `⚠ ALL SKIPPED`, `⚠ RAN, RESULT UNKNOWN`, or, for a Rove or FiveAM run with nothing failed, `⚠ PASS, BUT N TESTS DID NOT RUN` / `⚠ PASS, BUT N SUITES ARE OUTSIDE THE ROOT SUITE` (see `unreached_tests` and `suites_outside_root`). `⚠ ALL SKIPPED` means every test that ran only skipped: nothing was checked, so it is not a pass. `⚠ NO TESTS RAN` means the run completed but executed nothing — a system with no tests, or a selection that matched none. It is not a failure, but it is not a pass either. `⚠ RAN, RESULT UNKNOWN` is the ASDF fallback's: `asdf:test-system` returned without signalling, but it reports no counts, and a runner that reports failures by its return value (prove, `rove:run`) returns normally from a failing suite too. The text shows the last lines of the runner's `stdout` under that headline, since the runner's own summary is the only verdict there is.
 
 Prove is supported for prove-asdf test systems (`:defsystem-depends-on ("prove-asdf")` and `(:test-file ...)` components): each test file is run and every assertion counted, a `subtest`'s one by one, with a failure detail per failed assertion (`description`, the tested `form`, `values` got and expected, `reason`). A prove system that runs its tests some other way falls back to ASDF. `test`/`tests` selection is not supported for prove.
 
@@ -2109,7 +2117,10 @@ Behavior:
 - Stages the new tree in a private `.cl-mcp-scaffold-<uuid>/` directory
   next to the destination, then renames it into place.
 - `framework` drives the generated `.asd` `:depends-on` entry, its `test-op`
-  hook and `tests/main-test.lisp`. A FiveAM project gets a root suite named
+  hook and `tests/main-test.lisp`. A Rove project runs the test system once so
+  that suites shared by multiple children run once. The generated `CLAUDE.md`
+  shows how to register a second suite directly and verify a deliberate failure
+  with both `run-tests` and `asdf:test-system`. A FiveAM project gets a root suite named
   after the primary system — `(def-suite :<name>)` — which is exactly the
   spelling `run-tests`' FiveAM suite matcher looks for, so `run-tests` finds
   and runs it with no further configuration; nest further suites under it with
