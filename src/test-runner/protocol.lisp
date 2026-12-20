@@ -14,12 +14,31 @@
            #:backend-forget-before-clear
            #:backend-registered-tests
            #:backend-run-selected
-           #:backend-run-system))
+           #:backend-run-system
+           #:call-with-test-registration))
 
 (in-package #:cl-mcp/src/test-runner/protocol)
 
 (defparameter *test-backends* '(:rove :fiveam :prove :asdf)
   "The framework keywords whose reload hooks %ENSURE-SYSTEM-LOADED calls, in order.")
+
+(defgeneric call-with-test-registration (framework component thunk)
+  (:documentation "Call THUNK once to load COMPONENT, tracking FRAMEWORK registrations.")
+  (:method (framework component thunk)
+    (declare (ignore framework component))
+    (funcall thunk)))
+
+(defmethod asdf/action:perform-with-restarts :around
+    ((operation asdf:load-op) (component asdf:cl-source-file))
+  ;; ASDF-FLV uses PERFORM :AROUND on the same specializers to isolate
+  ;; file-local variables. Wrap the action without replacing that method.
+  (labels ((load-with-backends (backends)
+             (if backends
+                 (call-with-test-registration
+                  (first backends) component
+                  (lambda () (load-with-backends (rest backends))))
+                 (call-next-method))))
+    (load-with-backends *test-backends*)))
 
 (defgeneric backend-run-system (framework system-name)
   (:documentation "Run every test of SYSTEM-NAME with FRAMEWORK and return the result table."))

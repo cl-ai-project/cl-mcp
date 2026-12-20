@@ -855,10 +855,14 @@ is stopped and waited for."
            (when original (remove-method generic original))
            (dolist (args (list nil (list :test (concatenate 'string system
                                                             "::direct-assertion-failure"))))
-             (let ((before (sb-mop:generic-function-methods generic)))
-               (ok (plusp (gethash "failed" (apply #'run-tests system args))))
-               (ok (null (set-exclusive-or before (sb-mop:generic-function-methods generic)))
-                   "reporting a bare assertion preserves Rove's methods"))))
+             ;; Keep Rove loaded while comparing method identity. Reloading
+             ;; its class definitions can itself recreate accessor methods.
+             (asdf/session:with-asdf-session (:override t)
+               (asdf:load-system "rove")
+               (let ((before (sb-mop:generic-function-methods generic)))
+                 (ok (plusp (gethash "failed" (apply #'run-tests system args))))
+                 (ok (null (set-exclusive-or before (sb-mop:generic-function-methods generic)))
+                     "reporting a bare assertion preserves Rove's methods")))))
       (let ((current (find-method generic nil classes nil)))
         (when current (remove-method generic current)))
       (when original (add-method generic original)))))
@@ -1053,7 +1057,6 @@ suites, and the directory."
 (deftest run-tests-proves-the-source-of-selected-rove-tests
   (%call-with-sibling-rove-fixture
    (lambda (dir shared)
-     (declare (ignore shared))
      (%write-fixture-file dir "tests/a.lisp"
                           "(defpackage #:clmcp-sib/tests/a (:use #:cl #:rove))
 (in-package #:clmcp-sib/tests/a)
@@ -1061,7 +1064,12 @@ suites, and the directory."
 (register-kept)
 (deftest doomed (ok t))
 ")
-     (let ((asdf/session:*asdf-session* nil))
+     ;; This fixture needs an unambiguously current dependency FASL (#519).
+     (let ((past (- (get-universal-time) 10 (encode-universal-time 0 0 0 1 1 1970 0))))
+       (uiop:symbol-call :sb-posix :utimes (namestring shared) past past))
+     ;; Keep the dependency loaded. In a new ASDF session, some versions
+     ;; reload it and replace the interactive registration before selection.
+     (asdf/session:with-asdf-session (:override t)
        ;; Match the compilation source override used by repl-eval.
        (with-compilation-unit (:override t :source-namestring "repl-eval")
          (asdf:load-system "clmcp-sib-other"))
@@ -1070,8 +1078,11 @@ suites, and the directory."
        (let ((name (find-symbol "DOOMED" "CLMCP-SIB/TESTS/A")))
          (uiop:symbol-call :rove/core/suite/package :set-test name
                            (compile nil '(lambda () nil))))
-       (let* ((result (run-tests "clmcp-sib-other" :test "clmcp-sib/tests/a::doomed"))
+       (let* ((name (find-symbol "DOOMED" "CLMCP-SIB/TESTS/A"))
+              (probe (uiop:symbol-call :rove/core/suite/package :get-test name))
+              (result (run-tests "clmcp-sib-other" :test "clmcp-sib/tests/a::doomed"))
               (framework (gethash "framework" result)))
+         (ok (eq probe (uiop:symbol-call :rove/core/suite/package :get-test name)))
          (ok (equal "unresolved" framework))
          (when (equal "unresolved" framework)
            (let ((failure (aref (gethash "failed_tests" result) 0)))
@@ -1315,8 +1326,11 @@ Rove's suite for PACKAGE-NAME, or :NO-SUITE when Rove holds no suite for it."
     (unwind-protect
          (progn
            (ensure-directories-exist dir)
+           ;; Rove is already loaded by this suite. Keep the temporary system
+           ;; independent of its package-inferred files so reloading Rove
+           ;; cannot force both siblings to reload on newer ASDF versions.
            (%write-fixture-file dir "clmcp-shared.asd"
-                                "(asdf:defsystem \"clmcp-shared\" :depends-on (\"rove\")
+                                "(asdf:defsystem \"clmcp-shared\"
   :components ((:file \"package\")
                (:file \"one\" :depends-on (\"package\"))
                (:file \"two\" :depends-on (\"package\"))))
@@ -2485,6 +2499,20 @@ directory afterwards.  NIL when FiveAM is not installed, after a skip."
                              (symbol-value var))))
           (ignore-errors (asdf:clear-system system))
           (ignore-errors (uiop:delete-directory-tree dir :validate t))))))
+
+(deftest rove-tracking-respects-fiveam-file-local-state
+  (%call-with-fiveam-fixture
+   "clmcp-flv"
+   '(("a.lisp" . "(setf fiveam::*suite* nil)")
+     ("b.lisp" . "(unless fiveam::*suite* (error \"Suite leaked across files\"))"))
+   (lambda (directory)
+     (declare (ignore directory))
+     (let ((suite (uiop:find-symbol* '#:*suite* :fiveam)))
+       (progv (list suite) (list (symbol-value suite))
+         (let ((before (symbol-value suite)))
+           (ok before)
+           (ok (asdf:load-system "clmcp-flv"))
+           (ok (eq before (symbol-value suite)))))))))
 
 (defun %write-fiveam-fixture-asd (directory system file-names)
   "Write SYSTEM's .asd under DIRECTORY: FiveAM, then FILE-NAMES' components in

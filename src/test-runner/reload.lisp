@@ -11,7 +11,8 @@
   (:import-from #:cl-mcp/src/project-root
                 #:system-left-by-root-change)
   (:import-from #:cl-mcp/src/utils/fasls
-                #:delete-same-second-fasls)
+                #:delete-same-second-fasls
+                #:prepare-local-dependencies)
   (:import-from #:cl-mcp/src/utils/compilation-unit
                 #:call-with-own-compilation-unit)
   (:import-from #:cl-mcp/src/warning-records
@@ -210,9 +211,9 @@ Clears ASDF's loaded state for the system, then reloads.  This ensures
 that files edited on disk (e.g., via lisp-edit-form in the parent process)
 are recompiled before tests execute.  Dependencies whose source files
 have not changed are skipped by ASDF's timestamp check (negligible overhead).
-That check has one-second resolution, so a file of the system's tree written
-in the same second as its fasl has the fasl deleted first
-(DELETE-SAME-SECOND-FASLS): otherwise the code from before the edit runs.
+That check has one-second resolution. Invalidate ambiguous FASLs in the test
+system's own tree and in local dependencies with a different primary name
+before asking the backends which files will reload.
 
 Captures compile-time diagnostics during the load phase so that on
 failure the tail of the captured output is included in the error
@@ -228,7 +229,9 @@ message. Two complementary capture paths are used:
 Package-variance warnings and 'caught N ERROR condition' summaries
 surface to the caller instead of being swallowed into an opaque
 COMPILE-FILE-ERROR."
-  (let ((captured-warnings (make-string-output-stream))
+  (let ((asdf/session:*asdf-session* asdf/session:*asdf-session*)
+        (after-load nil)
+        (captured-warnings (make-string-output-stream))
         (captured-stderr (make-string-output-stream))
         ;; Full warnings signalled while a file compiled: what ASDF refuses a
         ;; file for.  Recorded in the handler, where the compiler's place for
@@ -307,13 +310,23 @@ COMPILE-FILE-ERROR."
                 ;; and other system metadata are picked up.
                 (when asd-src
                   (ignore-errors (asdf:load-asd asd-src)))
+                ;; Use the fresh dependency graph. Forget stale local outputs
+                ;; before any backend asks ASDF which files will reload.
+                (multiple-value-bind (callbacks invalidated)
+                    (prepare-local-dependencies system-name)
+                  (setf after-load callbacks)
+                  ;; A surrounding TEST-OP may have marked the dependency
+                  ;; complete even though we just deleted its output.
+                  (when invalidated (setf asdf/session:*asdf-session* nil)))
                 ;; Purge only suites that ASDF's new plan will load.
                 (dolist (framework *test-backends*)
                   (ignore-errors (backend-forget-after-asd-reload framework system-name)))))
             (setf loading t)
             (let ((*error-output* captured-stderr))
-              (call-with-own-compilation-unit
-               (lambda () (%load-test-system system-name))))))
+              (multiple-value-prog1
+                  (call-with-own-compilation-unit
+                   (lambda () (%load-test-system system-name)))
+                (mapc #'funcall after-load)))))
       (error (c)
         (let* ((warnings-text (get-output-stream-string captured-warnings))
                (stderr-text (get-output-stream-string captured-stderr))

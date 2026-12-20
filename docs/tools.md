@@ -990,6 +990,17 @@ Input:
   for a top-level skipped form, the `form_name` that reaches it. Inside a wrapper,
   stacked conditionals can make one source range cover a skipped sibling and the
   active definition. Both edit and patch refuse that range to preserve the sibling.
+  At top level and inside a wrapper, an outer conditional can take the next
+  definition as its argument if an inner conditional skips a form. Preview and
+  apply both refuse edits that could change that argument. Neither replacement
+  nor insertion can introduce a new stack of feature expressions, even at the
+  end of a file where the reader could run out of forms. Both `insert_before`
+  and `insert_after` check every top-level form in the inserted block, including
+  forms skipped under the server's features. Use a single expression such as
+  `#+(and (not ccl) sbcl)` to guard one form. When a sibling follows, deleting or
+  shortening a stack could expose that sibling under other feature settings.
+  Keep the existing expressions when replacing the body. A bare replacement
+  form keeps them automatically.
   A "not found" listing shows skipped forms with
   their expressions in front (`#+ecl (defun impl)`). `insert_before`/`insert_after` read their
   content in the
@@ -1756,12 +1767,18 @@ All supported versions receive a text summary in `content` and the individual re
 at the top level of the tool result.
 
 Input:
-- `system` (string, required): ASDF system name to test (e.g., `"my-project/tests"`). A system ASDF does not know yet is looked for under the project root, as `load-system` does; a name found nowhere is reported as such, not as a broken worker. The system and its direct `<system>/...` dependencies are cleared and their `.asd` read again, so every system defined there that the test system reaches is loaded again; any other file of a package-inferred system, or of a system defined in another `.asd`, is loaded again only when its FASL is stale, so a definition made in `repl-eval` there stays for the run. A file of its tree written in the same second as its fasl has the fasl deleted first, so an edit made right after a compile is what runs (ASDF's timestamps have one-second resolution). Rove keeps every test and hook (`setup`, `teardown`, `defhook`) it has loaded, so before that load the ones made by the files it is about to load again (as ASDF's plan for it names them) are dropped, and the load makes again what those files still hold: a `deftest` deleted from one of them no longer runs, and a file the load leaves alone -- one another system shares, or one sharing a package with a reloaded file -- keeps all its tests. Which file made a test is what SBCL's name for its function says; one compiled under `repl-eval` (a system loaded with `asdf:load-system` there) names no file, and is dropped only when a reloaded file defines its package
+- `system` (string, required): ASDF system name to test (e.g., `"my-project/tests"`). A system ASDF does not know yet is looked for under the project root, as `load-system` does; a name found nowhere is reported as such, not as a broken worker. The system and its direct `<system>/...` dependencies are cleared and their `.asd` read again, so every system defined there that the test system reaches is loaded again; any other file of a package-inferred system, or of a system defined in another `.asd`, is loaded again only when its FASL is stale, so a definition made in `repl-eval` there stays for the run. A file of its tree written in the same second as its fasl has the fasl deleted first, so an edit made right after a compile is what runs (ASDF's timestamps have one-second resolution). Rove keeps every test and hook (`setup`, `teardown`, `defhook`) it has loaded, so before that load the ones made by the files it is about to load again (as ASDF's plan for it names them) are dropped, and the load makes again what those files still hold: a `deftest` deleted from one of them no longer runs, and a file the load leaves alone -- one another system shares, or one sharing a package with a reloaded file -- keeps all its tests. The runner records each test's ASDF component by suite. For hooks and tests without that record, it uses the file in SBCL's function name. If no file is available, as can happen under `repl-eval`, it drops the entry only when a reloaded file defines its package.
 - `framework` (string, optional): Force a specific framework (`"rove"`, `"fiveam"`, `"prove"`, `"asdf"`, or `"auto"` for auto-detect). Auto-detection reads the test system's own `:depends-on`: a framework the system declares directly wins, then one reached transitively, and only for a system ASDF has not registered does it fall back to guessing from the loaded packages. Detection never loads anything.
 - `test` (string, optional): Run only a specific test by fully qualified name (e.g., `"my-package::my-test-name"`)
 - `tests` (array of strings, optional): Run only the listed fully qualified tests
-  For Rove, selections are resolved against the requested ASDF system and its dependencies.
-  An out-of-system test makes the selection `unresolved` before any selected test runs.
+  Rove and FiveAM resolve selections against the requested ASDF system and its dependencies.
+  A foreign test or one whose source cannot be verified makes the entire selection
+  `unresolved` before any selected test runs. A whole FiveAM run ignores matching
+  suites from unrelated systems and reports `unresolved` if no local match remains.
+  An implicit suite created by `in-suite*` without a recorded source needs a local
+  test to establish ownership. FiveAM checks every live child and possible branch
+  of test dependencies before running the suite. A child name left behind by a
+  deleted test is ignored once FiveAM has removed its registration.
 - `timeout_seconds` (number, default `300`): give up on the run after this long. The result is
   then `framework: "timeout"` with `failed: 1` and a `TIMEOUT` entry in `failed_tests`; when the
   run's thread could not be stopped, its reason says to get a fresh worker with
@@ -1889,6 +1906,17 @@ Example requests:
 Notes:
 - **Auto-reloads the test system** before execution (see `system` above for what is loaded again). Files edited via `lisp-edit-form` are automatically picked up — no need to call `load-system` first.
 - Auto-detects Rove, FiveAM or prove; anything else falls back to ASDF `test-system` for text capture
+- A whole Rove run follows tests when a file moves within the system. Tests from a
+  removed component no longer run merely because they share a package with current tests.
+  A sibling system that still uses the component keeps its registrations.
+  When two packages in separate files use the same symbol as a test name, a
+  whole run executes each package's test body. Keep suites in separate files
+  because Rove's file index can identify only one package per file.
+- If the implementation and tests have separate primary names, such as `app` and
+  `app-tests`, the runner also checks local dependencies for edits within the same
+  second as compilation. It leaves external and vendored caches alone. To explicitly
+  rebuild the implementation, call `load-system` with `system="app"` and
+  `clear_fasls=true`, then call `run-tests` on `app-tests`.
 - Rove and FiveAM resolve every `test`/`tests` name after the reload, before running any
   selected test. An unknown name returns `✗ UNRESOLVED` with a single `TEST-RESOLUTION`
   entry in `failed_tests`. Its reason names the missing target and lists the registered

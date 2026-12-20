@@ -23,7 +23,10 @@
                 #:backend-forget-before-clear
                 #:backend-registered-tests
                 #:backend-run-selected
-                #:backend-run-system)
+                #:backend-run-system
+                #:call-with-test-registration)
+  (:import-from #:cl-mcp/src/test-runner/detection
+                #:%transitive-dependency-names)
   (:import-from #:cl-mcp/src/test-runner/reload
                 #:%packages-also-defined-outside
                 #:%packages-defined-by
@@ -224,7 +227,8 @@ they are compared whole and nothing else."
     (nreverse names)))
 
 (defun %fiveam-suite-matches-system-p (suite-sym system-name)
-  "Return true when the FiveAM suite SUITE-SYM belongs to SYSTEM-NAME.
+  "Return true when the FiveAM suite SUITE-SYM is a candidate for SYSTEM-NAME.
+%CHECK-FIVEAM-SCOPE checks ownership before execution.
 
 Both the suite's own name and its package name are tested, because neither
 alone identifies a suite: the package clause finds the package-inferred layout
@@ -253,7 +257,7 @@ to swallow unrelated sibling projects."
               exact))))
 
 (defun %find-fiveam-suites-for-system (system-name)
-  "Find FiveAM test suites that belong to SYSTEM-NAME.
+  "Find FiveAM test suites whose names suggest they belong to SYSTEM-NAME.
 Returns the suite symbols from *TOPLEVEL-SUITES* accepted by
 %FIVEAM-SUITE-MATCHES-SYSTEM-P, i.e. those whose suite name *or* package name
 matches SYSTEM-NAME (or its primary system name) exactly or as a \"name/\" /
@@ -384,10 +388,15 @@ not tell what ran (%FIVEAM-REACHABILITY)."
                       (not (eq :unknown (ignore-errors (slot-value object status)))))
               collect name))))
 
-(defun %fiveam-system-test-names (system-name)
+(defvar *fiveam-origins* (make-hash-table :test 'eq :weakness :key :synchronized t)
+  "Map FiveAM test and suite objects to their ASDF source files. Reusing a name
+at the REPL or in another system does not give the new object the old origin.")
+
+(defun %fiveam-system-test-names (system-name files)
   "Return the names of the FiveAM tests defined in SYSTEM-NAME's namespace
-(%FIVEAM-SUITE-MATCHES-SYSTEM-P), wherever their suites hang -- except those of
-a test file since deleted, which this worker still holds."
+(%FIVEAM-SUITE-MATCHES-SYSTEM-P), wherever their suites hang. Exclude deleted
+files and tests registered by other ASDF components. Keep tests loaded by hand
+visible when their source is unknown."
   (let ((test-names (%fiveam-symbol "TEST-NAMES")))
     (when (and test-names (fboundp test-names))
       (remove-if-not
@@ -395,8 +404,10 @@ a test file since deleted, which this worker still holds."
          (and (symbolp name)
               (symbol-package name)
               (%fiveam-suite-matches-system-p name system-name)
-              (let ((object (%fiveam-test-object name)))
-                (and object (not (%fiveam-suite-p object))))
+              (let* ((object (%fiveam-test-object name))
+                     (file (gethash object *fiveam-origins*)))
+                (and object (not (%fiveam-suite-p object))
+                     (or (null file) (member file files :test #'equal))))
               (not (%removed-test-file-package-p (symbol-package name)))))
        ;; FiveAM lists a name again each time its test is redefined.
        (remove-duplicates (funcall test-names))))))
@@ -411,6 +422,82 @@ NAMED-LAMBDA as the file loads, and SBCL names a function compiled then
          (name (and (functionp test-body) (ignore-errors (sb-kernel:%fun-name test-body))))
          (in (and (consp name) (member :in name))))
     (and in (stringp (second in)) (second in))))
+
+(defmethod backend-registered-tests ((framework (eql :fiveam)))
+  "Index the tests and suites currently registered with FiveAM, when loaded."
+  (let ((names (%fiveam-symbol "TEST-NAMES"))
+        (lookup (%fiveam-symbol "GET-TEST")))
+    (when (and names lookup (fboundp names) (fboundp lookup))
+      (let ((objects (make-hash-table :test 'eq)))
+        (dolist (name (funcall names) objects)
+          (let ((object (funcall lookup name)))
+            (when (and object (symbolp name)) (setf (gethash name objects) object))))))))
+
+(defmethod call-with-test-registration ((framework (eql :fiveam)) component thunk)
+  ;; A suite has no test lambda, and even a test can carry "repl-eval" as
+  ;; its only source. Observe registrations while ASDF knows the component.
+  (let ((before (ignore-errors (backend-registered-tests framework))))
+    (multiple-value-prog1 (funcall thunk)
+      (when before
+        (handler-case
+            (let ((after (backend-registered-tests framework))
+                  (file (namestring (asdf:component-pathname component))))
+              (when after
+                (maphash (lambda (name object)
+                           (unless (or (eq object (gethash name before))
+                                       ;; Preserve the origin from a nested load.
+                                       (gethash object *fiveam-origins*))
+                             (setf (gethash object *fiveam-origins*) file)))
+                         after)))
+          (error (condition)
+            (log-event :warn "test.runner.fiveam-source-recording-failed"
+                       "error" (princ-to-string condition))))))))
+
+(defun %fiveam-scope-files (system-name)
+  "Return the source files and FASLs of SYSTEM-NAME and its dependencies."
+  (%reloaded-files (cons system-name (%transitive-dependency-names system-name :max-systems nil))))
+
+(defun %fiveam-in-scope-p (name files &optional (object (%fiveam-test-object name)))
+  "Return whether NAME has evidence of ownership by FILES.
+IN-SUITE* may create a suite at compile time, before the load registers its
+tests. Only for a suite without an origin, accept a local descendant as
+evidence. %CHECK-FIVEAM-SCOPE still validates every live child before execution."
+  (flet ((origin (object)
+           (or (gethash object *fiveam-origins*) (%fiveam-test-file object))))
+    (let ((file (origin object)))
+      (if (and (null file) (%fiveam-suite-p object))
+          (some (lambda (test)
+                  (member (origin (%fiveam-test-object test)) files :test #'equal))
+                (%fiveam-suite-test-names (list name)))
+          (member file files :test #'equal)))))
+
+(defun %check-fiveam-scope (system-name names files)
+  "Check the entire selection before starting even its first fixture.
+Follow the names FiveAM resolves at run time, including nested suites and
+every potential branch of a test's dependency expression."
+  (let ((seen (make-hash-table :test 'eq))
+        (depends-on (%fiveam-symbol "DEPENDS-ON")))
+    (labels ((dependency (expression)
+               (cond ((consp expression) (mapc #'dependency (rest expression)))
+                     (expression (visit expression))))
+             (visit (name &optional (object (%fiveam-test-object name)))
+               (unless (gethash name seen)
+                 (setf (gethash name seen) t)
+                 (unless (%fiveam-in-scope-p name files object)
+                   (error 'test-resolution-error
+                          :system-name system-name
+                          :detail (format nil "FiveAM test or suite ~A has no known source ~
+                                               in ASDF system ~A or its dependencies."
+                                          (%qualified-test-name name) system-name)
+                          :hint "Select a test from this system or request its owning system."))
+                 (if (%fiveam-suite-p object)
+                     (dolist (child (%fiveam-suite-children object))
+                       ;; REM-TEST leaves the name in retained suites. FiveAM
+                       ;; skips it, unlike missing selections or dependencies.
+                       (let ((live (%fiveam-test-object (car child))))
+                         (when live (visit (car child) live))))
+                     (dependency (slot-value object depends-on))))))
+      (mapc #'visit names))))
 
 (defun %fiveam-purge-ghost-tests (system-names)
   "Remove from FiveAM the tests made by a file the reload of SYSTEM-NAMES loads
@@ -496,7 +583,7 @@ unchanged when there is no root suite, or when FiveAM's internals are not what
                          suite-symbols))
           (error () suite-symbols)))))
 
-(defun %fiveam-reachability (system-name suite-symbols ran-names)
+(defun %fiveam-reachability (system-name suite-symbols ran-names files)
   "Return (values UNREACHED OUTSIDE) for a run of SYSTEM-NAME's SUITE-SYMBOLS that
 recorded the tests RAN-NAMES as reached (%FIVEAM-RUN-AND-COLLECT).
 UNREACHED: tests defined in the system's namespace the run did not reach: neither
@@ -512,7 +599,7 @@ system, that the root's tree does not hold (%FIVEAM-SUITES-UNDER).  run-tests
 runs them, but a test-op running the root suite -- the
 scaffold's does -- never reaches them, so the two runs differ unseen.
 Both are lists of qualified names; OUTSIDE is NIL when no root suite is found."
-  (let ((unreached (set-difference (%fiveam-system-test-names system-name)
+  (let ((unreached (set-difference (%fiveam-system-test-names system-name files)
                                    (union (%fiveam-suite-test-names suite-symbols)
                                           ran-names)))
         (root (%fiveam-root-suite system-name suite-symbols)))
@@ -637,8 +724,8 @@ invisible to it.  The Rove backend has the same property."
 
 (defun run-fiveam-tests (system-name)
   "Run the FiveAM suites belonging to SYSTEM-NAME and return results.
-A suite belongs to the system when its own name or its package name matches
-SYSTEM-NAME (see %FIND-FIVEAM-SUITES-FOR-SYSTEM).
+Names identify candidate suites. Run only those belonging to SYSTEM-NAME
+or its ASDF dependencies. Check every live child before running any suite.
 Signals an error when no suite name matches SYSTEM-NAME instead of running
 every suite registered in the image, so an explicit system name is never
 silently widened into a full-image run.  When suite names do not follow the
@@ -647,26 +734,29 @@ The result names the system's tests the run did not reach (\"unreached_tests\")
 and the run suites outside the root suite (\"suites_outside_root\"), the two
 ways a FiveAM run and the system's test-op silently part (%FIVEAM-REACHABILITY)."
   (log-event :info "test.runner" "framework" "fiveam" "system" system-name)
-  (let ((suite-symbols (%find-fiveam-suites-for-system system-name)))
+  (let* ((files (%fiveam-scope-files system-name))
+         ;; A name shared by a sibling system makes it a candidate only.
+         ;; Discard foreign roots before looking for nested suites.
+         (suite-symbols (remove-if-not (lambda (name) (%fiveam-in-scope-p name files))
+                                       (%find-fiveam-suites-for-system system-name))))
     (unless suite-symbols
       (error 'test-resolution-error
              :system-name system-name
-             :detail (format nil "No FiveAM suite matches system ~A.  FiveAM ~
-                      suites are registered globally and are not tied to the ~
-                      ASDF system, so cl-mcp will not run every suite in the ~
-                      image." system-name)
+             :detail (format nil "No FiveAM suite matches system ~A and belongs to it ~
+                                  or its ASDF dependencies." system-name)
              :hint "Name a suite or its package after the system, or pass TEST/TESTS instead."))
     ;; FiveAM never drops a name from *TOPLEVEL-SUITES*, so a suite nested
     ;; since it was first defined is listed there too.  fiveam:run of it and of
     ;; the root suite would run it twice; the root's run covers it.
     (setf suite-symbols (%fiveam-specs-to-run system-name suite-symbols))
+    (%check-fiveam-scope system-name suite-symbols files)
     (multiple-value-bind (result ran-names finished)
         (%fiveam-run-and-collect suite-symbols (list system-name))
       (multiple-value-bind (unreached outside)
           ;; A check on top of a finished run: if FiveAM's internals are not
           ;; what it expects, the run's own result stands as it is.
           (if finished
-              (handler-case (%fiveam-reachability system-name suite-symbols ran-names)
+              (handler-case (%fiveam-reachability system-name suite-symbols ran-names files)
                 (error () (values nil nil)))
               (values nil nil))
         (when unreached
@@ -685,15 +775,9 @@ ways a FiveAM run and the system's test-op silently part (%FIVEAM-REACHABILITY).
   (run-fiveam-tests system-name))
 
 (defmethod backend-run-selected ((framework (eql :fiveam)) system-name test tests)
-  (declare (ignore system-name))
-  (run-fiveam-selected-tests (%selected-test-symbols test tests framework)))
-
-(defmethod backend-registered-tests ((framework (eql :fiveam)))
-  (let ((registered (make-hash-table :test 'eq)))
-    (dolist (name (uiop:symbol-call :fiveam :test-names))
-      (when (and (symbolp name) (uiop:symbol-call :fiveam :get-test name))
-        (setf (gethash name registered) t)))
-    registered))
+  (let ((names (%selected-test-symbols test tests framework)))
+    (%check-fiveam-scope system-name names (%fiveam-scope-files system-name))
+    (run-fiveam-selected-tests names)))
 
 (defmethod backend-forget-before-clear ((framework (eql :fiveam)) system-names)
   (%fiveam-purge-ghost-tests system-names))
