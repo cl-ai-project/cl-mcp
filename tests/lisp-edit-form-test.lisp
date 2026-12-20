@@ -559,6 +559,52 @@ text and LISP-EDIT-FORM's ninth value, the feature expressions it kept."
         (refuse "#+sbcl #+sbcl" nil :wrapped t :name "target")
         (refuse "#+sbcl" "#+sbcl #+x (defun alt () 1)" :wrapped t)))))
 
+(deftest lisp-edit-form-refuses-stacked-conditionals-in-inserted-forms
+  (let ((*features* (set-difference *features* '(:ccl :x :y)))
+        (source (format nil "(defun head () 2)~%(defun target () 42)~%(defun tail () 1)~%")))
+    (flet ((refuse (operation name content &optional (prefix "#+sbcl"))
+             (with-octet-file "tests/tmp/edit-conditional-insert.lisp" (octets source)
+               (lambda (path)
+                 (dolist (readtable '(nil :standard))
+                   (dolist (dry-run '(t nil))
+                     (let ((message
+                             (handler-case
+                                 (progn
+                                   (lisp-edit-form :file-path path :form-type "defun"
+                                                   :form-name name :operation operation
+                                                   :readtable readtable :content content
+                                                   :dry-run dry-run)
+                                   nil)
+                               (error (e) (princ-to-string e)))))
+                       (ok (and message (search prefix message) (search "argument" message)))
+                       (ok (equalp (octets source) (file-octets path))))))
+                 (let ((other (cons :ccl (remove :sbcl *features*))))
+                   (ok (eql 42 (%fresh-definition-value path "TARGET" other)))
+                   (ok (eql 1 (%fresh-definition-value path "TAIL" other))))))))
+      (refuse "insert_before" "target" "#-ccl #+sbcl (defun impl () 0)" "#-ccl")
+      (refuse "insert_before" "target" "#+sbcl #+sbcl (defun new () 0)")
+      (refuse "insert_after" "head" "#+sbcl #+sbcl (defun new () 0)")
+      (refuse "insert_after" "head" "(defun extra () 2)
+#+sbcl #| comment |# #+sbcl (defun new () 0)")
+      ;; READ can consume a skipped form and the following form in one call.
+      (refuse "insert_after" "head" "#-sbcl (defun skipped () 3)
+#+sbcl ; between
+#+sbcl (defun new () 0)")
+      ;; A skipped form after the last readable form has no block span at all.
+      (refuse "insert_before" "target" "(defun a () 1) (defun b () 2)
+#-sbcl #+sbcl (defun new () 0)" "#-sbcl")
+      (refuse "insert_after" "tail" "#+sbcl #+sbcl (defun last-one () 0)"))
+    (testing "separate guards, nested forms, strings and comments do not form a stack"
+      (with-temp-file "tests/tmp/edit-conditional-insert.lisp" source
+        (lambda (path)
+          (lisp-edit-form :file-path path :form-type "defun" :form-name "target"
+                          :operation "insert_before"
+                          :content ";; #+x #+y
+#+(and (not ccl) sbcl) (defun a () \"#+x #+y\")
+#+sbcl (defun b () (list #+sbcl #+sbcl 1 2))")
+          (ok (equal "#+x #+y" (%fresh-definition-value path "A" *features*)))
+          (ok (eql 42 (%fresh-definition-value path "TARGET" (remove :sbcl *features*)))))))))
+
 (deftest lisp-edit-form-allows-safe-edits-after-reader-conditionals
   (let* ((crlf (format nil "~C~%" #\Return))
          (prefix (format nil "#-audit-red ; outer~A#+audit-blue (defun alt () 14)~A;; next~A"

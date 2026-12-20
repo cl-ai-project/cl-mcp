@@ -990,9 +990,12 @@ Input:
   active definition. Both edit and patch refuse that range to preserve the sibling.
   At top level and inside a wrapper, an outer conditional can take the next
   definition as its argument if an inner conditional skips a form. Preview and
-  apply both refuse edits that could change that argument. A replacement cannot
-  introduce a new stack of feature expressions, even at the end of a file where
-  the reader could run out of forms. When a sibling follows, deleting or
+  apply both refuse edits that could change that argument. Neither replacement
+  nor insertion can introduce a new stack of feature expressions, even at the
+  end of a file where the reader could run out of forms. Both `insert_before`
+  and `insert_after` check every top-level form in the inserted block, including
+  forms skipped under the server's features. Use a single expression such as
+  `#+(and (not ccl) sbcl)` to guard one form. When a sibling follows, deleting or
   shortening a stack could expose that sibling under other feature settings.
   Keep the existing expressions when replacing the body. A bare replacement
   form keeps them automatically.

@@ -1035,6 +1035,26 @@ as guaranteed arguments. Every additional #+ or #- can cost one more form."
   (loop for (from . to) in (nth-value 1 (%feature-prefix-end text start))
         collect (subseq text from to)))
 
+(defun %check-inserted-conditionals (text readtable package-name source-path)
+  "Refuse a stacked prefix on any top-level form of the inserted TEXT.
+The block spans used for formatting cover readable forms only. A skipped form
+can share a span with the next form or lie beyond the last span, so use the
+same source nodes as for the file, including skipped forms."
+  (when (or (search "#+" text) (search "#-" text))
+    (multiple-value-bind (nodes read-error)
+        (parse-top-level-forms text :readtable readtable :initial-package package-name
+                                   :source-path source-path)
+      ;; A named readtable can return only the nodes before a read error.
+      (when read-error (error read-error))
+      (dolist (node nodes)
+        (when (or (eq (cst-node-kind node) :expr) (%skipped-feature-node-p node))
+          (let ((expressions (%conditional-expressions text (cst-node-start node))))
+            (when (rest expressions)
+              (error "Cannot insert the stacked reader conditional ~{~A~^ ~} on content line ~D: ~
+                      it could take a following form as its argument or reach the end of input. ~
+                      Use a single feature expression."
+                     expressions (cst-node-start-line node)))))))))
+
 (defun %check-conditional-argument (text nodes target operation spliced inactive-feature)
   "Refuse to remove or redirect the argument of a stacked reader conditional."
   ;; An inactive target is named after the first body but retains the entire
@@ -1510,10 +1530,11 @@ form for them.  CONTENT's own expressions are set aside while its form is
 validated (%SPLIT-FEATURE-PREFIX), so a condition false in this process is
 accepted, and put back in front of it. Edits that could remove or redirect
 the argument of a stacked reader conditional are refused in both preview
-and apply, at top level and among siblings inside a wrapper. A replacement
-cannot introduce a new stack of expressions, even at EOF. When another form
-follows, an existing stack must be kept. A skipped target whose source range
-may contain a sibling cannot be replaced or deleted.
+and apply, at top level and among siblings inside a wrapper. Replacements
+and insertions cannot introduce a new stack of expressions, even at EOF.
+Every top-level form of an insertion is checked, including skipped forms.
+When another form follows, an existing stack must be kept. A skipped target
+whose source range may contain a sibling cannot be replaced or deleted.
 
 A replace by the form already there changes nothing, normalized spacing
 included.
@@ -1582,7 +1603,10 @@ line changes as \"blank_lines_normalized\"."
                          (line (cst-node-start-line target)))
                      (when would-change
                        (%check-conditional-argument original nodes target op-key spliced
-                                                    inactive-feature))
+                                                    inactive-feature)
+                       (when (member op-key '(:insert-before :insert-after))
+                         (%check-inserted-conditionals spliced content-readtable
+                                                       file-package-name abs)))
                      (log-event :debug "lisp.edit.form" "path" path
                                 "operation" op-normalized "form_type" form-type
                                 "form_name" form-name "normalize_blank_lines"
