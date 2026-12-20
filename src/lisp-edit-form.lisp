@@ -993,6 +993,17 @@ form itself that the summary would otherwise leave unmentioned."
     (format nil "~%The blank lines around the form were normalized too; pass ~
                  normalize_blank_lines=false to leave them as they were.")))
 
+(defun %conditional-body-end (text body end)
+  "Return the end of the first body within a conditional's range, or NIL if unreadable.
+A skipped outer conditional can include another sibling. Read without evaluating
+reader forms and do not look past END for the argument."
+  (let ((*read-suppress* t)
+        (*read-eval* nil)
+        (*readtable* *standard-readtable*))
+    (ignore-errors
+      (nth-value 1 (read-from-string text t nil :start body :end end
+                                              :preserve-whitespace t)))))
+
 (defun %pending-conditional (text nodes target after-p)
   "Return a stacked conditional that can still take an argument at TARGET.
 AFTER-P checks the gap after TARGET instead. The CST splits skipped forms
@@ -1001,16 +1012,8 @@ forms are skipped can change at load time, so count only unconditional forms
 as guaranteed arguments. Every additional #+ or #- can cost one more form."
   (let ((pending '()))
     (flet ((next-body (body end)
-             ;; A skipped outer conditional can already include its next
-             ;; sibling. Walk those bodies without evaluating reader forms.
-             ;; On unfamiliar syntax retain the conservative count.
-             (let ((*read-suppress* t)
-                   (*read-eval* nil)
-                   (*readtable* *standard-readtable*))
-               (ignore-errors
-                 (let ((next (nth-value 1 (read-from-string text t nil :start body :end end
-                                                                       :preserve-whitespace t))))
-                   (and (< body next end) (%skip-blank-and-comments text next)))))))
+             (let ((next (%conditional-body-end text body end)))
+               (and next (< body next end) (%skip-blank-and-comments text next)))))
       (dolist (node nodes)
         (when (and (eq node target) (not after-p))
           (return (first pending)))
@@ -1038,8 +1041,18 @@ Compare their exact spelling, ignoring comments and gaps between expressions."
            (equal (expressions replacement start)
                   (expressions original (cst-node-start target)))))))
 
-(defun %check-conditional-argument (text nodes target operation spliced)
-  "Refuse to remove or redirect the argument of an earlier reader conditional."
+(defun %check-conditional-argument (text nodes target operation spliced inactive-feature)
+  "Refuse to remove or redirect the argument of a stacked reader conditional."
+  ;; An inactive target is named after the first body but retains the entire
+  ;; skipped range. Replacing that range with one form loses the next body,
+  ;; even when the replacement keeps exactly the same feature expressions.
+  (when (and inactive-feature (member operation '(:replace :delete)))
+    (multiple-value-bind (body spans) (%feature-prefix-end text (cst-node-start target))
+      (let ((end (cst-node-end target)))
+        (when (and (rest spans) (not (eql end (%conditional-body-end text body end))))
+          (error "Cannot ~(~A~) at line ~D: the argument of the stacked reader conditional ~A ~
+                  may include another form. Separate the stacked conditionals first."
+                 operation (cst-node-start-line target) inactive-feature)))))
   (unless (case operation
             (:replace (%preserves-conditional-argument-p text target spliced))
             ((:insert-before :insert-after) (null (%form-start spliced))))
@@ -1481,8 +1494,9 @@ A replace keeps the #+/#- feature expressions in front of the target form
 form for them.  CONTENT's own expressions are set aside while its form is
 validated (%SPLIT-FEATURE-PREFIX), so a condition false in this process is
 accepted, and put back in front of it. Edits that could remove or redirect
-the argument of a preceding stacked reader conditional are refused in both
-preview and apply.
+the argument of a stacked reader conditional are refused in both preview
+and apply. This includes deleting or replacing an inactive target when its
+source range may also contain a sibling.
 
 A replace by the form already there changes nothing, normalized spacing
 included.
@@ -1550,7 +1564,8 @@ line changes as \"blank_lines_normalized\"."
                          (path (namestring abs))
                          (line (cst-node-start-line target)))
                      (when would-change
-                       (%check-conditional-argument original nodes target op-key spliced))
+                       (%check-conditional-argument original nodes target op-key spliced
+                                                    inactive-feature))
                      (log-event :debug "lisp.edit.form" "path" path
                                 "operation" op-normalized "form_type" form-type
                                 "form_name" form-name "normalize_blank_lines"
