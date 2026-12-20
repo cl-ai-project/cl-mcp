@@ -1428,6 +1428,70 @@
       (let ((obj (parse (%pjl req))))
         (ok (%tool-call-failed-p obj) "should fail for invalid directory")))))
 
+(deftest tools-report-the-asd-selected-before-running-tests
+  (let* ((base (uiop:ensure-directory-pathname
+                (sb-posix:mkdtemp
+                 (uiop:native-namestring
+                  (merge-pathnames "cl-mcp-asd-XXXXXX" (uiop:temporary-directory))))))
+         (work (merge-pathnames "work/" base))
+         (nested (merge-pathnames "lib/widget/" work))
+         (installed (merge-pathnames "installed/" base))
+         (name (format nil "asd-route-~D" (random 1000000000)))
+         (tests (concatenate 'string name "/tests"))
+         (asd (concatenate 'string name ".asd"))
+         (state (cl-mcp/src/state:make-state))
+         (*use-worker-pool* nil))
+    (labels ((define-copy (dir)
+               (ensure-directories-exist dir)
+               (with-open-file (out (merge-pathnames asd dir) :direction :output)
+                 (format out "(asdf:defsystem ~S)~%" name)
+                 (format out "(asdf:defsystem ~S :depends-on (~S) ~
+                              :perform (asdf:test-op (o c) (write-line ~S)))~%"
+                         tests name (if (eq dir installed) "installed copy" "local copy"))))
+             (check (root dir location)
+               (let ((cl-mcp/src/project-root:*project-root* root)
+                     (expected (uiop:native-namestring (truename (merge-pathnames asd dir)))))
+                 (dolist (reply
+                          (list (cl-mcp/src/system-loader::load-system-handler
+                                 state 1 (make-ht "system" name))
+                                (cl-mcp/src/test-runner::run-tests-handler
+                                 state 2 (make-ht "system" tests "framework" "asdf"))))
+                   (let* ((result (gethash "result" (parse (with-output-to-string (s)
+                                                            (encode reply s)))))
+                          (data (gethash "structuredContent" result))
+                          (text (gethash "text" (aref (gethash "content" result) 0))))
+                     (ok (equal expected (gethash "resolved_asd" result)))
+                     (ok (equal location (gethash "asd_location" result)))
+                     (ok (search expected text))
+                     (ok (eq (equal location "external")
+                             (not (null (search "outside the project root" text)))))
+                     (when (= 2 (gethash "id" reply))
+                       (ok (search (if (eq dir installed) "installed copy" "local copy")
+                                   (gethash "stdout" result))))
+                     (if (equal "2025-03-26" (cl-mcp/src/state:protocol-version state))
+                         (ok (null data))
+                         (progn
+                           (ok (and data (equal expected (gethash "resolved_asd" data))))
+                           (ok (and data (equal location (gethash "asd_location" data))))
+                           (ok (and data (equal text (gethash "summary" data))))))))))
+             (clear ()
+               (asdf:clear-system tests)
+               (asdf:clear-system name)))
+      (unwind-protect
+           (progn
+             (define-copy nested)
+             (define-copy installed)
+             (setf (cl-mcp/src/state:protocol-version state) "2025-11-25")
+             (asdf:load-asd (merge-pathnames asd installed))
+             (check work installed "external")
+             (check installed installed "project")
+             (clear)
+             (check work nested "project")
+             (setf (cl-mcp/src/state:protocol-version state) "2025-03-26")
+             (check nested nested "project"))
+        (clear)
+        (uiop:delete-directory-tree base :validate t)))))
+
 (deftest tools-call-run-tests
   (testing "tools/call run-tests returns summary and structured fields"
     (let ((req (concatenate

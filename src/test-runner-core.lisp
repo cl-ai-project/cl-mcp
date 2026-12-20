@@ -6,6 +6,9 @@
 (defpackage #:cl-mcp/src/test-runner-core
   (:use #:cl)
   (:documentation "Run tests with RUN-TESTS; the names other modules import from the test runner.")
+  (:import-from #:cl-mcp/src/project-root #:*project-root*)
+  (:import-from #:cl-mcp/src/utils/project-files
+                #:registered-system-source #:add-system-source)
   (:import-from #:cl-mcp/src/log
                 #:log-event)
   (:import-from #:cl-mcp/src/utils/deadline
@@ -119,6 +122,32 @@ result instead of a timeout."
                   "thread" "mcp-run-tests")))
     (values (if (eq status :ok) (first result) result) status leaked)))
 
+(defun %run-loaded-tests (system-name framework test tests)
+  "Dispatch the loaded system outside the ASDF load lock."
+  (handler-case
+      (let ((fw (%resolve-framework system-name framework))
+            (selective-requested-p (or test tests)))
+        (log-event :info "test.runner" "action" "run-tests" "system" system-name
+                   "framework" (string-downcase (symbol-name fw)) "test"
+                   (cond (test (princ-to-string test)) (tests "selected")
+                         (t "all")))
+        (let ((library (case fw (:rove "Rove") (:fiveam "FiveAM"))))
+          (cond
+            ((and library (not (find-package fw)))
+             (when selective-requested-p
+               (error
+                "Selective test execution with TEST/TESTS requires ~A for system ~A"
+                library system-name))
+             (log-event :warn "test.runner" "message"
+                        (format nil "~A not loaded, using ASDF fallback" library))
+             (run-asdf-fallback system-name))
+            (selective-requested-p
+             (backend-run-selected fw system-name test tests))
+            (t
+             (backend-run-system fw system-name)))))
+    (test-resolution-error (e)
+      (make-resolution-failure-result e system-name))))
+
 (defun run-tests (system-name &key framework test tests)
   "Run tests for SYSTEM-NAME using the specified or auto-detected FRAMEWORK.
 If TEST is provided, run only that specific test.
@@ -154,31 +183,14 @@ may itself block on the caller's lock."
   ;; mask serious-condition subclasses or interactive-interrupt that
   ;; should bubble up as bugs rather than be silently bucketed into a
   ;; load-failure result.
-  (handler-case (%call-with-load-lock
-                 (lambda () (%ensure-system-loaded system-name)))
-    (simple-error (load-err)
-      (return-from run-tests
-        (make-load-failure-result system-name load-err))))
-  (handler-case
-      (let ((fw (%resolve-framework system-name framework))
-            (selective-requested-p (or test tests)))
-        (log-event :info "test.runner" "action" "run-tests" "system" system-name
-                   "framework" (string-downcase (symbol-name fw)) "test"
-                   (cond (test (princ-to-string test)) (tests "selected")
-                         (t "all")))
-        (let ((library (case fw (:rove "Rove") (:fiveam "FiveAM"))))
-          (cond
-            ((and library (not (find-package fw)))
-             (when selective-requested-p
-               (error
-                "Selective test execution with TEST/TESTS requires ~A for system ~A"
-                library system-name))
-             (log-event :warn "test.runner" "message"
-                        (format nil "~A not loaded, using ASDF fallback" library))
-             (run-asdf-fallback system-name))
-            (selective-requested-p
-             (backend-run-selected fw system-name test tests))
-            (t
-             (backend-run-system fw system-name)))))
-    (test-resolution-error (e)
-      (make-resolution-failure-result e system-name))))
+  (let ((root *project-root*)
+        (source-file nil))
+    (handler-case
+        (%call-with-load-lock
+         (lambda ()
+           (%ensure-system-loaded system-name)
+           (setf source-file (registered-system-source system-name))))
+      (simple-error (load-err)
+        (return-from run-tests
+          (make-load-failure-result system-name load-err))))
+    (add-system-source (%run-loaded-tests system-name framework test tests) source-file root)))

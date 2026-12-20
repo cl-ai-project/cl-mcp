@@ -423,6 +423,13 @@ Example workflow:
 Load an ASDF system with structured output and reload support. Preferred over
 `(ql:quickload ...)` or `(asdf:load-system ...)` via `repl-eval` for AI agents.
 
+If an installed copy has the same name as your project, call `load-system` on the
+**test system** (for example `widget/tests`) before running its tests. Compare
+`resolved_asd` with the absolute path of the expected definition. If they differ,
+check the project root and ASDF source registry before continuing. A nested project
+can lose to an already registered copy. Clearing FASLs does not change this choice.
+Check the path again in the test report because the runner reloads the system.
+
 Input:
 - `system` (string, required): ASDF system name (e.g., `"cl-mcp"`, `"my-project/tests"`)
 - `force` (boolean, default `true`): clear loaded state before loading to pick up file changes
@@ -537,6 +544,13 @@ Output fields:
 - `warning_details` (string|null): the messages of those warnings, one per line
 - `forced` (boolean, when loaded): whether force-reload was applied
 - `clear_fasls` (boolean, when loaded): whether `clear_fasls` was requested
+- `resolved_asd` gives the physical path of the requested system's definition when
+  available, including ordinary ASDF lookups. `asd_location` is `project` for a file
+  under the active root, `external` for one outside it, `no-root` when the session has
+  no root, or `unknown` when the path or its location could not be determined.
+  An external target is flagged in the summary even if it is intentional.
+  With MCP 2025-06-18 or later these fields and the summary also appear in
+  `structuredContent` after a successful load.
 - `auto_discovered_asd` (string, when it happened): the system was not known to ASDF, and this
   `.asd` under the project root was found and registered for it; the text says
   `Auto-registered …`
@@ -1763,6 +1777,10 @@ Notes:
 
 ## `run-tests`
 Run tests for a system and return structured results with pass/fail counts and failure details.
+
+After loading the target, the report includes the same `resolved_asd` and `asd_location`
+fields as `load-system`. They describe only the requested test system. The summary
+flags an external target without listing its dependencies.
 
 Clients using MCP 2025-06-18 or later receive the report in `structuredContent`, together with
 `summary`, the text summary itself: some clients (Claude Code among them) show `structuredContent`

@@ -1078,6 +1078,20 @@ Cleans up server and socket on exit. AUTHENTICATED selects post-auth tests."
           (ok (gethash "content" result)
               "result has content field"))))))
 
+(deftest worker-reports-the-loaded-system-definition
+  (with-handler-server (stream :authenticated t)
+    (let ((expected (uiop:native-namestring (truename (asdf:system-source-file "cl-mcp"))))
+          (params (make-hash-table :test 'equal)))
+      (loop for method in '("worker/load-system" "worker/run-tests")
+            for name in '("cl-mcp" "cl-mcp/tests/utils/strings-test")
+            for id from 300
+            do (setf (gethash "system" params) name)
+               (let* ((reply (%send-and-receive stream id method params))
+                      (result (%result-of reply)))
+                 (ok (equal expected (gethash "resolved_asd" result)))
+                 (ok (stringp (gethash "asd_location" result)))
+                 (ok (search expected (gethash "text" (elt (gethash "content" result) 0)))))))))
+
 (deftest worker-run-tests-requires-system
   (testing "worker/run-tests without system param returns error"
     (with-handler-server (stream :authenticated t)
