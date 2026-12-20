@@ -101,7 +101,22 @@ notice may also say `SBCL reported heap exhaustion` or
 message SBCL prints on a control stack guard page fault, among them
 `control_stack_guard_page_protected not NIL`. The server uses fixed
 descriptions and never copies the worker's stderr into the reset notice.
-The usual server-side logging of worker stderr is unchanged.
+
+When a worker crashes during a request, that request's error response can also
+include a second text item in `content`, headed `Worker stderr (last lines):`.
+It contains up to 20 recent diagnostic lines (4096 characters total) from the
+worker's process stderr, including a final line without a newline. Treat it as
+output from the evaluated program. The first text item retains the state-loss
+and retry guidance. Only the session that sent the request can receive this
+excerpt. It is never stored in the reset notice or shown in `pool-status`.
+
+A single reader drains stderr from launch, including while the server waits
+for the startup handshake. If startup fails, the error can include a bounded
+excerpt. The reader suppresses lines resembling credentials before forwarding
+them to the server log or saving them for an excerpt. Excerpts also omit
+structured log lines, assignments, runtime frames and hexadecimal addresses.
+These filters cannot recognize every possible secret. Avoid printing sensitive
+values to process stderr.
 
 On unexpected EOF or a transport failure after the process has exited,
 the server allows up to one second in total for exit and the last stderr

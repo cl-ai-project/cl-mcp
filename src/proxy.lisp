@@ -128,6 +128,7 @@ null an inline call would never have sent."
     ("CL-MCP/SRC/WORKER-CLIENT" . "WORKER-RPC")
     ("CL-MCP/SRC/WORKER-CLIENT" . "WORKER-CRASHED")
     ("CL-MCP/SRC/WORKER-CLIENT" . "WORKER-CRASHED-REASON")
+    ("CL-MCP/SRC/WORKER-CLIENT" . "WORKER-CRASH-STDERR")
     ("CL-MCP/SRC/WORKER-CLIENT" . "RPC-NOT-SENT")
     ("CL-MCP/SRC/WORKER-CLIENT" . "RPC-NOT-SENT-REASON")
     ("CL-MCP/SRC/WORKER-CLIENT" . "RPC-ANSWER-WITHDRAWN")
@@ -460,9 +461,19 @@ told here, once."
               (fail "Worker RPC timed out: the worker did not answer within its deadline, so the proxy stopped waiting for it and is stopping it."
                     :execution-unknown))
              (event
-              (fail (format nil "The worker running this request ~A."
-                            (describe-end))
-                    :execution-unknown))
+              (let ((result (fail (format nil "The worker running this request ~A."
+                                          (describe-end))
+                                  :execution-unknown))
+                    (tail (and (eq cause :crashed)
+                               (uiop:symbol-call :cl-mcp/src/worker-client
+                                                 :worker-crash-stderr worker session-id))))
+                ;; Keep the reset notice and retry advice separate from child output.
+                (when tail
+                  (setf (gethash "content" result)
+                        (concatenate 'vector (gethash "content" result)
+                                     (text-content (format nil "Worker stderr (last lines):~%~A"
+                                                           tail)))))
+                result))
              (t
               (fail (format nil "The worker running this request stopped unexpectedly~@[ (~A)~]."
                             reason)

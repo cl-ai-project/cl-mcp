@@ -1642,6 +1642,155 @@ before its death is recorded."
       (ok (not (search "heap exhaustion" text)))
       (ok (not (search "stopped unexpectedly" text))))))
 
+(defun %call-with-worker-launcher (script thunk)
+  "Run THUNK with SCRIPT in front of the real worker and capture its log."
+  (let* ((*project-root* (asdf:system-source-directory :cl-mcp))
+         (path (format nil "tests/tmp/worker-launch-~D-~D.sh" (sb-posix:getpid) (random 999999)))
+         (file (namestring (merge-pathnames path *project-root*)))
+         (program (if (cl-mcp/src/worker-client::%roswell-p)
+                      (cl-mcp/src/worker-client::%find-ros-path)
+                      (cl-mcp/src/worker-client::%find-sbcl-path)))
+         (log (make-string-output-stream))
+         (cl-mcp/src/log:*log-stream* log)
+         (bt:*default-special-bindings*
+           (acons 'cl-mcp/src/log:*log-stream* (list 'quote log) bt:*default-special-bindings*))
+         (cl-mcp/src/worker-client::*cached-ros-path* file)
+         (cl-mcp/src/worker-client::*cached-sbcl-path* file))
+    (unwind-protect
+         (progn
+           (fs-write-file path (format nil "#!/bin/sh~%~A~%exec ~A \"$@\"~%"
+                                       script (uiop:escape-sh-token program)))
+           (sb-posix:chmod file #o700)
+           (funcall thunk)
+           (get-output-stream-string log))
+      (ignore-errors (delete-file file)))))
+
+(deftest worker-drains-stderr-before-handshake
+  ;; More than a pipeful must pass before the launcher can even exec SBCL.
+  (let ((output
+          (%call-with-worker-launcher
+           "i=0
+while [ $i -lt 2048 ]; do
+  printf '%0127d\\n' $i >&2
+  i=$((i+1))
+done
+echo pre-handshake-marker >&2"
+           (lambda ()
+             (let* ((worker (cl-mcp/src/worker-client:spawn-worker))
+                    (params (make-hash-table :test 'equal))
+                    (reader (cl-mcp/src/worker-client::worker-stderr-thread worker)))
+               (unwind-protect
+                    (progn
+                      (setf (gethash "code" params) "(+ 20 22)")
+                      (let ((reply (cl-mcp/src/worker-client:worker-rpc
+                                    worker "worker/eval" params :timeout 10)))
+                        (ok (search "42" (gethash "text" (aref (gethash "content" reply) 0))))))
+                 (cl-mcp/src/worker-client:kill-worker worker))
+               (ok (not (bt:thread-alive-p reader))))))))
+    (ok (= 1 (%occurrences "pre-handshake-marker" output)))))
+
+(deftest worker-crash-returns-only-the-owning-call-stderr
+  (%call-with-worker-launcher
+   "echo startup-only >&2"
+   (lambda ()
+     (cl-mcp/src/proxy::%ensure-cached-bindings)
+     (let* ((session "worker-stderr-test")
+            (worker (cl-mcp/src/worker-client:spawn-worker))
+            (params (make-hash-table :test 'equal))
+            (cl-mcp/src/proxy::*current-session-id* session)
+            (cl-mcp/src/proxy::%cached-get-or-assign%
+              (lambda (id) (declare (ignore id)) worker)))
+       (declare (ignorable cl-mcp/src/proxy::%cached-get-or-assign%))
+       (unwind-protect
+            (progn
+              (setf (cl-mcp/src/worker-client:worker-session-id worker) session
+                    (cl-mcp/src/worker-client:worker-state worker) :bound
+                    (gethash "code" params)
+                    "(let ((s (sb-sys:make-fd-stream 2 :output t :auto-close nil)))
+                       (write-line \"old-marker\" s)
+                       (dotimes (i 30) (format s \"diagnostic line ~D~%\" i))
+                       (write-line \"Authorization: Bearer secret-value\" s)
+                       (write-line \"API_KEY=bad-value\" s)
+                       (write-line (uiop:getenv \"MCP_WORKER_SECRET\") s)
+                       (write-string \"GX10-REPRO-WORKER-STDERR-20261019-RohTgWI5\" s)
+                       (finish-output s)
+                       (sb-ext:exit :code 73 :abort t))")
+              (let* ((reply (cl-mcp/src/proxy:proxy-to-worker "stderr" "worker/eval" params))
+                     (content (gethash "content" reply))
+                     (text (gethash "text" (aref content 0)))
+                     (tail (and (= 2 (length content)) (gethash "text" (aref content 1)))))
+                (ok (gethash "isError" reply))
+                (ok (equal "execution-unknown" (gethash "execution_status" reply)))
+                (ok (search "exit code 73" text) text)
+                (ok (search "load-system" text))
+                (ok (not (search "GX10" text)))
+                (ok (and tail (search "GX10-REPRO-WORKER-STDERR-20261019-RohTgWI5" tail)))
+                (ok (and tail (search "diagnostic line 29" tail)))
+                (when tail
+                  (ok (< (length tail) 4200))
+                  (dolist (excluded '("startup-only" "old-marker" "secret-value" "bad-value"))
+                    (ok (not (search excluded tail))))
+                  (ok (not (cl-ppcre:scan "[a-fA-F0-9]{64}" tail)))))
+              (ok (null (cl-mcp/src/worker-client:worker-crash-stderr worker "other-session")))
+              (ok (null (cl-mcp/src/reset-events:claim-session-resets session))))
+         (cl-mcp/src/worker-client:kill-worker worker)
+         (cl-mcp/src/reset-events:discard-session-resets session))))))
+
+(deftest failed-worker-startup-drains-once
+  (dolist (mode '(:exit :timeout :cancel))
+    (let ((cl-mcp/src/worker-client::*worker-startup-timeout* (if (eq mode :cancel) 5 1))
+          (before (bt:all-threads)))
+      (let ((output
+              (%call-with-worker-launcher
+               (format nil "echo startup-diagnostic $$ >&2~%echo API_KEY=bad-value >&2~%~A"
+                       (if (eq mode :exit) "exit 1" "exec sleep 10"))
+               (lambda ()
+                 (if (eq mode :cancel)
+                     (let ((timer (sb-ext:make-timer (lambda () (throw 'cancel :cancelled))
+                                                     :thread (bt:current-thread))))
+                       (ok (eq :cancelled
+                               (catch 'cancel
+                                 (unwind-protect
+                                      (progn
+                                        (sb-ext:schedule-timer timer 1)
+                                        (cl-mcp/src/worker-client:spawn-worker))
+                                   (sb-ext:unschedule-timer timer))))))
+                     (let ((message
+                             (handler-case (cl-mcp/src/worker-client:spawn-worker)
+                               (worker-spawn-failed (c) (princ-to-string c)))))
+                       (ok (search "startup-diagnostic" message))
+                       (ok (not (search "bad-value" message)))
+                       (ok (search (if (eq mode :timeout) "timed out" "closed stdout")
+                                   message))))))))
+        (ok (= 1 (%occurrences "startup-diagnostic" output)))
+        (ok (not (search "bad-value" output)))
+        (let* ((marker "startup-diagnostic ")
+               (pos (search marker output))
+               (pid (and pos (parse-integer output :start (+ pos (length marker))
+                                                   :junk-allowed t))))
+          (ok (and pid (handler-case (progn (sb-posix:kill pid 0) nil)
+                         (sb-posix:syscall-error (e)
+                           (= sb-posix:esrch (sb-posix:syscall-errno e)))))))
+        (ok (not (find-if (lambda (thread)
+                            (uiop:string-prefix-p "worker-stderr-" (or (bt:thread-name thread) "")))
+                          (set-difference (bt:all-threads) before))))))))
+
+(deftest worker-stderr-excerpt-skips-oversize-lines-and-credentials
+  (let* ((worker (cl-mcp/src/worker-client:make-worker))
+         (log (make-string-output-stream))
+         (cl-mcp/src/log:*log-stream* log)
+         (input (format nil "~5000@A~%~A~%~A~%~A~%~A~%~A~%last line"
+                        "oversize-fragment"
+                        "Authorization: Bearer example" "password: example"
+                        "https://user:example@host" "sk-example12345678901234567890"
+                        (make-string 4096 :initial-element #\!))))
+    (cl-mcp/src/worker-client::%drain-worker-stderr worker (make-string-input-stream input))
+    (ok (equal "last line" (cl-mcp/src/worker-client::%stderr-excerpt worker)))
+    (let ((output (get-output-stream-string log)))
+      (ok (not (search "oversize-fragment" output)))
+      (ok (not (search "example" output)))
+      (ok (= 1 (%occurrences "last line" output))))))
+
 (deftest spawn-worker-includes-child-stderr-in-error
   (testing "spawn-worker surfaces child stderr in WORKER-SPAWN-FAILED message"
     (let ((rel-path (format nil "tests/tmp/cl-mcp-fake-sbcl-~A.sh"
