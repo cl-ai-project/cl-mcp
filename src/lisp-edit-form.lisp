@@ -1030,16 +1030,10 @@ as guaranteed arguments. Every additional #+ or #- can cost one more form."
         (when (eq node target)
           (return (first pending)))))))
 
-(defun %preserves-conditional-argument-p (original target replacement)
-  "True if REPLACEMENT supplies a form with TARGET's same feature expressions.
-Compare their exact spelling, ignoring comments and gaps between expressions."
-  (flet ((expressions (text start)
-           (loop for (from . to) in (nth-value 1 (%feature-prefix-end text start))
-                 collect (subseq text from to))))
-    (let ((start (%form-start replacement)))
-      (and start
-           (equal (expressions replacement start)
-                  (expressions original (cst-node-start target)))))))
+(defun %conditional-expressions (text start)
+  "Return the exact feature expressions, ignoring gaps and comments between them."
+  (loop for (from . to) in (nth-value 1 (%feature-prefix-end text start))
+        collect (subseq text from to)))
 
 (defun %check-conditional-argument (text nodes target operation spliced inactive-feature)
   "Refuse to remove or redirect the argument of a stacked reader conditional."
@@ -1053,10 +1047,31 @@ Compare their exact spelling, ignoring comments and gaps between expressions."
           (error "Cannot ~(~A~) at line ~D: the argument of the stacked reader conditional ~A ~
                   may include another form. Separate the stacked conditionals first."
                  operation (cst-node-start-line target) inactive-feature)))))
-  (unless (case operation
-            (:replace (%preserves-conditional-argument-p text target spliced))
-            ((:insert-before :insert-after) (null (%form-start spliced))))
-    (let ((conditional (%pending-conditional text nodes target (eq operation :insert-after))))
+  (let* ((wrapper (%target-wrapper-body nodes target))
+         (siblings (if wrapper (cst-node-children wrapper) nodes))
+         (start (and spliced (%form-start spliced))))
+    (case operation
+      ((:replace :delete)
+       (let ((before (%conditional-expressions text (cst-node-start target)))
+             (after (and start (%conditional-expressions spliced start))))
+         ;; A body-only edit keeps both the preceding and following arguments.
+         (when (and start (equal before after))
+           (return-from %check-conditional-argument))
+         ;; A new stack can take the next sibling or leave the reader at EOF.
+         ;; Removing an old stack can expose a previously skipped sibling.
+         (when (or (rest after)
+                   (and (rest before)
+                        (some (lambda (node)
+                                (or (eq (cst-node-kind node) :expr)
+                                    (%skipped-feature-node-p node)))
+                              (cdr (member target siblings)))))
+           (error "Cannot ~(~A~) at line ~D: changing the stacked reader conditional ~
+                   ~{~A~^ ~} could change which form supplies its argument. Keep the feature ~
+                   expressions or separate the stacked conditionals first."
+                  operation (cst-node-start-line target) (if (rest after) after before)))))
+      ((:insert-before :insert-after)
+       (unless start (return-from %check-conditional-argument))))
+    (let ((conditional (%pending-conditional text siblings target (eq operation :insert-after))))
       (when conditional
         (error "Cannot ~(~A~) at line ~D: the stacked reader conditional ~A on line ~D ~
                 could lose its argument or consume a different form. Keep the form and its ~
@@ -1495,8 +1510,10 @@ form for them.  CONTENT's own expressions are set aside while its form is
 validated (%SPLIT-FEATURE-PREFIX), so a condition false in this process is
 accepted, and put back in front of it. Edits that could remove or redirect
 the argument of a stacked reader conditional are refused in both preview
-and apply. This includes deleting or replacing an inactive target when its
-source range may also contain a sibling.
+and apply, at top level and among siblings inside a wrapper. A replacement
+cannot introduce a new stack of expressions, even at EOF. When another form
+follows, an existing stack must be kept. A skipped target whose source range
+may contain a sibling cannot be replaced or deleted.
 
 A replace by the form already there changes nothing, normalized spacing
 included.

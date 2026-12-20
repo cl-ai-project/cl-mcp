@@ -503,10 +503,61 @@ text and LISP-EDIT-FORM's ninth value, the feature expressions it kept."
                               :dry-run dry-run)
               (ok (equalp (if dry-run before after) (file-octets path))))
             (ok (eql 3 (%fresh-definition-value path "LAST-ONE" *features*)))
+            ;; With :optional, deleting the prefix would expose LAST-ONE.
+            (ok (rove:signals (lisp-edit-form :file-path path :form-type "defun"
+                                              :form-name "alt2" :operation "delete")))
+            (ok (equalp after (file-octets path)))))
+        (with-octet-file "tests/tmp/edit-skipped-target.lisp" (octets prefix "(defun alt2 () 4)")
+          (lambda (path)
             (lisp-edit-form :file-path path :form-type "defun" :form-name "alt2"
                             :operation "delete")
-            (ok (not (search "alt2" (fs-read-file path))))
-            (ok (eql 3 (%fresh-definition-value path "LAST-ONE" *features*)))))))))
+            (ok (not (search "alt2" (fs-read-file path))))))))))
+
+(deftest lisp-edit-form-protects-the-argument-after-a-changed-conditional
+  (let ((*features* (set-difference *features* '(:x :y))))
+    (flet ((refuse (prefix replacement &key wrapped (name "alt") (expected "#+sbcl"))
+             (let ((source (format nil "~A~A (defun alt () 0)~%;; next~%~
+                                        (defun target () 42)~%(defun tail () 1)~A~%"
+                                   (if wrapped "(progn " "") prefix (if wrapped ")" ""))))
+               (with-octet-file "tests/tmp/edit-conditional-prefix.lisp" (octets source)
+                 (lambda (path)
+                   ;; Wrapper lookup needs the CST's child nodes.
+                   (dolist (readtable (if wrapped '(nil) '(nil :standard)))
+                     (dolist (dry-run '(t nil))
+                       (let ((message
+                               (handler-case
+                                   (progn
+                                     (lisp-edit-form :file-path path :form-type "defun"
+                                                     :form-name name :readtable readtable
+                                                     :operation (if replacement "replace" "delete")
+                                                     :content replacement :dry-run dry-run)
+                                     nil)
+                                 (error (e) (princ-to-string e)))))
+                         (ok (and message (search expected message) (search "argument" message)))
+                         (ok (equalp (octets source) (file-octets path))))))
+                   (ok (eql 42 (%fresh-definition-value path "TARGET" *features*)))
+                   (let ((other (remove :sbcl *features*)))
+                     (ok (eql 1 (%fresh-definition-value path "TAIL" other)))
+                     (when (equal prefix "#+sbcl #+x")
+                       (ok (null (%fresh-definition-value path "TARGET" other))))))))))
+      (testing "adding, changing or dropping a condition changes the next form's visibility"
+        (dolist (replacement '("#+sbcl #+x #+y (defun alt () 1)" "#+x (defun alt () 1)"
+                               "#+sbcl #-y (defun alt () 1)" ";; removed" nil))
+          (refuse "#+sbcl #+x" replacement))
+        (refuse "" ";; added
+#-x #| gap |# #+y (defun alt () 1)" :expected "#-x"))
+      (testing "a new stack can also strand the outer reader at EOF"
+        (with-octet-file "tests/tmp/edit-conditional-prefix.lisp" (octets "(defun alt () 0)")
+          (lambda (path)
+            (dolist (dry-run '(t nil))
+              (ok (rove:signals
+                   (lisp-edit-form :file-path path :form-type "defun" :form-name "alt"
+                                   :operation "replace" :dry-run dry-run
+                                   :content "#+sbcl #+x (defun alt () 1)")))
+              (ok (equalp (octets "(defun alt () 0)") (file-octets path)))))))
+      (testing "the same check applies between siblings in a wrapper"
+        (refuse "#+sbcl #+sbcl" nil :wrapped t :name "target")
+        (refuse "#+sbcl" "#+sbcl #+x (defun alt () 1)" :wrapped t)))))
 
 (deftest lisp-edit-form-allows-safe-edits-after-reader-conditionals
   (let* ((crlf (format nil "~C~%" #\Return))
