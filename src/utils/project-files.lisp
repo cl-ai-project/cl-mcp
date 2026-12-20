@@ -5,11 +5,13 @@
   (:import-from #:cl-mcp/src/project-root
                 #:*project-root*)
   (:import-from #:cl-mcp/src/utils/paths
-                #:path-inside-p)
+                #:path-inside-p #:native-path-namestring)
   (:shadowing-import-from #:cl-mcp/src/utils/file-discovery
                           #:root-ignore-patterns
                           #:path-ignored-p)
-  (:export #:project-file-predicate
+  (:export #:registered-system-source
+           #:add-system-source
+           #:project-file-predicate
            #:project-ignored-predicate
            #:vendored-project-path-p))
 
@@ -19,6 +21,31 @@
   "Return DESIGNATOR, a pathname or namestring, as an absolute pathname, or NIL."
   (let ((path (and designator (ignore-errors (pathname designator)))))
     (and path (uiop:absolute-pathname-p path) path)))
+
+(defun registered-system-source (system-name)
+  "Snapshot the loaded target's definition while still holding the ASDF load lock.
+Do not start a new search or load another .asd just to report a path."
+  (let* ((system (asdf:registered-system system-name))
+         (file (and system (asdf:system-source-file system)))
+         ;; Before ASDF 3.3.2 only the primary had a source file.
+         (parent (and (null file) (typep system 'asdf:package-inferred-system)
+                      (asdf:registered-system (asdf:primary-system-name system-name))))
+         (source (or file (and parent (asdf:system-source-file parent)))))
+    (when source (ignore-errors (truename source)))))
+
+(defun add-system-source (result file root)
+  "Record the resolved ASDF definition FILE and its relation to ROOT in RESULT.
+Compare physical paths, independently of ignore rules and vendoring."
+  (let ((directory (and root (ignore-errors (truename root)))))
+    (when file
+      (setf (gethash "resolved_asd" result) (native-path-namestring file)))
+    (setf (gethash "asd_location" result)
+          (cond ((null file) "unknown")
+                ((null root) "no-root")
+                ((null directory) "unknown")
+                ((path-inside-p file directory) "project")
+                (t "external"))))
+  result)
 
 (defun vendored-project-path-p (path root)
   "Return true when PATH is in a .qlot directory below ROOT.

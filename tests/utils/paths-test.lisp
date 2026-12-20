@@ -13,6 +13,7 @@
                 #:deftest #:testing #:ok)
   (:import-from #:cl-mcp/src/project-root
                 #:*project-root*)
+  (:import-from #:cl-mcp/src/utils/sanitize #:sanitize-error-message)
   (:import-from #:cl-mcp/src/utils/paths
                 #:path-inside-p
                 #:canonical-path
@@ -20,6 +21,7 @@
                 #:ensure-write-path
                 #:resolve-path-in-project
                 #:resolve-readable-path
+                #:resolve-readable-tree
                 #:broad-root-p
                 #:native-path-namestring
                 #:normalize-path-for-display))
@@ -63,6 +65,15 @@
      (let* ((alt-base #P"/var/tmp/")
             (abs (canonical-path "x" :relative-to alt-base)))
        (ok (path-inside-p abs alt-base)))))))
+
+(deftest missing-search-root-reports-the-path
+  (call-with-temp-project-root
+   (lambda (root)
+     (let ((*project-root* (merge-pathnames "gone/" root)))
+       (let ((message (handler-case (progn (resolve-readable-tree nil) nil)
+                        (error (e) (princ-to-string e)))))
+         (ok (and message (search "Path does not exist" message)))
+         (ok (and message (search "gone" message))))))))
 
 (deftest allowed-read-path-accepts-project-files
  (testing "files inside the project root are allowed"
@@ -255,7 +266,7 @@
     (let* ((*project-root* nil)
            (message (handler-case (progn (cl-mcp/src/utils/paths:ensure-project-root) nil)
                       (error (e) (princ-to-string e))))
-           (shown (cl-mcp/src/utils/sanitize:sanitize-error-message
+           (shown (sanitize-error-message
                    (format nil "Internal error during fs-get-project-info: ~A" message))))
       (ok (search "Project root is not set" shown))
       (ok (search "fs-set-project-root" shown))

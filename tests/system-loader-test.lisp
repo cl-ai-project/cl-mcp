@@ -1919,6 +1919,31 @@ one: COMPILE-FAILED when the error was the compiler's verdict on a file."
     (ok (null (position #\Newline message))
         (format nil "one line: ~S" message))))
 
+(deftest fasl-source-directory-distinguishes-inferred-and-explicit-children
+  (let* ((name (format nil "fasl-owner-~D" (random 1000000000)))
+         (child (concatenate 'string name "/sub"))
+         (file (merge-pathnames (format nil "~A.asd" name) (uiop:temporary-directory)))
+         (other (merge-pathnames "sub/explicit.asd" (uiop:temporary-directory))))
+    (flet ((check (class path expected-file owner)
+             (asdf:clear-system child)
+             (asdf/system-registry:register-system
+              (make-instance class :name child :source-file path))
+             (multiple-value-bind (dir from)
+                 (cl-mcp/src/utils/fasls:fasl-source-directory child)
+               (ok (equal (uiop:pathname-directory-pathname expected-file) dir))
+               (ok (equal owner from)))))
+      (unwind-protect
+           (progn
+             (asdf/system-registry:register-system
+              (make-instance 'asdf:package-inferred-system :name name :source-file file))
+             ;; Older ASDF has no source file for the inferred child.
+             (check 'asdf:package-inferred-system nil file name)
+             (check 'asdf:package-inferred-system file file name)
+             (check 'asdf:system file file child)
+             (check 'asdf:system other other child))
+        (asdf:clear-system child)
+        (asdf:clear-system name)))))
+
 (deftest load-system-clear-fasls-on-a-subsystem-clears-its-primary
   (testing "clear_fasls given a package-inferred subsystem recompiles its dependencies (#167)"
     ;; A subsystem such as fixture/src/contracts shares its primary system's
@@ -1967,8 +1992,11 @@ one: COMPILE-FAILED when the error was the compiler's verdict on a file."
                (asdf:clear-system subsystem)
                (let ((ht (load-system subsystem :clear-fasls t)))
                  (ok (string= "loaded" (gethash "status" ht)))
-                 (ok (plusp (gethash "fasls_deleted" ht 0))
-                     "the FASLs of the tree were deleted")
+                 (ok (= 2 (gethash "fasls_deleted" ht 0))
+                     "both the target and its imported implementation were recompiled")
+                 (ok (equal (uiop:native-namestring
+                             (truename (merge-pathnames (format nil "~A.asd" name) dir)))
+                            (gethash "resolved_asd" ht)))
                  (ok (equal name (gethash "fasls_cleared_from" ht))
                      "from the primary system's directory")
                  (ok (search "clear_fasls: deleted"

@@ -80,6 +80,7 @@ The result's own fields keep everything."
 
 (define-tool "run-tests"
   :description "Run tests for a system and return structured results.
+Check resolved_asd and asd_location to confirm which copy of the test system ran.
 
 The system is reloaded from disk first, so no load-system is needed after an
 edit, and test/tests names resolve against the freshly loaded packages.  The

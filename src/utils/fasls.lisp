@@ -27,19 +27,21 @@
 (in-package #:cl-mcp/src/utils/fasls)
 
 (defun fasl-source-directory (system-name)
-  "Return (values DIRECTORY SYSTEM): the source directory whose cached fasls
-belong to SYSTEM-NAME, and the system it is the directory of.  A package-inferred
-subsystem such as \"my-app/src/contracts\" has no source directory of its own, so
-its primary system's (\"my-app\") is used: that directory holds every fasl in the
-tree, the subsystem's dependencies included.  NIL when neither is known."
-  (flet ((source-dir-of (name)
-           (let ((system (ignore-errors (asdf:find-system name nil))))
-             (and system (asdf:system-source-directory system)))))
-    (let* ((primary (asdf:primary-system-name system-name))
-           (owner (cond ((source-dir-of system-name) system-name)
-                        ((and (string/= primary system-name) (source-dir-of primary))
-                         primary))))
-      (values (and owner (source-dir-of owner)) owner))))
+  "Return the directory of SYSTEM-NAME's FASLs and the system that owns it.
+An inferred child may have no source directory or inherit its primary's
+directory, depending on ASDF. Both cases describe the same cache."
+  (let* ((primary (asdf:primary-system-name system-name))
+         (system (ignore-errors (asdf:find-system system-name nil)))
+         (dir (and system (asdf:system-source-directory system)))
+         (parent (and (string/= system-name primary)
+                      (or (null dir) (typep system 'asdf:package-inferred-system))
+                      (or (asdf:registered-system primary)
+                          (ignore-errors (asdf:find-system primary nil)))))
+         (parent-dir (and parent (asdf:system-source-directory parent))))
+    (cond ((and parent-dir (or (null dir) (equal dir parent-dir)))
+           (values parent-dir primary))
+          (dir (values dir system-name))
+          (t (values nil nil)))))
 
 (defun %project-systems (system-name)
   "Return the registered systems of SYSTEM-NAME's project: its primary system and

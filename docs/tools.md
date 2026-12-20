@@ -423,6 +423,13 @@ Example workflow:
 Load an ASDF system with structured output and reload support. Preferred over
 `(ql:quickload ...)` or `(asdf:load-system ...)` via `repl-eval` for AI agents.
 
+If an installed copy has the same name as your project, call `load-system` on the
+**test system** (for example `widget/tests`) before running its tests. Compare
+`resolved_asd` with the absolute path of the expected definition. If they differ,
+check the project root and ASDF source registry before continuing. A nested project
+can lose to an already registered copy. Clearing FASLs does not change this choice.
+Check the path again in the test report because the runner reloads the system.
+
 Input:
 - `system` (string, required): ASDF system name (e.g., `"cl-mcp"`, `"my-project/tests"`)
 - `force` (boolean, default `true`): clear loaded state before loading to pick up file changes
@@ -537,6 +544,13 @@ Output fields:
 - `warning_details` (string|null): the messages of those warnings, one per line
 - `forced` (boolean, when loaded): whether force-reload was applied
 - `clear_fasls` (boolean, when loaded): whether `clear_fasls` was requested
+- `resolved_asd` gives the physical path of the requested system's definition when
+  available, including ordinary ASDF lookups. `asd_location` is `project` for a file
+  under the active root, `external` for one outside it, `no-root` when the session has
+  no root, or `unknown` when the path or its location could not be determined.
+  An external target is flagged in the summary even if it is intentional.
+  With MCP 2025-06-18 or later every successful load includes these fields and
+  the summary in `structuredContent`. Clients that prefer it may display JSON.
 - `auto_discovered_asd` (string, when it happened): the system was not known to ASDF, and this
   `.asd` under the project root was found and registered for it; the text says
   `Auto-registered …`
@@ -1348,24 +1362,36 @@ Input:
 - `include_form` (boolean, default `false`): attach each form's full text; a form longer than
   2000 characters is cut to the lines within five of the hit plus its first and last two lines,
   with `...` marking the gaps.
-- `timeout_seconds` (positive number, default `15`): stop the search after this long and
-  return the hits found until then. The search runs in the parent, and over stdio nothing else
+- `timeout_seconds` (positive number, default `15`): the timer starts after file
+  discovery and read permission checks. Return the hits found before it expires.
+  The search runs in the parent, and over stdio nothing else
   is answered meanwhile, so a pattern that backtracks without end — a nested repetition such
   as `(a*)*` against a long run of `a`s — is cut off rather than holding the server. The
   deadline is taken during a regex match, mid-line included, and only there: reading a file
   or listing a directory runs to its end, so nothing is cut out of a system call. Hits found
   before it are kept, those of the file it struck included.
 
-Files searched: regular files named `.lisp`, `.asd` and `.ros` (a FIFO or a device so named
-is skipped, symbolic links followed). The `.gitignore` of the search root (only that one)
-is honoured as git reads it: `*`, `?`, `**`, `[...]` and `[!...]` classes, `\` escapes, a
-leading or middle `/` anchoring to the root, a trailing `/` for directories only, and `!` lines
-taking a path back in, the last matching line deciding. A pattern matches whole path
-components (`build` does not skip `src/rebuild.lisp`), and a file under a directory left out
-stays out whatever follows, as in git. `.git/` is always skipped. Because only the root's own
-`.gitignore` applies, a directory that the project's `.gitignore` excludes is still searched
-when you pass it as `path`. A hit on a
-line outside every top-level form (a comment between forms) is dropped.
+The search reads regular `.lisp`, `.asd` and `.ros` files and skips FIFOs and devices.
+It follows symbolic links to files and directories only when the resolved target is
+under the project root or a registered ASDF system's source directory. The search
+determines those roots once per request. It drops hits outside top-level forms,
+such as comments between definitions.
+
+Starting at the search root, each directory's `.gitignore` applies relative to that
+directory. The search walks ordinary directories before following directory links.
+If it reaches `src/` directly, rules inherited through a link such as `docs/src`
+cannot hide files in `src/` or bring back excluded ones. For directories reached
+only through links, the first link followed supplies the path for inherited rules.
+For example, `link/hidden.lisp` applies when `link` is the only route to `real/`.
+
+The search skips symlinked `.gitignore` files and ignore files outside the search
+root. The last matching rule in the nearest applicable file wins. Patterns support
+`*`, `?`, `**`, `[...]` and `[!...]` classes, `\` escapes, a leading or middle `/`
+anchoring a pattern to its directory, a trailing `/` for directories only,
+and `!` to include a path again. Patterns match whole components (`build` does not
+skip `src/rebuild.lisp`). The search prunes excluded directories and skips `.git/`.
+Passing an excluded directory as `path` starts the search there, outside the scope
+of its ancestors' ignore rules.
 
 Output:
 - `content`: `N matches for "PATTERN"[ in PATH]:` (`1 match for` when there is one), then one
@@ -1373,8 +1399,9 @@ Output:
   `FILE:LINE [FORM-TYPE] SIGNATURE`, then any `NOTE` lines. A form with no signature (a test, a
   top-level call) shows its name and then `| ` and the line that matched.
 - `matches` (array), one entry per (file, form), with:
-  - `file`: relative to the project root, not to `path`, so a file under the root can be passed
-    straight to `lisp-read-file`. A file outside the root is printed absolute (see
+  - `file` identifies the resolved target even when reached through a symbolic link.
+    It is relative to the project root for files inside it and absolute for files
+    outside it. Pass it straight to `lisp-read-file` (see
     [Paths cl-mcp prints](#paths-cl-mcp-prints))
   - `line`, `match`: the first hit; `match_lines`: every hit in the form, as `{line, match}`
   - `package`: from the last `in-package` above the hit, upper-cased (`"UNKNOWN"` if none)
@@ -1388,6 +1415,11 @@ Output:
 - `count` (entries), `limited` (the raw hit count reached `limit`), `timed_out` (the search
   was stopped by `timeout_seconds`; the text then ends with `Search stopped after N seconds`),
   and `notes` (array, when present).
+- `skipped_paths` counts candidates that fail the read check, including those that
+  disappear between enumeration and the check. A rejected directory counts once.
+  Broken links filtered out during enumeration do not count. Each resolved file
+  and directory is searched at most once, even through multiple symbolic links.
+  Invalid UTF-8 is decoded with replacement characters so the rest stays searchable.
 
 A file that does not parse is still searched: a form left open to the end of the file
 swallows the rest of it, so each hit inside it gets an entry of its own, attributed to that
@@ -1759,6 +1791,10 @@ Notes:
 
 ## `run-tests`
 Run tests for a system and return structured results with pass/fail counts and failure details.
+
+After loading the target, the report includes the same `resolved_asd` and `asd_location`
+fields as `load-system`. They describe only the requested test system. The summary
+flags an external target without listing its dependencies.
 
 Clients using MCP 2025-06-18 or later receive the report in `structuredContent`, together with
 `summary`, the text summary itself: some clients (Claude Code among them) show `structuredContent`

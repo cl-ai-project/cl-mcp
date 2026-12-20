@@ -668,6 +668,16 @@ NIL when it names none."
         ((equal text "missing-system") :missing-system)
         ((equal text "defconstant") :defconstant)))
 
+(defun %write-system-source (stream report)
+  "Show the requested target's .asd, drawing attention to an external copy."
+  (let ((path (gethash "resolved_asd" report))
+        (location (gethash "asd_location" report)))
+    (cond (path
+           (format stream "~&ASDF definition: ~A~:[~; (outside the project root)~]"
+                   path (equal location "external")))
+          ((equal location "unknown")
+           (format stream "~&ASDF definition: unavailable")))))
+
 (defun build-load-system-response (system ht)
   "Build the standard load-system response with summary text.
 HT is the hash-table returned by load-system core.  Adds a content
@@ -700,6 +710,7 @@ something else, and no warning is blamed for it."
                              (%load-warning-count-text (length full) (length style))))
                     ((plusp wc)
                      (format s " (~D warning~:P)" wc))))
+                (%write-system-source s ht)
                 (multiple-value-bind (deleted presentp)
                     (gethash "fasls_deleted" ht)
                   (when presentp
@@ -1161,6 +1172,8 @@ Raw stdout/stderr are kept in structured fields only (not in content text)."
             (format s "Passed: ~D, Failed: ~D~@[, Pending: ~D~]~%" passed
                     failed (when (plusp pending) pending))
             (format s "Duration: ~Dms~%" duration)
+            (%write-system-source s test-result)
+            (fresh-line s)
             ;; A skip is what a pass must not hide: list each test that
             ;; skipped anything, with the reasons it gave.
             (when (plusp (length skipped-tests))
@@ -1230,7 +1243,7 @@ Raw stdout/stderr are kept in structured fields only (not in content text)."
                     "duration_ms" duration "failed_tests" failed-tests-vector)))
       (dolist (field '("success" "stdout" "stderr" "debug_output" "passed_tests"
                        "counts_available" "skipped_tests" "unreached_tests"
-                       "suites_outside_root" "warning_records"))
+                       "suites_outside_root" "warning_records" "resolved_asd" "asd_location"))
         (multiple-value-bind (value presentp)
             (gethash field test-result)
           (when presentp (setf (gethash field response) value))))

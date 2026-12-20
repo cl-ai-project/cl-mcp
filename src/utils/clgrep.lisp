@@ -535,7 +535,10 @@ Returns an alist like extract-toplevel-form, or NIL."
    searches the spans in source order."
   (let ((results nil))
     (handler-case
-     (let ((content (or content (uiop/stream:read-file-string filepath)))
+     (let ((content (or content
+                         (uiop/stream:read-file-string
+                          filepath :external-format
+                          '(:utf-8 :replacement #\Replacement_Character))))
            (scanner
             (if case-insensitive
                 (cl-ppcre:create-scanner pattern :case-insensitive-mode t)
@@ -630,12 +633,15 @@ It runs inside the request's cancellable search and shares its result limit and 
   "Absolute INTERNAL-REAL-TIME deadline of the current search, or NIL for no timeout.")
 
 (defun semantic-grep (root-directory pattern &key (recursive t) case-insensitive form-types
-                                                  (include-form t) limit timeout-seconds)
+                                                  (include-form t) limit timeout-seconds
+                                                  resolve-path)
   "Search for PATTERN across all Lisp files in ROOT-DIRECTORY.
    Return two values: the results, and true when TIMEOUT-SECONDS ran out
    first, in which case the results are those collected until then.
 
    Keyword arguments:
+     :resolve-path     - Function of an entry and its resolved parent returning a
+                         readable target, or NIL to skip it.
      :recursive        - If true (default), search subdirectories recursively
      :case-insensitive - If true, perform case-insensitive matching
      :form-types       - List of form types to include (e.g., '(\"defun\" \"defmethod\"))
@@ -643,8 +649,8 @@ It runs inside the request's cancellable search and shares its result limit and 
      :include-form     - If true (default), include full form text in results.
                          Set to NIL to omit :form field (saves tokens).
      :limit            - Maximum number of results to return. If NIL, return all.
-     :timeout-seconds  - Stop the search after this many seconds, wherever it
-                         is (a regex can backtrack for minutes on one line).
+     :timeout-seconds  - Limit searching to this many seconds after file discovery
+                         (a regex can backtrack for minutes on one line).
                          If NIL, no deadline.
 
    Returns a list of alists, each containing:
@@ -677,15 +683,20 @@ It runs inside the request's cancellable search and shares its result limit and 
   (handler-case (cl-ppcre:create-scanner pattern)
     (cl-ppcre:ppcre-syntax-error (e)
       (error "Invalid regex pattern ~S: ~A" pattern e)))
-  (let ((*search-deadline* (when timeout-seconds
+  ;; Defer cancellation across directory operations and start the timer only
+  ;; after discovery. The resolver uses the read roots captured before the walk.
+  (let ((files (sb-sys:without-interrupts
+                 (cl-mcp/src/utils/file-discovery:collect-target-files
+                  root-directory :recursive recursive :resolve-path resolve-path
+                  :additional-file-p *file-search-provider*)))
+        (*search-deadline* (when timeout-seconds
                              (+ (get-internal-real-time)
                                 (ceiling (* timeout-seconds internal-time-units-per-second)))))
         (all-results nil)
         (count 0)
         (timed-out nil))
     (flet ((search-files ()
-             (dolist (file (collect-target-files root-directory :recursive recursive
-                                                 :additional-file-p *file-search-provider*))
+             (dolist (file files)
                (when (and limit (>= count limit))
                  (return))
                (let ((searcher (and *file-search-provider* (funcall *file-search-provider* file))))

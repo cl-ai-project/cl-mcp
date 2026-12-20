@@ -10,6 +10,9 @@
   (:import-from #:cl-mcp/src/utils/request-debugger-boundary
                 #:request-debugger-escape-error-p
                 #:request-debugger-escape-error-display-text)
+  (:import-from #:cl-mcp/src/project-root #:*project-root*)
+  (:import-from #:cl-mcp/src/utils/project-files
+                #:registered-system-source #:add-system-source)
   (:import-from #:cl-mcp/src/log
                 #:log-event)
   (:import-from #:cl-mcp/src/tools/helpers
@@ -309,6 +312,7 @@ registering it."
          (start-time (get-internal-real-time))
          (in-project (%in-project-predicate system-name))
          ;; Set by the load thread; read after it has been joined.
+         (source-file nil)
          (fasls-deleted nil)
          (fasls-cleared-from nil)
          (same-second-deleted nil)
@@ -367,7 +371,8 @@ registering it."
                       ;; would also recompile warm .qlot components.
                       (%call-with-suppressed-output
                        (lambda ()
-                         (asdf:load-system system-name))
+                         (multiple-value-prog1 (asdf:load-system system-name)
+                           (setf source-file (registered-system-source system-name))))
                        :on-unwind (lambda (stderr records)
                                     (setf unwound-stderr stderr
                                           unwound-records records))
@@ -472,6 +477,7 @@ registering it."
                 &optional compiler-stderr warning-records)
                result-list
              (declare (ignore load-result compiler-stderr))
+             (add-system-source ht source-file *project-root*)
              (setf (gethash "status" ht) "loaded")
              (setf (gethash "duration_ms" ht) elapsed-ms)
              (setf (gethash "forced" ht) force)

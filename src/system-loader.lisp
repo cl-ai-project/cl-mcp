@@ -8,6 +8,7 @@
 
 (defpackage #:cl-mcp/src/system-loader
   (:use #:cl)
+  (:import-from #:cl-mcp/src/state #:protocol-version)
   (:import-from #:cl-mcp/src/system-loader-core
                 #:load-system)
   (:import-from #:cl-mcp/src/tools/helpers
@@ -26,6 +27,18 @@
 (defvar *coalton-load-profile* nil
   "Authorized Coalton profile for this explicit load request.")
 
+(defun %publish-load-source (reply version)
+  "Publish the source with its full summary on clients supporting structuredContent."
+  (let ((report (gethash "result" reply)))
+    (when (and version (string>= version "2025-06-18") (hash-table-p report)
+               (gethash "asd_location" report))
+      (let ((data (make-ht "summary" (gethash "text" (aref (gethash "content" report) 0)))))
+        (dolist (key '("system" "status" "resolved_asd" "asd_location" "warnings" "duration_ms"))
+          (multiple-value-bind (value present) (gethash key report)
+            (when present (setf (gethash key data) value))))
+        (setf (gethash "structuredContent" report) data))))
+  reply)
+
 (define-tool "load-system"
   :description
   "Load an ASDF system with structured output and reload support.
@@ -40,6 +53,7 @@ PREREQUISITE: The system must be findable by ASDF (registered via
 asdf:load-asd or on the ASDF source registry / Quicklisp search paths). When it
 is not, a matching <name>.asd under the project root is found, registered and
 loaded (the response then carries auto_discovered_asd).
+Check resolved_asd and asd_location before testing a project with an installed namesake.
 
 force=true clears ASDF's loaded state, but ASDF still recompiles only the files
 it judges stale by their timestamps (one-second resolution).  A file of the
@@ -121,19 +135,21 @@ load, including package-inferred subsystems. Vendored dependency FASLs are retai
       (error 'arg-validation-error
              :arg-name "timeout_seconds"
              :message "timeout_seconds must be a positive number"))
-    (with-proxy-dispatch (id "worker/load-system"
-                             (let ((params (make-ht "system" system
-                                                    "force" force
-                                                    "clear_fasls" clear-fasls
-                                                    "dependency_warnings" dependency-warnings
-                                                    "timeout_seconds" timeout-seconds)))
-                               (when *coalton-load-profile*
-                                 (setf (gethash "_coalton_profile" params)
-                                       *coalton-load-profile*))
-                               params))
-      (let ((ht (load-system system
-                             :force force
-                             :clear-fasls clear-fasls
-                             :dependency-warnings dependency-warnings
-                             :timeout-seconds (or timeout-seconds 120))))
-        (result id (build-load-system-response system ht))))))
+    (%publish-load-source
+     (with-proxy-dispatch (id "worker/load-system"
+                              (let ((params (make-ht "system" system
+                                                     "force" force
+                                                     "clear_fasls" clear-fasls
+                                                     "dependency_warnings" dependency-warnings
+                                                     "timeout_seconds" timeout-seconds)))
+                                (when *coalton-load-profile*
+                                  (setf (gethash "_coalton_profile" params)
+                                        *coalton-load-profile*))
+                                params))
+       (let ((ht (load-system system
+                              :force force
+                              :clear-fasls clear-fasls
+                              :dependency-warnings dependency-warnings
+                              :timeout-seconds (or timeout-seconds 120))))
+         (result id (build-load-system-response system ht))))
+     (protocol-version state))))

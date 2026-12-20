@@ -15,7 +15,7 @@
   (:import-from #:cl-mcp/src/project-root
                 #:*project-root*)
   (:import-from #:cl-mcp/src/utils/paths
-                #:allowed-read-path)
+                #:allowed-read-path #:resolve-readable-tree #:path-inside-p)
   (:import-from #:cl-mcp/specs/path-fixtures
                 #:read-fixture-scratch
                 #:read-fixture-system-name
@@ -23,7 +23,7 @@
                 #:read-fixture-root
                 #:with-read-fixture
                 #:region-native
-                #:place-native
+                #:place-native #:access-argument #:call-denied-p
                 #:fixture-symlink
                 #:fixture-asd-native
                 #:register-dependency
@@ -277,6 +277,34 @@
         (dolist (target names)
           (ok (both-allow-as-p fixture target :relative :must-exist nil)
               (format nil "alias ~S" target)))))))
+
+(deftest readable-tree-agrees-with-single-path-reads
+  (let* ((project (place :project '("src") "local" "lisp"))
+         (dependency (place :dependency '("lib") "dep" "lisp"))
+         (outside (place :outside '("x[1]") "other" "lisp"))
+         (places (list project dependency outside (place :project-other '())))
+         (links (list (link :project :file "link-a" dependency)
+                      (link :project :directory "link b" outside)
+                      (link :dependency :file "link-[x]" project))))
+    (with-read-fixture (fixture :places places :links links :root-alias t)
+      (flet ((compare-reads ()
+               (multiple-value-bind (root roots) (resolve-readable-tree nil)
+                 (ok (equal root (truename *project-root*)))
+                 (ok (= (length roots) (length (remove-duplicates roots :test #'equal))))
+                 (dolist (thing (append places links))
+                   (let* ((path (access-argument fixture thing :pathname))
+                          (target (truename path))
+                          (single (allowed-read-path path)))
+                     (ok (eq (not (null single))
+                             (some (lambda (dir) (path-inside-p target dir)) roots)))
+                     (ok (if single
+                             (equal single (resolve-readable-tree path))
+                             (call-denied-p (lambda () (resolve-readable-tree path))))))))))
+        (compare-reads)
+        (register-dependency fixture)
+        (compare-reads)
+        (unregister-dependency fixture)
+        (compare-reads)))))
 
 (deftest dependency-reads-follow-registration
   (let ((target (place :dependency '("src") "d" "lisp"))
