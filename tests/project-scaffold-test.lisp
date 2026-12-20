@@ -1203,10 +1203,28 @@ path, and signals rather than silently doing nothing when the call is absent."
                              name name (and indirect package))))
     asd))
 
-(defun check-rove-sibling (sibling direct indirect)
+(defun check-rove-interactive-registration (system sibling test)
+  ;; Replace a real test at the REPL without changing the suite membership.
+  (let* ((*package* (find-package (string-upcase (format nil "~A/~A" system sibling))))
+         (name (find-symbol "DELIBERATE-RED" *package*))
+         (original (rove/core/suite/package:get-test name))
+         (suites (make-hash-table))
+         (ran (make-hash-table)))
+    (setf (gethash *package* suites) (rove/core/suite/package:find-suite *package*))
+    (flet ((missing ()
+             (cl-mcp/src/test-runner/rove::%unreached-rove-tests system suites ran)))
+      (ok (equal (list test) (missing)))
+      (unwind-protect
+           (progn
+             (rove/core/suite/package:set-test name (compile nil '(lambda () nil)))
+             (ok (member name (rove/core/suite/package:suite-tests (gethash *package* suites))))
+             (ok (null (missing))))
+        (rove/core/suite/package:set-test name original)))))
+
+(defun check-rove-sibling (sibling direct indirect
+                           &optional (name (format nil "rove-sibling-~D" (random #xffffffff))))
   (with-temp-project-root (root)
-    (let* ((name (format nil "rove-sibling-~D" (random #xffffffff)))
-           (system (concatenate 'string name "/tests"))
+    (let* ((system (concatenate 'string name "/tests"))
            (test (format nil "~:@(~A/~A::deliberate-red~)" system sibling))
            (omitted (and (not direct) (equal sibling "other-test")))
            (asdf/session:*asdf-session* nil)
@@ -1244,10 +1262,18 @@ path, and signals rather than silently doing nothing when the call is absent."
                             (coerce (gethash "unreached_tests" report) 'list)))
                  (when missing
                    (ok (search test text))
-                   (ok (search ":depends-on" text))))))
+                   (ok (search "Rove loaded these tests" text))
+                   (ok (search ":depends-on" text)))))
+             (when omitted
+               (check-rove-interactive-registration system sibling test)))
         (dolist (suffix (list (format nil "/tests/~A" sibling) "/tests/helper"
                               "/tests/main-test" "/src/support" "/src/main" "/tests" ""))
           (asdf:clear-system (concatenate 'string name suffix)))))))
+
+(deftest scaffold-rove-follows-indirect-suite-to-new-root
+  ;; Rove follows MAIN-TEST's dependency because the system names share a prefix.
+  (let ((name (format nil "rove-moved-~D" (random #xffffffff))))
+    (loop repeat 2 do (check-rove-sibling "main-test-second" nil t name))))
 
 (deftest scaffold-rove-runs-each-added-suite-once
   (dolist (sibling '("other-test" "main-test-second"))

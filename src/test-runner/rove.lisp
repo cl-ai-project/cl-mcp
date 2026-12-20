@@ -482,6 +482,17 @@ child itself. A warm worker may still hold suites from unrelated or removed file
                     (push (%qualified-test-name name) missing))))))))
       (sort missing #'string<))))
 
+(defun %note-unreached-rove-tests (report system-name pkgs-var ran)
+  "Add optional diagnostics without discarding completed results on registry errors."
+  (handler-case
+      (let ((missing (%unreached-rove-tests system-name (symbol-value pkgs-var) ran)))
+        (when missing
+          (setf (gethash "unreached_tests" report) (coerce missing 'vector))))
+    (error (condition)
+      (log-event :warn "test.runner.rove-unreached-check-failed"
+                 "system" system-name "error_type" (princ-to-string (type-of condition)))))
+  report)
+
 (defun run-rove-tests (system-name)
   "Run tests using Rove and return structured results.
 Uses rove:run to ensure any :around methods (e.g., test environment setup)
@@ -637,11 +648,9 @@ the surrounding passed/failed/pending/skipped/failure-details bindings."
                         (when run-ok
                           (%extract-suites
                            (symbol-value last-report-sym)))))))))
-            (let ((report (build-report passed failed pending skipped (nreverse failure-details)))
-                  (missing (%unreached-rove-tests system-name (symbol-value pkgs-var) ran)))
-              (when missing
-                (setf (gethash "unreached_tests" report) (coerce missing 'vector)))
-              report))))))
+            (%note-unreached-rove-tests
+             (build-report passed failed pending skipped (nreverse failure-details))
+             system-name pkgs-var ran))))))
 
 (defun %select-rove-tests (system-name test tests)
   "Resolve a Rove selection within SYSTEM-NAME and its ASDF dependencies."

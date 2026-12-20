@@ -5,6 +5,20 @@
 
 (in-package #:cl-mcp/tests/test-runner/rove-test)
 
+(deftest missing-rove-registry-preserves-completed-report
+  (let ((report (make-hash-table :test 'equal))
+        (failures (vector "original failure")))
+    (setf (gethash "passed" report) 2
+          (gethash "failed" report) 1
+          (gethash "failed_tests" report) failures)
+    ;; An incompatible Rove may have no bound suite registry.
+    (let ((result (cl-mcp/src/test-runner/rove::%note-unreached-rove-tests
+                   report "cl-mcp/tests" (make-symbol "*PACKAGE-SUITES*") (make-hash-table))))
+      (ok (eql 2 (gethash "passed" result)))
+      (ok (eql 1 (gethash "failed" result)))
+      (ok (eq failures (gethash "failed_tests" result)))
+      (ok (null (gethash "unreached_tests" result))))))
+
 (deftest reloading-rove-preserves-the-active-reporter
   ;; Exercise the LOAD action on the existing FASL. Forcing the whole
   ;; system would recompile Rove in the cache shared with other projects.

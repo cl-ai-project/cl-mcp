@@ -47,17 +47,17 @@
   :perform (test-op (o c)
                     (declare (ignore o))
                     ;; Rove indexes a suite only when it first sees its package.
-                    ;; Register direct test files even after moving this project.
-                    (let ((index (uiop:find-symbol* '#:file-package :rove/core/suite/file)))
-                      (dolist (dep (asdf:system-depends-on c))
-                        (when (and (stringp dep)
-                                   (uiop:string-prefix-p \"{{name}}/tests/\" dep))
-                          (let* ((child (asdf:find-system dep))
-                                 (file (first (asdf:component-children child)))
+                    ;; Refresh direct and indirect suites after moving the project.
+                    ;; Require the index setter so missing suites cannot pass silently.
+                    (let* ((index (uiop:find-symbol* '#:file-package :rove/core/suite/file))
+                           (register (fdefinition (list 'setf index))))
+                      (dolist (dep (asdf:registered-systems))
+                        (when (uiop:string-prefix-p \"{{name}}/tests/\" dep)
+                          (let* ((child (asdf:registered-system dep))
+                                 (file (and child (first (asdf:component-children child))))
                                  (pkg (find-package (string-upcase dep))))
                             (when (and pkg (typep file 'asdf:cl-source-file))
-                              (funcall (fdefinition (list 'setf index))
-                                       pkg (asdf:component-pathname file)))))))
+                              (funcall register pkg (asdf:component-pathname file)))))))
                     ;; Running children separately can repeat an imported suite.
                     (unless (uiop:symbol-call :rove :run (asdf:component-name c))
                       (error \"{{name}}: test suite reported failures\"))))
