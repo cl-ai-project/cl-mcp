@@ -49,7 +49,15 @@
 
 (in-package #:cl-mcp/src/test-runner/rove)
 
-(defun %registered-rove-tests ()
+(defvar *rove-suite-registrations* (make-hash-table :test 'eq :weakness :key :synchronized t)
+  "Index each suite's functions and source files by test symbol. Rove keeps
+the names per suite but stores just the latest function on the symbol itself.")
+
+(defun %suite-registration (suite name)
+  (let ((table (gethash suite *rove-suite-registrations*)))
+    (and table (gethash name table))))
+
+(defun %registered-rove-tests (&optional memberships)
   "Index Rove's current test symbols by their function, or return NIL while Rove is loading."
   (let* ((package (find-package :rove/core/suite/package))
          (all-suites (%internal-function (find-package :rove) "ALL-SUITES"))
@@ -59,9 +67,11 @@
       (let ((registered (make-hash-table :test 'eq)))
         (dolist (suite (funcall all-suites))
           ;; GET-TEST's symbol property can outlive removal from the suite.
-          (dolist (name (funcall suite-tests suite))
-            (let ((test (funcall get-test name)))
-              (when test (setf (gethash name registered) test)))))
+          (let ((names (funcall suite-tests suite)))
+            (when memberships (setf (gethash suite memberships) names))
+            (dolist (name names)
+              (let ((test (funcall get-test name)))
+                (when test (setf (gethash name registered) test))))))
         registered))))
 
 (defun %rove-forget-made-by (suites rove reloaded defined)
@@ -85,7 +95,12 @@ package being in DEFINED.  ROVE is the package ROVE/CORE/SUITE/PACKAGE."
          (when (and tests-slot (slot-exists-p suite tests-slot))
            (setf (slot-value suite tests-slot)
                  (remove-if (lambda (name)
-                              (made-here-p (and get-test (funcall get-test name))))
+                              (let ((entry (%suite-registration suite name)))
+                                (if entry
+                                    (when (member (cdr entry) reloaded :test #'string=)
+                                      (remhash name (gethash suite *rove-suite-registrations*))
+                                      t)
+                                    (made-here-p (and get-test (funcall get-test name))))))
                             (slot-value suite tests-slot))))
          (dolist (slot function-slots)
            (when (and slot (slot-exists-p suite slot) (slot-boundp suite slot)
@@ -113,10 +128,10 @@ Which files load again is ASDF's decision, so it is asked rather than guessed:
 the plan ASDF:LOAD-SYSTEM would follow for SYSTEM-NAME (%PLANNED-LOADS) names
 every source file it will load -- those of the systems RUN-TESTS just cleared,
 of the ones a re-read .asd redefined, and of any dependency whose source
-changed.  Which file made a test or a hook, SBCL's name for its function says
-(%FUNCTION-FILE), as for FiveAM's tests (%FIVEAM-TEST-FILE).  One whose file is
-not told, or was compiled under repl-eval, goes when a reloaded file defines its
-package, the file it most likely came from.  Everything else stays, whatever
+changed. A test registered by an ASDF load has its file recorded per suite.
+For other tests and hooks, use SBCL's name for the function (%FUNCTION-FILE).
+When that name has no file or says repl-eval, remove the entry if a reloaded
+file defines its package, the likely source. Everything else stays, whatever
 its package: a test of a file the load leaves alone would not come back, so a
 later run of that file's own system ran none of it and called it a pass (issue
 #328), and a file sharing its package with a reloaded one keeps its tests.
@@ -303,13 +318,39 @@ the cache's prefix taken off, as RESOLVE-FILE takes off ASDF:*USER-CACHE*'s."
 Each entry pairs the test's function with its source so a registration made
 after the load cannot borrow the old function's origin.")
 
-(defmethod call-with-test-registration ((framework (eql :rove)) component thunk)
+(defun %record-rove-registrations (before memberships source)
+  "Assign each changed test to the suite that gained it. A shared symbol
+also changes GET-TEST in every other suite that already contained it."
+  (let* ((suites (make-hash-table :test 'eq))
+         (after (%registered-rove-tests suites)))
+    (when after
+      (maphash
+       (lambda (suite names)
+         (dolist (name names)
+           (let ((test (gethash name after)))
+             (when (and test (not (eq test (gethash name before)))
+                        ;; A nested load has already recorded its own source.
+                        (not (eq test (car (gethash name *rove-test-source-files*))))
+                        (or (not (member name (gethash suite memberships)))
+                            (equal source (cdr (%suite-registration suite name)))))
+               (let ((table (or (gethash suite *rove-suite-registrations*)
+                                (setf (gethash suite *rove-suite-registrations*)
+                                      (make-hash-table :test 'eq :synchronized t)))))
+                 (setf (gethash name table) (cons test source)
+                       (gethash name *rove-test-source-files*) (gethash name table)))))))
+       suites))))
+
+(defvar *unfiltered-rove-suites* nil
+  "Original registry for ASDF loads while ROVE:RUN sees private suite copies.")
+
+(defun %call-with-rove-registration (component thunk)
   ;; REPL compilation deliberately records "repl-eval" as the source name.
   ;; Record the component that actually registered a test while ASDF loads it.
-  (let ((before (ignore-errors (%registered-rove-tests)))
-        ;; Rove sets *STATS* when it initializes. A nested load must not
-        ;; replace the reporter collecting the enclosing run's results.
-        (stats (uiop:find-symbol* '#:*stats* :rove/core/stats nil)))
+  (let* ((memberships (make-hash-table :test 'eq))
+         (before (ignore-errors (%registered-rove-tests memberships)))
+         ;; Rove sets *STATS* when it initializes. A nested load must not
+         ;; replace the reporter collecting the enclosing run's results.
+         (stats (uiop:find-symbol* '#:*stats* :rove/core/stats nil)))
     (multiple-value-prog1
         (if (and stats (boundp stats) (symbol-value stats)
                  (equal "rove" (asdf:primary-system-name (asdf:component-system component))))
@@ -320,24 +361,41 @@ after the load cannot borrow the old function's origin.")
             (funcall thunk))
       (when before
         (handler-case
-            (let ((after (%registered-rove-tests))
-                  (source (namestring (asdf:component-pathname component))))
-              (when after
-                (maphash (lambda (name test)
-                           (unless (or (eq test (gethash name before))
-                                       ;; Keep the origin recorded by a nested load.
-                                       (eq test (car (gethash name *rove-test-source-files*))))
-                             (setf (gethash name *rove-test-source-files*) (cons test source))))
-                         after)))
+            (%record-rove-registrations before memberships
+                                        (namestring (asdf:component-pathname component)))
           (error (condition)
             (log-event :warn "test.runner.rove-source-recording-failed"
                        "error" (princ-to-string condition))))))))
+
+(defmethod call-with-test-registration ((framework (eql :rove)) component thunk)
+  ;; ROVE:RUN may load the system again. Register in the original suites
+  ;; so a reload cannot add a second copy of a test under its shared name.
+  (if *unfiltered-rove-suites*
+      (progv (list (uiop:find-symbol* '#:*package-suites* :rove/core/suite/package))
+             (list *unfiltered-rove-suites*)
+        (let ((*unfiltered-rove-suites* nil))
+          (%call-with-rove-registration component thunk)))
+      (%call-with-rove-registration component thunk)))
 
 (defun %rove-test-source (name)
   "Return the source that registered the current function of NAME."
   (let ((test (uiop:symbol-call :rove/core/suite/package :get-test name))
         (origin (gethash name *rove-test-source-files*)))
     (if (eq test (car origin)) (cdr origin) (%function-file test))))
+
+(defun %rove-suite-test (suite name)
+  "Return the symbol for running NAME in SUITE and its source file.
+If another suite registered the same symbol later, give the private copy
+of this suite a fresh key for GET-TEST. The function retains its real name
+and reports its own assertions. Never replace the global symbol property."
+  (let ((entry (%suite-registration suite name))
+        (latest (gethash name *rove-test-source-files*)))
+    (if (and entry (not (eq entry latest))
+             (eq (car latest) (uiop:symbol-call :rove/core/suite/package :get-test name)))
+        (let ((key (make-symbol (symbol-name name))))
+          (setf (get key (uiop:find-symbol* '#:test :rove/core/suite/package)) (car entry))
+          (values key (cdr entry)))
+        (values name (%rove-test-source name)))))
 
 (defun %rove-suite-for-run (suite tests)
   "Copy SUITE with only TESTS, preserving its hooks and the original registration."
@@ -379,7 +437,8 @@ only when a package needs filtering and keep Rove's own RUN dispatch."
        (let* ((tests (uiop:symbol-call :rove/core/suite/package :suite-tests suite))
               (current
                 (loop for name in tests
-                      for key = (gethash (%rove-test-source name) files)
+                      for (run-name source) = (multiple-value-list (%rove-suite-test suite name))
+                      for key = (gethash source files)
                       when (stringp key)
                         do (when (and (gethash key owners)
                                       (not (eq package (gethash key owners))))
@@ -389,13 +448,14 @@ only when a package needs filtering and keep Rove's own RUN dispatch."
                                     :hint "Put each suite in a separate file or select tests."))
                            (setf (gethash key owners) package
                                  (gethash package packages) t)
-                      when key collect name)))
-         (when (and (gethash package packages) (/= (length tests) (length current)))
+                      when key collect run-name)))
+         (when (and (gethash package packages) (not (equal tests current)))
            (push (cons package (%rove-suite-for-run suite current)) bindings))))
      suites)
     (maphash (lambda (key package) (setf (gethash key index) package)) owners)
     (if bindings
-        (let ((local (copy-hash-table suites)))
+        (let ((local (copy-hash-table suites))
+              (*unfiltered-rove-suites* suites))
           (dolist (binding bindings)
             (setf (gethash (car binding) local) (cdr binding)))
           (progv (list suite-var) (list local) (funcall thunk)))

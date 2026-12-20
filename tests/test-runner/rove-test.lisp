@@ -6,12 +6,20 @@
 (in-package #:cl-mcp/tests/test-runner/rove-test)
 
 (deftest reloading-rove-preserves-the-active-reporter
-  (let ((outer rove/core/stats:*stats*))
+  ;; Exercise the LOAD action on the existing FASL. Forcing the whole
+  ;; system would recompile Rove in the cache shared with other projects.
+  (let* ((system (asdf:find-system "rove/main"))
+         (file (first (asdf:component-children system)))
+         (op (asdf:make-operation 'asdf:load-op))
+         (fasl (first (asdf:input-files op file)))
+         (stamp (file-write-date fasl))
+         (outer rove/core/stats:*stats*))
     ;; Bind locally so a regression cannot break reporting of the failure itself.
-    (ok (let ((rove/core/stats:*stats* outer)
-              (asdf/session:*asdf-session* nil))
-          (asdf:load-system "rove/main" :force t)
-          (eq outer rove/core/stats:*stats*)))))
+    (ok (let ((rove/core/stats:*stats* outer))
+          (cl-mcp/src/test-runner/protocol:call-with-test-registration
+           :rove file (lambda () (asdf:perform op file)))
+          (eq outer rove/core/stats:*stats*)))
+    (ok (= stamp (file-write-date fasl)))))
 
 (defvar *ran* nil)
 
@@ -23,6 +31,46 @@
       (format out "(deftest ~A
   (push '~A cl-mcp/tests/test-runner/rove-test::*ran*)
   (ok ~S))~%" name name success))))
+
+(deftest whole-run-distinguishes-a-symbol-shared-by-two-suites
+  (let* ((dir (merge-pathnames
+               (format nil "cl-mcp-symbol-~D-~D/" (get-universal-time) (random 1000000))
+               (uiop:temporary-directory)))
+         (system "clmcp-symbol")
+         (asdf:*central-registry* (cons dir asdf:*central-registry*))
+         (asdf/session:*asdf-session* nil)
+         (*ran* nil))
+    (flet ((write-source (name source)
+             (with-open-file (out (merge-pathnames name dir) :direction :output)
+               (write-line source out))))
+      (unwind-protect
+           (progn
+             (ensure-directories-exist dir)
+             (write-source "clmcp-symbol.asd"
+                           "(asdf:defsystem \"clmcp-symbol\" :depends-on (\"rove\")
+  :serial t :components ((:file \"a\") (:file \"b\")))")
+             (write-source "a.lisp"
+                           "(defpackage #:clmcp-symbol-a (:use #:cl #:rove) (:export #:shared))
+(in-package #:clmcp-symbol-a)
+(deftest shared (push :a cl-mcp/tests/test-runner/rove-test::*ran*) (ok nil))")
+             (write-source "b.lisp"
+                           "(defpackage #:clmcp-symbol-b (:use #:cl #:rove #:clmcp-symbol-a))
+(in-package #:clmcp-symbol-b)
+(deftest shared (push :b cl-mcp/tests/test-runner/rove-test::*ran*) (ok t))")
+             (dotimes (i 2)
+               (setf *ran* nil)
+               (let ((result (run-tests system)))
+                 (ok (equal "rove" (gethash "framework" result)))
+                 (ok (eql 1 (gethash "passed" result)))
+                 (ok (eql 1 (gethash "failed" result)))
+                 (ok (equal '(:b :a) *ran*)))))
+        (asdf:clear-system system)
+        (dolist (name '("CLMCP-SYMBOL-B" "CLMCP-SYMBOL-A"))
+          (let ((package (find-package name)))
+            (when package
+              (remhash package rove/core/suite/package::*package-suites*)
+              (delete-package package))))
+        (uiop:delete-directory-tree dir :validate t)))))
 
 (deftest whole-run-follows-moved-and-removed-components
   (let* ((directory (merge-pathnames
