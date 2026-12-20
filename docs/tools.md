@@ -1371,16 +1371,23 @@ Input:
   or listing a directory runs to its end, so nothing is cut out of a system call. Hits found
   before it are kept, those of the file it struck included.
 
-Files searched: regular files named `.lisp`, `.asd` and `.ros` (a FIFO or a device so named
-is skipped, symbolic links followed). The `.gitignore` of the search root (only that one)
-is honoured as git reads it: `*`, `?`, `**`, `[...]` and `[!...]` classes, `\` escapes, a
-leading or middle `/` anchoring to the root, a trailing `/` for directories only, and `!` lines
-taking a path back in, the last matching line deciding. A pattern matches whole path
-components (`build` does not skip `src/rebuild.lisp`), and a file under a directory left out
-stays out whatever follows, as in git. `.git/` is always skipped. Because only the root's own
-`.gitignore` applies, a directory that the project's `.gitignore` excludes is still searched
-when you pass it as `path`. A hit on a
-line outside every top-level form (a comment between forms) is dropped.
+The search reads regular `.lisp`, `.asd` and `.ros` files and skips FIFOs and devices.
+It follows symbolic links to files and directories only when the resolved target is
+under the project root or a registered ASDF system's source directory. The search
+determines those roots once per request. It drops hits outside top-level forms,
+such as comments between definitions.
+
+Starting at the search root, each directory's `.gitignore` applies relative to that
+directory. Ignore rules match the path through the link, so `link/hidden.lisp`
+still applies when `link` points to `real/`. The search skips symlinked `.gitignore`
+files and ignore files outside the search root. The last matching rule in the
+nearest applicable file wins. Patterns support `*`, `?`, `**`, `[...]` and `[!...]`
+classes, `\` escapes, a leading or
+middle `/` anchoring a pattern to its directory, a trailing `/` for directories only,
+and `!` to include a path again. Patterns match whole components (`build` does not
+skip `src/rebuild.lisp`). The search prunes excluded directories and skips `.git/`.
+Passing an excluded directory as `path` starts the search there, outside the scope
+of its ancestors' ignore rules.
 
 Output:
 - `content`: `N matches for "PATTERN"[ in PATH]:` (`1 match for` when there is one), then one
@@ -1388,8 +1395,9 @@ Output:
   `FILE:LINE [FORM-TYPE] SIGNATURE`, then any `NOTE` lines. A form with no signature (a test, a
   top-level call) shows its name and then `| ` and the line that matched.
 - `matches` (array), one entry per (file, form), with:
-  - `file`: relative to the project root, not to `path`, so a file under the root can be passed
-    straight to `lisp-read-file`. A file outside the root is printed absolute (see
+  - `file` identifies the resolved target even when reached through a symbolic link.
+    It is relative to the project root for files inside it and absolute for files
+    outside it. Pass it straight to `lisp-read-file` (see
     [Paths cl-mcp prints](#paths-cl-mcp-prints))
   - `line`, `match`: the first hit; `match_lines`: every hit in the form, as `{line, match}`
   - `package`: from the last `in-package` above the hit, upper-cased (`"UNKNOWN"` if none)

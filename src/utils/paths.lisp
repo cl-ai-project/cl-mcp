@@ -17,6 +17,7 @@
            #:write-path-refused-reason
            #:resolve-path-in-project
            #:resolve-readable-path
+           #:resolve-readable-tree
            #:native-path-namestring
            #:normalize-path-for-display
            #:broad-root-p
@@ -369,6 +370,37 @@ Signals an error if PATH is outside project root."
                            pathname)
                 resolve-readable-path))
 
+(defun %resolve-readable-path (path must-exist check)
+  (ensure-project-root)
+  (let* ((base *project-root*)
+         (target (if (or (null path) (and (stringp path) (string= path "")))
+                     (uiop/pathname:ensure-directory-pathname base)
+                     (canonical-path path))))
+    (when (and must-exist
+               (null (handler-case (truename target) (file-error () nil))))
+      (error "Path does not exist: ~A" target))
+    (or (funcall check target)
+        (error "Path ~A is outside project root ~A and outside the source ~
+                directory of every registered ASDF system"
+               target base))))
+
+(defun resolve-readable-tree (path)
+  "Return the existing search path and the physical read roots for this walk.
+Read registered system objects directly. Looking up each name through FIND-SYSTEM
+can reload definitions. Never retain these roots across searches."
+  (ensure-project-root)
+  (let ((roots (list (truename (uiop:ensure-directory-pathname *project-root*)))))
+    (dolist (name (asdf:registered-systems))
+      (let* ((system (asdf:registered-system name))
+             (dir (and system (ignore-errors (asdf:system-source-directory system))))
+             (root (when dir (handler-case (truename dir) (file-error () nil)))))
+        (when root (pushnew root roots :test #'equal))))
+    (flet ((check (path)
+             (let ((target (truename path)))
+               (when (some (lambda (root) (path-inside-p target root)) roots)
+                 target))))
+      (values (%resolve-readable-path path t #'check) roots))))
+
 (defun resolve-readable-path (path &key (must-exist nil))
   "Resolve PATH to an absolute pathname that is readable per the read policy.
 Shares RESOLVE-PATH-IN-PROJECT's calling contract: a NIL or empty PATH resolves
@@ -378,18 +410,7 @@ NIL. The containment rule is ALLOWED-READ-PATH's instead: subpaths of
 *project-root* AND source directories of registered ASDF systems are both
 accepted. Use this for read-only tools, which should reach the dependency
 sources that the read tools already expose."
-  (ensure-project-root)
-  (let* ((base *project-root*)
-         (target (if (or (null path) (and (stringp path) (string= path "")))
-                     (uiop/pathname:ensure-directory-pathname base)
-                     (canonical-path path))))
-    (when (and must-exist
-               (null (handler-case (truename target) (file-error () nil))))
-      (error "Path does not exist: ~A" target))
-    (or (allowed-read-path target)
-        (error "Path ~A is outside project root ~A and outside the source ~
-                directory of every registered ASDF system"
-               target base))))
+  (%resolve-readable-path path must-exist #'allowed-read-path))
 
 (declaim (ftype (function ((or null string pathname)) (or null string))
                 normalize-path-for-display))

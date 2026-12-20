@@ -7,9 +7,8 @@
   (:import-from #:cl-mcp/src/utils/paths
                 #:native-path-namestring
                 #:normalize-path-for-display
-                #:resolve-readable-path
-                #:path-inside-p
-                #:allowed-read-path)
+                #:resolve-readable-tree
+                #:path-inside-p)
   (:import-from #:cl-mcp/src/utils/hash
                 #:alist-to-hash-table)
   (:import-from #:cl-mcp/src/utils/clgrep
@@ -28,7 +27,7 @@
 
 (in-package #:cl-mcp/src/clgrep)
 
-;; Path resolution is handled by cl-mcp/src/utils/paths:resolve-readable-path,
+;; Path resolution is handled by cl-mcp/src/utils/paths:resolve-readable-tree,
 ;; which accepts registered ASDF system source directories as well as the
 ;; project root (clgrep-search is read-only, same policy as the read tools).
 
@@ -63,14 +62,13 @@ nothing else is answered while it runs, so a pattern that backtracks without
 end -- (a*)*[^ab] against a long run of a's -- must not hold it for longer.
 A search of a whole project normally takes well under a second.")
 
-(defun %readable-search-target (entry directory)
-  "Resolve ENTRY under an already authorized physical DIRECTORY.
-Only links leaving DIRECTORY need another policy check, which can consult ASDF."
+(defun %readable-search-target (entry directory roots)
+  "Return the physical target of ENTRY if under its authorized DIRECTORY or another read root."
   (handler-case
       (let ((target (truename entry)))
-        (if (path-inside-p target directory)
-            target
-            (allowed-read-path target)))
+        (when (or (path-inside-p target directory)
+                  (some (lambda (root) (path-inside-p target root)) roots))
+          target))
     (file-error () nil)))
 
 (defun clgrep-search (pattern &key path recursive case-insensitive form-types limit include-form
@@ -110,34 +108,32 @@ contains:
   (when (or (null pattern)
             (zerop (length (string-trim '(#\Space #\Tab) pattern))))
     (error "Pattern cannot be empty"))
-  (let ((effective-limit (or limit 200))
-        (search-path (sb-sys:without-interrupts
-                       (resolve-readable-path path :must-exist t)))
-        (types (%parse-form-types form-types))
-        (skipped 0))
-    (multiple-value-bind (results timed-out)
-        (semantic-grep search-path pattern
-                       :recursive recursive
-                       :resolve-path
-                       (lambda (entry directory)
-                         (or (%readable-search-target entry directory)
-                             (progn (incf skipped) nil)))
-                       :case-insensitive case-insensitive
-                       :form-types types
-                       :include-form include-form
-                       :limit effective-limit
-                       :timeout-seconds timeout-seconds)
-      ;; LOG-EVENT's lock would allow interrupts inside a cancellable region
-      ;; and a cancellation could cut the line short; it runs without them.
-      (sb-sys:without-interrupts
-        (log-event :info "clgrep.search"
-                   "pattern" pattern
-                   "path" (native-path-namestring search-path)
-                   "limit" limit
-                   "include-form" include-form
-                   "matches" (length results)
-                   "timed-out" timed-out))
-      (values (mapcar #'%normalize-result results) timed-out skipped))))
+  (multiple-value-bind (search-path roots)
+      (sb-sys:without-interrupts (resolve-readable-tree path))
+    (let ((skipped 0))
+      (multiple-value-bind (results timed-out)
+          (semantic-grep search-path pattern
+                         :recursive recursive
+                         :resolve-path
+                         (lambda (entry directory)
+                           (or (%readable-search-target entry directory roots)
+                               (progn (incf skipped) nil)))
+                         :case-insensitive case-insensitive
+                         :form-types (%parse-form-types form-types)
+                         :include-form include-form
+                         :limit (or limit 200)
+                         :timeout-seconds timeout-seconds)
+        ;; LOG-EVENT's lock would allow interrupts inside a cancellable region
+        ;; and a cancellation could cut the line short; it runs without them.
+        (sb-sys:without-interrupts
+          (log-event :info "clgrep.search"
+                     "pattern" pattern
+                     "path" (native-path-namestring search-path)
+                     "limit" limit
+                     "include-form" include-form
+                     "matches" (length results)
+                     "timed-out" timed-out))
+        (values (mapcar #'%normalize-result results) timed-out skipped)))))
 
 (defun %one-line (text &optional (max-chars 120))
   "Return TEXT trimmed, its whitespace runs made single spaces, cut to MAX-CHARS
@@ -293,16 +289,17 @@ A file that does not parse (a form left open to the end of the file) is still
 searched: matches inside the unclosed form are listed one per line, attributed
 to that form, and a NOTE names the file and the line where it opens.
 
-Each linked file or directory must resolve inside a readable root. 'skipped_paths'
-counts refused paths. Invalid UTF-8 is searched with replacement characters.
+Links are followed only under the project root or a registered system's source
+directory. Matches name the resolved target. 'skipped_paths' counts refused paths.
+Invalid UTF-8 is searched with replacement characters.
 
 Each match's 'file' is relative to the project root -- not to 'path' -- so a
 file under the root can be passed straight to lisp-read-file however the search
 was rooted. A file outside the root is printed absolute, which lisp-read-file
 takes as it is.
 
-Only .lisp, .asd and .ros files are searched, honouring the .gitignore of the
-search root alone. A line outside every top-level form is never reported.
+Only .lisp, .asd and .ros files are searched, honouring each directory's .gitignore
+from the search root down. A line outside every top-level form is never reported.
 
 The timeout_seconds budget (default 15) starts after file discovery. A timeout
 returns the hits found so far. A cancellation (notifications/cancelled) stops the search.

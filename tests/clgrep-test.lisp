@@ -330,6 +330,8 @@ return (VALUES text payload): the rendered summary and the result hash."
        dir "alpha" :timeout-seconds 5
        :resolve-path (lambda (entry parent)
                        (ok (equal parent (truename dir)))
+                       (ok (not sb-sys:*interrupts-enabled*))
+                       (ok (not sb-sys:*allow-with-interrupts*))
                        (push cl-mcp/src/utils/clgrep:*search-deadline* deadlines)
                        entry))
       (ok (equal '(nil nil) deadlines)))))
@@ -342,7 +344,78 @@ return (VALUES text payload): the rendered summary and the result hash."
            (target (truename file))
            (directory (uiop:pathname-directory-pathname target)))
       (ok (not (cl-mcp/src/utils/paths:allowed-read-path target)))
-      (ok (equal target (cl-mcp/src/clgrep::%readable-search-target file directory))))))
+      (ok (equal target (cl-mcp/src/clgrep::%readable-search-target file directory nil))))))
+
+(defclass counted-source-system (asdf:system)
+  ((reads :initform 0 :accessor source-reads)))
+
+(defmethod asdf:system-source-file :before ((system counted-source-system))
+  (incf (source-reads system)))
+
+(deftest clgrep-reads-registered-roots-once-per-search
+  (let* ((base (uiop:ensure-directory-pathname
+                (sb-posix:mkdtemp
+                 (uiop:native-namestring (merge-pathnames "links-XXXXXX"
+                                                          (uiop:temporary-directory))))))
+         (*project-root* (merge-pathnames "project/" base))
+         (dependency (merge-pathnames "lib/" base))
+         (name (format nil "clgrep-linked-~D" (random 1000000000)))
+         (system (make-instance 'counted-source-system :name name
+                                :source-file (merge-pathnames (format nil "~A.asd" name)
+                                                              dependency))))
+    (unwind-protect
+         (progn
+           (ensure-directories-exist *project-root*)
+           (ensure-directories-exist dependency)
+           (asdf/system-registry:register-system system)
+           (dotimes (i 12)
+             (let* ((file (format nil "target-~D.lisp" i))
+                    (target (merge-pathnames file (if (evenp i) dependency base)))
+                    (link (merge-pathnames (format nil "link-~D.lisp" i) *project-root*)))
+               (with-open-file (out target :direction :output)
+                 (write-line "(defun linked () :probe)" out))
+               (sb-posix:symlink (namestring target) (namestring link))))
+           (setf (source-reads system) 0)
+           (multiple-value-bind (hits timed-out skipped) (clgrep-search ":probe" :recursive t)
+             (ok (= 1 (source-reads system)))
+             (ok (not timed-out))
+             (ok (= 6 skipped))
+             (ok (= 6 (length hits)))
+             (ok (every (lambda (hit)
+                          (uiop:string-prefix-p (uiop:native-namestring (truename dependency))
+                                                (cdr (assoc :file hit))))
+                        hits)))
+           ;; An external starting path shares the snapshot with its descendants.
+           (setf (source-reads system) 0)
+           (ok (= 6 (length (clgrep-search ":probe" :path dependency :recursive t))))
+           (ok (= 1 (source-reads system)))
+           (asdf:clear-system name)
+           (multiple-value-bind (hits timed-out skipped) (clgrep-search ":probe" :recursive t)
+             (ok (not timed-out))
+             (ok (null hits))
+             (ok (= 12 skipped))))
+      (when (eq system (asdf:registered-system name)) (asdf:clear-system name))
+      (uiop:delete-directory-tree base :validate t))))
+
+(deftest clgrep-uses-link-names-for-inherited-ignore-rules
+  (with-broken-fixture ("tests/tmp/clgrep-ignore-link/")
+    (let ((real (merge-pathnames "real/" dir))
+          (link (merge-pathnames "link" dir)))
+      (ensure-directories-exist real)
+      (with-open-file (out (merge-pathnames ".gitignore" dir) :direction :output)
+        (format out "real/~%link/hidden.lisp~%"))
+      (with-open-file (out (merge-pathnames ".gitignore" real) :direction :output)
+        (write-line "local.lisp" out))
+      (dolist (name '("hidden" "local" "visible"))
+        (with-open-file (out (merge-pathnames (format nil "~A.lisp" name) real)
+                             :direction :output)
+          (format out "(defun ~A () :link-probe)" name)))
+      (sb-posix:symlink "real" (namestring link))
+      (unwind-protect
+           (let ((hits (clgrep-search ":link-probe" :path dir :recursive t)))
+             (ok (equal '("tests/tmp/clgrep-ignore-link/real/visible.lisp")
+                        (mapcar (lambda (hit) (cdr (assoc :file hit))) hits))))
+        (sb-posix:unlink (namestring link))))))
 
 (deftest clgrep-checks-linked-files-and-directories
   (let* ((base (uiop:ensure-directory-pathname

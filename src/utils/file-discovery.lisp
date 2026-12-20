@@ -276,31 +276,38 @@ or NIL. Check directories before reading ignore files. Visit each resolved path 
         (when (%searchable-file-p root additional-file-p) (list root))))
     (labels ((resolve (entry dir)
                (if resolve-path (funcall resolve-path entry dir) entry))
+             ;; Keep link names in the path matched against inherited ignore rules.
+             ;; Only the resolved path is used for I/O and cycle detection.
+             (logical-entry (entry dir logical)
+               (if (equal dir logical)
+                   entry
+                   (merge-pathnames (uiop:subpathp entry dir) logical)))
              (ignored-p (entry scopes)
                (loop for (dir . patterns) in scopes
                      do (multiple-value-bind (ignored matched)
                             (path-ignored-p entry dir patterns :parents nil)
                           (when matched (return ignored)))))
-             (walk (dir inherited)
+             (walk (dir logical inherited)
                (when (gethash dir visited) (return-from walk))
                (setf (gethash dir visited) t)
                (let* ((patterns (%compile-ignore-patterns
                                  (%local-ignore-patterns (merge-pathnames ".gitignore" dir) root)))
-                      (scopes (if patterns (acons dir patterns inherited) inherited)))
+                      (scopes (if patterns (acons logical patterns inherited) inherited)))
                  (dolist (entry (uiop:directory* (merge-pathnames uiop:*wild-file* dir)))
                    (when (and (%searchable-file-p entry additional-file-p)
-                               (not (ignored-p entry scopes)))
+                               (not (ignored-p (logical-entry entry dir logical) scopes)))
                      (let ((target (resolve entry dir)))
                        (when (and target (not (gethash target visited)))
                          (setf (gethash target visited) t)
                          (push target result)))))
                  (when recursive
                    (dolist (child (uiop:subdirectories dir))
-                     (unless (or (equal ".git" (car (last (pathname-directory child))))
-                                 (ignored-p child scopes))
-                       (let ((target (resolve child dir)))
-                         (when target (walk target scopes)))))))))
-      (walk root (list (cons root (%compile-ignore-patterns
-                                   (%local-ignore-patterns
-                                    (merge-pathnames ".git/info/exclude" root) root :follow-links t))))))
+                     (let ((name (logical-entry child dir logical)))
+                       (unless (or (equal ".git" (car (last (pathname-directory child))))
+                                   (ignored-p name scopes))
+                         (let ((target (resolve child dir)))
+                           (when target (walk target name scopes))))))))))
+      (let* ((exclude (merge-pathnames ".git/info/exclude" root))
+             (patterns (%local-ignore-patterns exclude root :follow-links t)))
+        (walk root root (list (cons root (%compile-ignore-patterns patterns))))))
     (nreverse result)))

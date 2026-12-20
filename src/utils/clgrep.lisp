@@ -683,8 +683,8 @@ It runs inside the request's cancellable search and shares its result limit and 
   (handler-case (cl-ppcre:create-scanner pattern)
     (cl-ppcre:ppcre-syntax-error (e)
       (error "Invalid regex pattern ~S: ~A" pattern e)))
-  ;; A link outside the current directory may require ASDF lookups. Finish
-  ;; discovery before starting the timer and defer cancellation across it.
+  ;; Defer cancellation across directory operations and start the timer only
+  ;; after discovery. The resolver uses the read roots captured before the walk.
   (let ((files (sb-sys:without-interrupts
                  (cl-mcp/src/utils/file-discovery:collect-target-files
                   root-directory :recursive recursive :resolve-path resolve-path
