@@ -13,6 +13,7 @@
                           #:cst-node-end)
   (:import-from #:cl-mcp/src/cst
                 #:*standard-readtable*
+                #:parse-top-level-forms
                 #:%feature-expression-problem)
   (:import-from #:cl-mcp/src/fs
                 #:fs-read-file
@@ -55,6 +56,11 @@
                 #:format-bracket-warning)
   (:import-from #:cl-mcp/src/lisp-edit-form-core
                 #:source-newline
+                #:%conditional-argument-problem
+                #:%conditional-expressions
+                #:%form-start
+                #:%skipped-feature-node-p
+                #:%wrapper-head-p
                 #:%resolve-named-readtable
                 #:%nonstandard-readtable-p
                 #:%parse-readtable-designator
@@ -263,12 +269,6 @@ legitimate edit and still parses.
 Under a READTABLE-DESIGNATOR that changes the syntax the standard delimiter
 diagnosis is not consulted at all (a reader macro may consume raw
 parentheses as data), so the reader's own failure is reported."
-  ;; The reader recurses once per level; see CHECK-LISP-NESTING.
-  (when (lisp-too-deep-p form-text)
-    (error 'patch-operation-error
-           :reason (format nil "the patched form nests lists and prefixes more than ~D levels ~
-deep, which is deeper than cl-mcp will read"
-                           +max-lisp-nesting+)))
   (let* ((*read-eval* nil)
          (custom-rt (%resolve-named-readtable readtable-designator))
          (*readtable*
@@ -323,6 +323,48 @@ deep, which is deeper than cl-mcp will read"
                                         reader-text)
                                 reader-text)))))))))
 
+(defun %check-patch-siblings (original modified target readtable package-name path)
+  "Check sibling prefixes hidden from a single READ of the patched form.
+A skipped form can precede the visible one. When patching a wrapper as a
+whole, its direct children also have arguments to preserve."
+  (let* ((value (cst-node-value target))
+         (wrapper (and (consp value) (%wrapper-head-p (car value)))))
+    (labels ((prefixes (text)
+               (multiple-value-bind (nodes failure)
+                   (parse-top-level-forms text :readtable readtable :initial-package package-name
+                                              :source-path path)
+                 (when failure
+                   (error 'patch-operation-error :reason (sanitize-condition-text failure)))
+                 (loop for node in nodes
+                       when (or (eq (cst-node-kind node) :expr) (%skipped-feature-node-p node))
+                         collect (%conditional-expressions text (cst-node-start node)))))
+             (children (text)
+               ;; Read the inside as a sequence, even when a named readtable
+               ;; supplies no CST children for the enclosing form.
+               (let ((start (%feature-prefix-end text (%form-start text)))
+                     (end (position-if-not #'%whitespace-char-p text :from-end t)))
+                 (when (and (char= #\( (char text start)) (char= #\) (char text end)))
+                   (prefixes (subseq text (1+ start) end)))))
+             (refuse (stack)
+               (error 'patch-operation-error
+                      :reason (format nil "The stacked reader conditional ~{~A~^ ~} could ~
+                                           consume a different argument. Patch the guarded ~
+                                           definition directly. No changes were written to disk."
+                                      stack))))
+      ;; Only a leading conditional can hide another top-level form in
+      ;; the single form already accepted by the reader.
+      (let ((start (%form-start modified)))
+        (when (and start (nth-value 1 (%feature-prefix-end modified start)))
+          (let ((stack (find-if #'rest (rest (prefixes modified)))))
+            (when stack (refuse stack)))))
+      (when (and wrapper (or (search "#+" original) (search "#-" original)
+                             (search "#+" modified) (search "#-" modified)))
+        (let* ((before (children original))
+               (after (children modified))
+               (stack (or (find-if #'rest after) (find-if #'rest before))))
+          (when (and stack (not (equal before after)))
+            (refuse stack)))))))
+
 (defun %patch-located (location old-text new-text readtable
                        &optional (file-package-name (form-location-package-name location)))
   "Replace OLD-TEXT by NEW-TEXT within LOCATION and check the patched form reads.
@@ -358,6 +400,15 @@ expressions. FILE-PACKAGE-NAME supplies the fallback package for validation."
                       (%check-depth-balance form-text modified-form
                                             match-pos old-end new-end)))))
         (when would-change
+          ;; Check before reading even the feature expressions in the patched text.
+          (when (lisp-too-deep-p modified-form)
+            (error 'patch-operation-error
+                   :reason (format nil "the patched form nests lists and prefixes more than ~D ~
+                                        levels deep, which is deeper than cl-mcp will read"
+                                   +max-lisp-nesting+)))
+          (let ((problem (%conditional-argument-problem location :patch modified-form)))
+            (when problem
+              (error 'patch-operation-error :reason problem)))
           (%validate-form-parseable
            (if (form-location-inactive-p location)
                (%inactive-form-text modified-form)
@@ -366,7 +417,9 @@ expressions. FILE-PACKAGE-NAME supplies the fallback package for validation."
            :package-name file-package-name
            :source-path (form-location-path location)
            :depth-reason depth-reason
-           :nonstandard-rt nonstandard-rt))
+           :nonstandard-rt nonstandard-rt)
+          (%check-patch-siblings form-text modified-form target readtable-designator
+                                 file-package-name (form-location-path location)))
         ;; The form reads, but a ] or } where ) was meant reads too (as part
         ;; of a symbol). Written as asked -- the caller may mean it -- but
         ;; flagged, since silently accepting it is how such typos survive.
@@ -440,6 +493,10 @@ is signaled and no changes are written to disk. When NEW-TEXT changes the net
 parenthesis count in code (parentheses inside strings and comments do not
 count), that difference is reported as the failure reason, but only if the
 patched form really does fail to parse.
+
+Refuse patches that could make a stacked reader conditional take a different
+argument. A patch may reduce an existing stack to one feature expression
+when it leaves the body unchanged and no preceding argument is redirected.
 
 When DRY-RUN is true, no changes are written; a preview hash-table is returned.
 
@@ -690,6 +747,8 @@ a formatting CRLF.
 Most token-efficient way to make small changes to large forms.
 Does NOT auto-repair parentheses — if the patch breaks form structure, it fails
 immediately and no changes are written to disk.
+A patch cannot introduce a stacked reader conditional. To repair an existing
+stack, change only its prefix to one feature expression.
 Use 'lisp-edit-form' instead when replacing or inserting entire forms."
   :args ((file_path :type :string :required t
                     :description "Target file path: relative to the project root, or absolute inside
