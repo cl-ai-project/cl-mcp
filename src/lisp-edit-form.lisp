@@ -9,7 +9,6 @@
                           #:cst-node-start
                           #:cst-node-end)
   (:import-from #:cl-mcp/src/cst
-                #:source-form-body
                 #:cst-node-children
                 #:cst-node-start-line
                 #:parse-top-level-forms
@@ -58,8 +57,14 @@
                 #:*read-with-cl-reader*
                 #:read-time-evaluation-p
                 #:source-read-from-string)
+  ;; These helpers used to be local. A running worker may still have them.
+  (:shadowing-import-from #:cl-mcp/src/lisp-edit-form-core
+                          #:%form-start
+                          #:%target-wrapper-body
+                          #:%conditional-expressions)
   (:import-from #:cl-mcp/src/lisp-edit-form-core
                 #:source-newline
+                #:%conditional-argument-problem
                 #:%skip-blank-and-comments
                 #:%feature-prefix-end
                 #:%skipped-feature-node-p
@@ -745,12 +750,6 @@ package is left homeless by the deletion; one written with a package keeps it."
                  (setf pos (%skip-blank-and-comments prefix end)))))
     (nreverse expressions)))
 
-(defun %form-start (content)
-  "Return the index of CONTENT's first form, past its leading whitespace and
-comments, or NIL when it holds comments only."
-  (let ((start (%skip-blank-and-comments content 0)))
-    (and (< start (length content)) start)))
-
 (defun %put-feature-prefix (content prefix &optional (held-breaks 0))
   "Return CONTENT, validated replacement text, with PREFIX -- feature
 expressions and the whitespace after them -- right before its form.  When
@@ -855,15 +854,6 @@ itself a list is cut at its first space."
                          tokens)
                    (setf pos end))))
       (and (= (length tokens) 2) (nreverse tokens)))))
-
-(defun %target-wrapper-body (nodes target)
-  "Return the wrapper body holding TARGET, or NIL for a top-level target."
-  (unless (member target nodes :test #'eq)
-    (loop for node in nodes
-          when (and (eq (cst-node-kind node) :expr)
-                    (<= (cst-node-start node) (cst-node-start target))
-                    (>= (cst-node-end node) (cst-node-end target)))
-            return (source-form-body node))))
 
 (defun %feature-twin (original nodes target own-expressions content readtable package-name)
   "Return the node of a form the reader skipped -- its feature expression false in
@@ -993,48 +983,6 @@ form itself that the summary would otherwise leave unmentioned."
     (format nil "~%The blank lines around the form were normalized too; pass ~
                  normalize_blank_lines=false to leave them as they were.")))
 
-(defun %conditional-body-end (text body end)
-  "Return the end of the first body within a conditional's range, or NIL if unreadable.
-A skipped outer conditional can include another sibling. Read without evaluating
-reader forms and do not look past END for the argument."
-  (let ((*read-suppress* t)
-        (*read-eval* nil)
-        (*readtable* *standard-readtable*))
-    (ignore-errors
-      (nth-value 1 (read-from-string text t nil :start body :end end
-                                              :preserve-whitespace t)))))
-
-(defun %pending-conditional (text nodes target after-p)
-  "Return a stacked conditional that can still take an argument at TARGET.
-AFTER-P checks the gap after TARGET instead. The CST splits skipped forms
-from the sibling the reader used as the outer conditional's argument. Which
-forms are skipped can change at load time, so count only unconditional forms
-as guaranteed arguments. Every additional #+ or #- can cost one more form."
-  (let ((pending '()))
-    (flet ((next-body (body end)
-             (let ((next (%conditional-body-end text body end)))
-               (and next (< body next end) (%skip-blank-and-comments text next)))))
-      (dolist (node nodes)
-        (when (and (eq node target) (not after-p))
-          (return (first pending)))
-        (when (or (eq (cst-node-kind node) :expr) (%skipped-feature-node-p node))
-          (let ((start (cst-node-start node))
-                (end (cst-node-end node)))
-            (loop while (and start (< start end)) do
-              (multiple-value-bind (body spans) (%feature-prefix-end text start)
-                (cond ((null spans) (pop pending))
-                      ((rest spans)
-                       (loop repeat (1- (length spans)) do (push node pending))))
-                (setf start (and pending (%skipped-feature-node-p node)
-                                 (next-body body end)))))))
-        (when (eq node target)
-          (return (first pending)))))))
-
-(defun %conditional-expressions (text start)
-  "Return the exact feature expressions, ignoring gaps and comments between them."
-  (loop for (from . to) in (nth-value 1 (%feature-prefix-end text start))
-        collect (subseq text from to)))
-
 (defun %check-inserted-conditionals (text readtable package-name source-path)
   "Refuse a stacked prefix on any top-level form of the inserted TEXT.
 The block spans used for formatting cover readable forms only. A skipped form
@@ -1054,51 +1002,6 @@ same source nodes as for the file, including skipped forms."
                       it could take a following form as its argument or reach the end of input. ~
                       Use a single feature expression."
                      expressions (cst-node-start-line node)))))))))
-
-(defun %check-conditional-argument (text nodes target operation spliced inactive-feature)
-  "Refuse to remove or redirect the argument of a stacked reader conditional."
-  ;; An inactive target is named after the first body but retains the entire
-  ;; skipped range. Replacing that range with one form loses the next body,
-  ;; even when the replacement keeps exactly the same feature expressions.
-  (when (and inactive-feature (member operation '(:replace :delete)))
-    (multiple-value-bind (body spans) (%feature-prefix-end text (cst-node-start target))
-      (let ((end (cst-node-end target)))
-        (when (and (rest spans) (not (eql end (%conditional-body-end text body end))))
-          (error "Cannot ~(~A~) at line ~D: the argument of the stacked reader conditional ~A ~
-                  may include another form. Separate the stacked conditionals first."
-                 operation (cst-node-start-line target) inactive-feature)))))
-  (let* ((wrapper (%target-wrapper-body nodes target))
-         (siblings (if wrapper (cst-node-children wrapper) nodes))
-         (start (and spliced (%form-start spliced))))
-    (case operation
-      ((:replace :delete)
-       (let ((before (%conditional-expressions text (cst-node-start target)))
-             (after (and start (%conditional-expressions spliced start))))
-         ;; A body-only edit keeps both the preceding and following arguments.
-         (when (and start (equal before after))
-           (return-from %check-conditional-argument))
-         ;; A new stack can take the next sibling or leave the reader at EOF.
-         ;; Removing an old stack can expose a previously skipped sibling.
-         (when (or (rest after)
-                   (and (rest before)
-                        (some (lambda (node)
-                                (or (eq (cst-node-kind node) :expr)
-                                    (%skipped-feature-node-p node)))
-                              (cdr (member target siblings)))))
-           (error "Cannot ~(~A~) at line ~D: changing the stacked reader conditional ~
-                   ~{~A~^ ~} could change which form supplies its argument. Keep the feature ~
-                   expressions or separate the stacked conditionals first."
-                  operation (cst-node-start-line target) (if (rest after) after before)))))
-      ((:insert-before :insert-after)
-       (unless start (return-from %check-conditional-argument))))
-    (let ((conditional (%pending-conditional text siblings target (eq operation :insert-after))))
-      (when conditional
-        (error "Cannot ~(~A~) at line ~D: the stacked reader conditional ~A on line ~D ~
-                could lose its argument or consume a different form. Keep the form and its ~
-                feature expressions, or separate the stacked conditionals first."
-               operation (cst-node-start-line target)
-               (feature-key text (cst-node-start conditional))
-               (cst-node-start-line conditional))))))
 
 (defun %comment-floor (nodes target)
   "Return where the last node before TARGET among NODES ends, line comments left
@@ -1602,8 +1505,8 @@ line changes as \"blank_lines_normalized\"."
                          (path (namestring abs))
                          (line (cst-node-start-line target)))
                      (when would-change
-                       (%check-conditional-argument original nodes target op-key spliced
-                                                    inactive-feature)
+                       (let ((problem (%conditional-argument-problem location op-key spliced)))
+                         (when problem (error "~A" problem)))
                        (when (member op-key '(:insert-before :insert-after))
                          (%check-inserted-conditionals spliced content-readtable
                                                        file-package-name abs)))

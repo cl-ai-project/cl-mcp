@@ -1216,6 +1216,17 @@ Does NOT auto-repair parentheses — if the patch breaks form structure, it fail
 immediately and no changes are written to disk. Use `lisp-edit-form` instead when
 replacing or inserting entire forms.
 
+Preview and apply both reject a patch that could make a stacked reader
+conditional take a different argument or reach the end of the file without
+one. This includes definitions inside wrappers. A patch can still change the
+body while keeping the existing feature expressions.
+
+To repair a stack, target the guarded definition and patch just its prefix.
+For example, change `#+sbcl #+sbcl` to `#+sbcl` in one patch. This keeps the
+guard on that definition and can restore a following definition that was
+hidden under other feature settings. The repair must leave the body unchanged
+and preserve the argument of any earlier conditional.
+
 Several patches to one file go in one call with `patches` (#326): an array of
 `{form_type, form_name, old_text, new_text}` objects, passed instead of those four
 arguments. They are applied in order, each to the text the ones before it left (so a later

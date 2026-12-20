@@ -24,6 +24,7 @@
                 #:parse-source-document
                 #:wrapper-definitions
                 #:source-form-child
+                #:source-form-body
                 #:cst-node-children
                 #:stray-right-parenthesis
                 #:readtable-unavailable
@@ -63,6 +64,10 @@
                 #:native-namestring
                 #:subpathp)
   (:export #:source-newline
+           #:%form-start
+           #:%target-wrapper-body
+           #:%conditional-expressions
+           #:%conditional-argument-problem
            #:%skip-blank-and-comments
            #:%feature-prefix-end
            #:%skipped-feature-node-p
@@ -406,6 +411,63 @@ how the expressions a form_name opens with are compared with a form's own:
                   (mapcar (lambda (span)
                             (%collapse-whitespace (subseq text (car span) (cdr span))))
                           spans))))))
+
+(defun %form-start (content)
+  "Return the index of CONTENT's first form, past its leading whitespace and
+comments, or NIL when it holds comments only."
+  (let ((start (%skip-blank-and-comments content 0)))
+    (and (< start (length content)) start)))
+
+(defun %target-wrapper-body (nodes target)
+  "Return the wrapper body holding TARGET, or NIL for a top-level target."
+  (unless (member target nodes :test #'eq)
+    (loop for node in nodes
+          when (and (eq (cst-node-kind node) :expr)
+                    (<= (cst-node-start node) (cst-node-start target))
+                    (>= (cst-node-end node) (cst-node-end target)))
+            return (source-form-body node))))
+
+(defun %conditional-body-end (text body end)
+  "Return the end of the first body within a conditional's range, or NIL if unreadable.
+A skipped outer conditional can include another sibling. Read without evaluating
+reader forms and do not look past END for the argument."
+  (let ((*read-suppress* t)
+        (*read-eval* nil)
+        (*readtable* *standard-readtable*))
+    (ignore-errors
+      (nth-value 1 (read-from-string text t nil :start body :end end
+                                              :preserve-whitespace t)))))
+
+(defun %pending-conditional (text nodes target after-p)
+  "Return a stacked conditional that can still take an argument at TARGET.
+AFTER-P checks the gap after TARGET instead. The CST splits skipped forms
+from the sibling the reader used as the outer conditional's argument. Which
+forms are skipped can change at load time, so count only unconditional forms
+as guaranteed arguments. Every additional #+ or #- can cost one more form."
+  (let ((pending '()))
+    (flet ((next-body (body end)
+             (let ((next (%conditional-body-end text body end)))
+               (and next (< body next end) (%skip-blank-and-comments text next)))))
+      (dolist (node nodes)
+        (when (and (eq node target) (not after-p))
+          (return (first pending)))
+        (when (or (eq (cst-node-kind node) :expr) (%skipped-feature-node-p node))
+          (let ((start (cst-node-start node))
+                (end (cst-node-end node)))
+            (loop while (and start (< start end)) do
+              (multiple-value-bind (body spans) (%feature-prefix-end text start)
+                (cond ((null spans) (pop pending))
+                      ((rest spans)
+                       (loop repeat (1- (length spans)) do (push node pending))))
+                (setf start (and pending (%skipped-feature-node-p node)
+                                 (next-body body end)))))))
+        (when (eq node target)
+          (return (first pending)))))))
+
+(defun %conditional-expressions (text start)
+  "Return the exact feature expressions, ignoring gaps and comments between them."
+  (loop for (from . to) in (nth-value 1 (%feature-prefix-end text start))
+        collect (subseq text from to)))
 
 (defun %split-feature-qualified-name (form-name)
   "Return FORM-NAME without the #+/#- feature expressions it opens with, and
@@ -1757,6 +1819,62 @@ one. Only inspect the prefix chain, leaving nested forms in the body alone."
         while child
         append (loop for sibling in (cst-node-children node)
                      when (%skipped-feature-node-p sibling) collect sibling)))
+
+(defun %conditional-argument-problem (location operation spliced)
+  "Return a diagnostic if the edit could redirect a stacked conditional, else NIL.
+SPLICED is the complete replacement or insertion, including any retained prefix."
+  (let* ((text (form-location-text location))
+         (nodes (form-location-nodes location))
+         (target (form-location-node location))
+         (line (cst-node-start-line target))
+         (from (cst-node-start target))
+         (end (cst-node-end target))
+         (wrapper (%target-wrapper-body nodes target))
+         (siblings (if wrapper (cst-node-children wrapper) nodes))
+         (start (and spliced (%form-start spliced))))
+    (flet ((refuse (control &rest args)
+             (return-from %conditional-argument-problem
+               (format nil "Cannot ~(~A~) at line ~D: ~?" operation line control args))))
+      (ecase operation
+        ((:replace :delete :patch)
+         (let ((before (%conditional-expressions text from))
+               (after (and start (%conditional-expressions spliced start))))
+           ;; A skipped range can include a second body. Its first definition
+           ;; supplies the name, but replacing it would lose the sibling too.
+           (when (and (rest before) (form-location-inactive-p location)
+                      (not (eql end (%conditional-body-end text (%feature-prefix-end text from)
+                                                           end))))
+             (refuse "the argument of the stacked reader conditional ~A may include another ~
+                      form. Separate the stacked conditionals first."
+                     (feature-key text from)))
+           (when (and start (equal before after))
+             (return-from %conditional-argument-problem))
+           ;; A prefix-only patch may deliberately repair a stack by reducing
+           ;; it to one guard on exactly the same body. The check for a pending
+           ;; conditional before this form still applies.
+           (when (or (rest after)
+                     (and (rest before)
+                          (some (lambda (node)
+                                  (or (eq (cst-node-kind node) :expr)
+                                      (%skipped-feature-node-p node)))
+                                (cdr (member target siblings)))
+                          (not (and (eq operation :patch) after
+                                    (string= text spliced
+                                             :start1 (%feature-prefix-end text from) :end1 end
+                                             :start2 (%feature-prefix-end spliced start))))))
+             (refuse "changing the stacked reader conditional ~{~A~^ ~} could change which ~
+                      form supplies its argument. Keep the feature expressions or patch only ~
+                      the prefix to a single condition."
+                     (if (rest after) after before)))))
+        ((:insert-before :insert-after)
+         (unless start (return-from %conditional-argument-problem))))
+      (let ((conditional (%pending-conditional text siblings target (eq operation :insert-after))))
+        (when conditional
+          (refuse "the stacked reader conditional ~A on line ~D could lose its argument or ~
+                   consume a different form. Keep the form and its feature expressions, or ~
+                   separate the stacked conditionals first."
+                  (feature-key text (cst-node-start conditional))
+                  (cst-node-start-line conditional)))))))
 
 (defun locate-form-in-text (abs text form-type form-name readtable)
   "Find FORM-TYPE FORM-NAME in TEXT from ABS and return its FORM-LOCATION.

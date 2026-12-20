@@ -133,6 +133,108 @@ running as root), THUNK is skipped instead."
           (ok (and failure (search "skipped" failure)))
           (ok (equal source (fs-read-file path))))))))
 
+(defun %fresh-patch-values (path)
+  "Read the patched source without :SBCL and without any old definitions."
+  (let ((*features* (remove :sbcl *features*))
+        (*package* (make-package (symbol-name (gensym "PATCH-TEST-")) :use '(:cl))))
+    (unwind-protect
+         (progn
+           (load path :verbose nil :print nil)
+           (loop for name in '("TARGET" "TAIL")
+                 for symbol = (find-symbol name)
+                 collect (and symbol (fboundp symbol) (funcall symbol))))
+      (delete-package *package*))))
+
+(deftest patch-rejects-a-redirected-reader-conditional
+  ;; #552: a successful read on the server can still hide the next definition.
+  (let ((*features* (set-difference *features* '(:ccl :optional))))
+    (flet ((refuse (source name old new &key wrapper (expected '(42 1)) (prefix "#+sbcl"))
+             (with-temp-file "tests/tmp/patch-conditional.lisp" source
+               (lambda (path)
+                 (let ((before (alexandria:read-file-into-byte-vector path)))
+                   (dolist (reader (if wrapper '(nil) '(nil :standard)))
+                     (dolist (dry '(t nil))
+                       (let ((message
+                               (handler-case
+                                   (progn
+                                     (lisp-patch-form :file-path path :form-type "defun"
+                                                      :form-name name :old-text old :new-text new
+                                                      :readtable reader :dry-run dry)
+                                     nil)
+                                 (cl-mcp/src/lisp-patch-form::patch-operation-error (e)
+                                   (princ-to-string e)))))
+                         (ok (and message (search prefix message) (search "argument" message)))
+                         (ok (equalp before (alexandria:read-file-into-byte-vector path))))))
+                   (ok (equal expected (%fresh-patch-values path))))))))
+      (let ((source (format nil "#+sbcl (defun impl () 0)~C~%~
+                                 (defun target () 42)~C~%(defun tail () 1)~C~%"
+                            #\Return #\Return #\Return)))
+        (refuse source "impl" "#+sbcl" "#+sbcl #+sbcl")
+        (dolist (prefix '("#1=#+sbcl #+sbcl" "#+sbcl #1=#+sbcl" "'#+sbcl"))
+          (refuse source "impl" "#+sbcl" prefix))
+        ;; A skipped definition can precede the visible one in a single READ.
+        (refuse source "impl" "#+sbcl" "#-sbcl (defun skipped () 9) #+sbcl #+sbcl")
+        (refuse source "impl" "#+sbcl" " #+sbcl #| gap |# #-ccl #+sbcl")
+        (dolist (wrapper '("progn" "eval-when (:load-toplevel :execute)"))
+          (refuse (format nil "(~A ~A)" wrapper source) "impl" "#+sbcl" "#+sbcl #+sbcl"
+                  :wrapper t)))
+      (refuse "#+sbcl (defun impl () 0)" "impl" "#+sbcl" "#+sbcl #+sbcl"
+              :expected '(nil nil))
+      (refuse "#-sbcl (defun impl () 0) (defun target () 42) (defun tail () 1)"
+              "impl" "#-sbcl" "#-sbcl #-optional" :prefix "#-sbcl")
+      (refuse "#+sbcl #+sbcl (defun impl () 0) (defun target () 42) (defun tail () 1)"
+              "target" "(defun target" "#+sbcl (defun target" :expected '(nil 1)))))
+
+(deftest patch-keeps-bodies-and-allows-an-explicit-stack-repair
+  (with-temp-file "tests/tmp/patch-repair.lisp"
+      "#+sbcl #+sbcl (defun impl () 0) (defun target () 42) (defun tail () 1)"
+    (lambda (path)
+      (lisp-patch-form :file-path path :form-type "defun" :form-name "impl"
+                       :old-text "0" :new-text "2")
+      (ok (search "(defun impl () 2)" (fs-read-file path)))
+      (ok (equal '(nil 1) (%fresh-patch-values path)))
+      (dolist (dry '(t nil))
+        (lisp-patch-form :file-path path :form-type "defun" :form-name "impl"
+                         :old-text "#+sbcl #+sbcl" :new-text "#+sbcl" :dry-run dry)
+        (ok (equal (if dry '(nil 1) '(42 1)) (%fresh-patch-values path)))))))
+
+(deftest patch-conditional-failure-rolls-back-the-batch
+  (let ((source "(defun first-one () 0) #+sbcl (defun impl () 1) (defun target () 42)"))
+    (with-temp-file "tests/tmp/patch-conditional-batch.lisp" source
+      (lambda (path)
+        (dolist (dry '(t nil))
+          (let ((message
+                  (handler-case
+                      (progn
+                        (cl-mcp/src/lisp-patch-form::lisp-patch-form-many
+                         :file-path path :dry-run dry
+                         :patches '((:form-type "defun" :form-name "first-one"
+                                     :old-text "0" :new-text "7")
+                                    (:form-type "defun" :form-name "impl"
+                                     :old-text "#+sbcl" :new-text "#+sbcl #+sbcl")))
+                        nil)
+                    (error (e) (princ-to-string e)))))
+            (ok (and message (search "Patch 2 of 2" message) (search "#+sbcl" message)))
+            (ok (equal source (fs-read-file path)))))))))
+
+(deftest patch-checks-the-children-when-targeting-the-wrapper
+  (dolist (source '("(progn nil #+sbcl (defun impl () 0) (defun target () 42) (defun tail () 1))"
+                    "(progn nil (progn #+sbcl (defun impl () 0) (defun target () 42)
+                                  (defun tail () 1)))"))
+    (with-temp-file "tests/tmp/patch-wrapper-children.lisp" source
+      (lambda (path)
+        (dolist (reader '(nil :standard))
+          (dolist (dry '(t nil))
+            (ok (rove:signals
+                 (lisp-patch-form :file-path path :form-type "progn" :form-name "nil"
+                                  :old-text "#+sbcl" :new-text "#+sbcl #+sbcl"
+                                  :dry-run dry :readtable reader)))
+            (ok (equal source (fs-read-file path)))))
+        (ok (equal '(42 1) (%fresh-patch-values path)))
+        (lisp-patch-form :file-path path :form-type "progn" :form-name "nil"
+                         :old-text "42" :new-text "43")
+        (ok (equal '(43 1) (%fresh-patch-values path)))))))
+
 (deftest lisp-patch-form-basic
   (testing "patch replaces a sub-expression within a defun"
     (with-temp-file "tests/tmp/patch-basic.lisp"
