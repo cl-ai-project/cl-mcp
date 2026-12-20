@@ -323,6 +323,45 @@ return (VALUES text payload): the rendered summary and the result hash."
     (values (and content (plusp (length content)) (gethash "text" (aref content 0)))
             payload)))
 
+(deftest clgrep-checks-linked-files-and-directories
+  (let* ((base (uiop:ensure-directory-pathname
+                (sb-posix:mkdtemp
+                 (uiop:native-namestring (merge-pathnames "grep-XXXXXX"
+                                                          (uiop:temporary-directory))))))
+         (*project-root* (merge-pathnames "project/" base))
+         (outside (merge-pathnames "other/" base))
+         (links '("out" "alias.lisp" "back")))
+    (unwind-protect
+         (progn
+           (dolist (dir (list *project-root* outside))
+             (ensure-directories-exist dir)
+             (with-open-file (s (merge-pathnames "sample.lisp" dir) :direction :output)
+               (format s "(defun ~A () :probe)" (if (eq dir outside) "private" "local"))))
+           (loop for name in links
+                 for target in '("../other" "../other/sample.lisp" ".")
+                 do (sb-posix:symlink target (namestring (merge-pathnames name *project-root*))))
+           (multiple-value-bind (text payload)
+               (%call-clgrep ":probe" "recursive" t "include_form" t)
+             (ok (= 1 (gethash "count" payload)))
+             (ok (search "local" text))
+             (ok (not (search "private" (with-output-to-string (s) (yason:encode payload s)))))
+             (ok (eql 2 (gethash "skipped_paths" payload)))
+             (ok (search "Skipped 2" text))))
+      (dolist (link links)
+        (ignore-errors (sb-posix:unlink (namestring (merge-pathnames link *project-root*)))))
+      (uiop:delete-directory-tree base :validate t))))
+
+(deftest clgrep-keeps-searching-after-invalid-utf8
+  (uiop:with-temporary-file (:pathname file :type "lisp" :stream out
+                             :element-type '(unsigned-byte 8))
+    (write-sequence #(59 59 32 255 10) out)
+    (write-sequence (sb-ext:string-to-octets "(defun still-here () 42)") out)
+    (finish-output out)
+    (let ((*project-root* (uiop:pathname-directory-pathname file)))
+      (multiple-value-bind (text payload) (%call-clgrep "still-here" "path" (namestring file))
+        (ok (search "still-here" text))
+        (ok (= 1 (gethash "count" payload)))))))
+
 (deftest clgrep-search-tool-lists-matches-inside-an-unterminated-form
   (with-broken-fixture ("tests/tmp/clgrep-broken/")
     (multiple-value-bind (text payload)

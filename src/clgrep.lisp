@@ -7,7 +7,8 @@
   (:import-from #:cl-mcp/src/utils/paths
                 #:native-path-namestring
                 #:normalize-path-for-display
-                #:resolve-readable-path)
+                #:resolve-readable-path
+                #:allowed-read-path)
   (:import-from #:cl-mcp/src/utils/hash
                 #:alist-to-hash-table)
   (:import-from #:cl-mcp/src/utils/clgrep
@@ -79,8 +80,8 @@ Arguments:
   TIMEOUT-SECONDS  - Stop the search after this many seconds (default:
                      *CLGREP-DEFAULT-TIMEOUT-SECONDS*; NIL for none)
 
-Returns two values: a list of alists, and true when the search was stopped by
-TIMEOUT-SECONDS, its results then being those found until then.  Each alist
+Returns the matches collected, whether TIMEOUT-SECONDS stopped the search,
+and the number of paths skipped by the read policy. Each matching alist
 contains:
   :file            - File path, relative to the project root (not to PATH), or
                      absolute when the file lives outside it, as every other
@@ -100,10 +101,17 @@ contains:
     (error "Pattern cannot be empty"))
   (let ((effective-limit (or limit 200))
         (search-path (resolve-readable-path path :must-exist t))
-        (types (%parse-form-types form-types)))
+        (types (%parse-form-types form-types))
+        (skipped 0))
     (multiple-value-bind (results timed-out)
         (semantic-grep search-path pattern
                        :recursive recursive
+                       :resolve-path
+                       (lambda (entry)
+                         ;; Follow only existing targets and open the checked pathname.
+                         (or (handler-case (allowed-read-path (truename entry))
+                               (file-error () nil))
+                             (progn (incf skipped) nil)))
                        :case-insensitive case-insensitive
                        :form-types types
                        :include-form include-form
@@ -119,7 +127,7 @@ contains:
                    "include-form" include-form
                    "matches" (length results)
                    "timed-out" timed-out))
-      (values (mapcar #'%normalize-result results) timed-out))))
+      (values (mapcar #'%normalize-result results) timed-out skipped))))
 
 (defun %one-line (text &optional (max-chars 120))
   "Return TEXT trimmed, its whitespace runs made single spaces, cut to MAX-CHARS
@@ -201,7 +209,7 @@ The search is the cancellable region of the call (CALL-CANCELLABLE): a
 notifications/cancelled for ID in this session interrupts it.  When
 TIMEOUT-SECONDS runs out first, the matches found until then are returned with
 'timed_out' true and a line in the text that says so."
-  (multiple-value-bind (results timed-out)
+  (multiple-value-bind (results timed-out skipped)
       (call-cancellable (or *transport-session-id* *current-session-id*) id
                         (lambda ()
                           (clgrep-search pattern
@@ -239,6 +247,9 @@ TIMEOUT-SECONDS runs out first, the matches found until then are returned with
                          ;; are not rendered by most clients.
                          (dolist (note notes)
                            (format s "~A~%" note))
+                         (when (plusp skipped)
+                           (format s "Skipped ~D path~:P outside the readable roots or ~
+                                      no longer accessible.~%" skipped))
                          (when timed-out
                            (format s "Search stopped after ~A second~:P (timeout_seconds): ~
 the matches above are those found until then.  A pattern that backtracks -- a ~
@@ -247,7 +258,8 @@ it, or narrow path.~%"
                                    timeout-seconds))))
                       "matches" formatted
                       "count" (length formatted)
-                      "limited" (<= effective-limit (length results))
+                      "skipped_paths" skipped
+                      "limited" (json-bool (<= effective-limit (length results)))
                       "timed_out" (json-bool timed-out))))
       (when notes
         (setf (gethash "notes" payload) (coerce notes 'vector)))
@@ -270,6 +282,9 @@ lisp-read-file name_pattern instead.
 A file that does not parse (a form left open to the end of the file) is still
 searched: matches inside the unclosed form are listed one per line, attributed
 to that form, and a NOTE names the file and the line where it opens.
+
+Each linked file or directory must resolve inside a readable root. 'skipped_paths'
+counts refused paths. Invalid UTF-8 is searched with replacement characters.
 
 Each match's 'file' is relative to the project root -- not to 'path' -- so a
 file under the root can be passed straight to lisp-read-file however the search

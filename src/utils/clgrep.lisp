@@ -535,7 +535,10 @@ Returns an alist like extract-toplevel-form, or NIL."
    searches the spans in source order."
   (let ((results nil))
     (handler-case
-     (let ((content (or content (uiop/stream:read-file-string filepath)))
+     (let ((content (or content
+                         (uiop/stream:read-file-string
+                          filepath :external-format
+                          '(:utf-8 :replacement #\Replacement_Character))))
            (scanner
             (if case-insensitive
                 (cl-ppcre:create-scanner pattern :case-insensitive-mode t)
@@ -630,12 +633,15 @@ It runs inside the request's cancellable search and shares its result limit and 
   "Absolute INTERNAL-REAL-TIME deadline of the current search, or NIL for no timeout.")
 
 (defun semantic-grep (root-directory pattern &key (recursive t) case-insensitive form-types
-                                                  (include-form t) limit timeout-seconds)
+                                                  (include-form t) limit timeout-seconds
+                                                  resolve-path)
   "Search for PATTERN across all Lisp files in ROOT-DIRECTORY.
    Return two values: the results, and true when TIMEOUT-SECONDS ran out
    first, in which case the results are those collected until then.
 
    Keyword arguments:
+     :resolve-path     - Optional function resolving each discovered path to a
+                         readable target, or NIL to skip it.
      :recursive        - If true (default), search subdirectories recursively
      :case-insensitive - If true, perform case-insensitive matching
      :form-types       - List of form types to include (e.g., '(\"defun\" \"defmethod\"))
@@ -684,8 +690,9 @@ It runs inside the request's cancellable search and shares its result limit and 
         (count 0)
         (timed-out nil))
     (flet ((search-files ()
-             (dolist (file (collect-target-files root-directory :recursive recursive
-                                                 :additional-file-p *file-search-provider*))
+             (dolist (file (cl-mcp/src/utils/file-discovery:collect-target-files
+                            root-directory :recursive recursive :resolve-path resolve-path
+                            :additional-file-p *file-search-provider*))
                (when (and limit (>= count limit))
                  (return))
                (let ((searcher (and *file-search-provider* (funcall *file-search-provider* file))))

@@ -1388,6 +1388,10 @@ Output:
 - `count` (entries), `limited` (the raw hit count reached `limit`), `timed_out` (the search
   was stopped by `timeout_seconds`; the text then ends with `Search stopped after N seconds`),
   and `notes` (array, when present).
+- `skipped_paths` counts files and directories refused by the read policy or lost
+  during resolution. A rejected directory counts once. The search checks link
+  targets before descent and visits each resolved directory once. It decodes invalid
+  UTF-8 with replacement characters so the rest of the file remains searchable.
 
 A file that does not parse is still searched: a form left open to the end of the file
 swallows the rest of it, so each hit inside it gets an entry of its own, attributed to that
