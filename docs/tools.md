@@ -549,8 +549,8 @@ Output fields:
   under the active root, `external` for one outside it, `no-root` when the session has
   no root, or `unknown` when the path or its location could not be determined.
   An external target is flagged in the summary even if it is intentional.
-  With MCP 2025-06-18 or later these fields and the summary also appear in
-  `structuredContent` after a successful load.
+  With MCP 2025-06-18 or later every successful load includes these fields and
+  the summary in `structuredContent`. Clients that prefer it may display JSON.
 - `auto_discovered_asd` (string, when it happened): the system was not known to ASDF, and this
   `.asd` under the project root was found and registered for it; the text says
   `Auto-registered …`
@@ -1362,8 +1362,9 @@ Input:
 - `include_form` (boolean, default `false`): attach each form's full text; a form longer than
   2000 characters is cut to the lines within five of the hit plus its first and last two lines,
   with `...` marking the gaps.
-- `timeout_seconds` (positive number, default `15`): stop the search after this long and
-  return the hits found until then. The search runs in the parent, and over stdio nothing else
+- `timeout_seconds` (positive number, default `15`): the timer starts after file
+  discovery and read permission checks. Return the hits found before it expires.
+  The search runs in the parent, and over stdio nothing else
   is answered meanwhile, so a pattern that backtracks without end — a nested repetition such
   as `(a*)*` against a long run of `a`s — is cut off rather than holding the server. The
   deadline is taken during a regex match, mid-line included, and only there: reading a file
@@ -1402,10 +1403,11 @@ Output:
 - `count` (entries), `limited` (the raw hit count reached `limit`), `timed_out` (the search
   was stopped by `timeout_seconds`; the text then ends with `Search stopped after N seconds`),
   and `notes` (array, when present).
-- `skipped_paths` counts files and directories refused by the read policy or lost
-  during resolution. A rejected directory counts once. The search checks link
-  targets before descent and visits each resolved directory once. It decodes invalid
-  UTF-8 with replacement characters so the rest of the file remains searchable.
+- `skipped_paths` counts candidates that fail the read check, including those that
+  disappear between enumeration and the check. A rejected directory counts once.
+  Broken links filtered out during enumeration do not count. Each resolved file
+  and directory is searched at most once, even through multiple symbolic links.
+  Invalid UTF-8 is decoded with replacement characters so the rest stays searchable.
 
 A file that does not parse is still searched: a form left open to the end of the file
 swallows the rest of it, so each hit inside it gets an entry of its own, attributed to that

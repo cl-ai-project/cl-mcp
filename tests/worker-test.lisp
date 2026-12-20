@@ -1080,8 +1080,14 @@ Cleans up server and socket on exit. AUTHENTICATED selects post-auth tests."
 
 (deftest worker-reports-the-loaded-system-definition
   (with-handler-server (stream :authenticated t)
-    (let ((expected (uiop:native-namestring (truename (asdf:system-source-file "cl-mcp"))))
-          (params (make-hash-table :test 'equal)))
+    ;; The handler thread sees the server default, outside the test's bindings.
+    (let* ((root (sb-ext:symbol-global-value '*project-root*))
+           (asd (truename (asdf:system-source-file "cl-mcp")))
+           (expected (uiop:native-namestring asd))
+           (location (cond ((null root) "no-root")
+                           ((uiop:subpathp asd (truename root)) "project")
+                           (t "external")))
+           (params (make-hash-table :test 'equal)))
       (loop for method in '("worker/load-system" "worker/run-tests")
             for name in '("cl-mcp" "cl-mcp/tests/utils/strings-test")
             for id from 300
@@ -1089,7 +1095,7 @@ Cleans up server and socket on exit. AUTHENTICATED selects post-auth tests."
                (let* ((reply (%send-and-receive stream id method params))
                       (result (%result-of reply)))
                  (ok (equal expected (gethash "resolved_asd" result)))
-                 (ok (stringp (gethash "asd_location" result)))
+                 (ok (equal location (gethash "asd_location" result)))
                  (ok (search expected (gethash "text" (elt (gethash "content" result) 0)))))))))
 
 (deftest worker-run-tests-requires-system

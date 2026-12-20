@@ -266,16 +266,16 @@ search reads with interrupts disabled, so no deadline could stop it there."
   "Collect regular Lisp source files under ROOT-DIRECTORY, or the named file.
 Also accept files selected by ADDITIONAL-FILE-P. Apply each directory's ignore rules
 relative to it. Prune excluded directories.
-When given, RESOLVE-PATH returns a readable target or NIL for each candidate.
-Check each directory before reading its ignore files. Visit each resolved directory once."
+RESOLVE-PATH takes a candidate and its resolved parent, returning a readable target
+or NIL. Check directories before reading ignore files. Visit each resolved path once."
   (let ((root (truename root-directory))
         (visited (make-hash-table :test #'equal))
         (result nil))
     (when (uiop:file-pathname-p root)
       (return-from collect-target-files
         (when (%searchable-file-p root additional-file-p) (list root))))
-    (labels ((resolve (entry)
-               (if resolve-path (funcall resolve-path entry) entry))
+    (labels ((resolve (entry dir)
+               (if resolve-path (funcall resolve-path entry dir) entry))
              (ignored-p (entry scopes)
                (loop for (dir . patterns) in scopes
                      do (multiple-value-bind (ignored matched)
@@ -290,13 +290,15 @@ Check each directory before reading its ignore files. Visit each resolved direct
                  (dolist (entry (uiop:directory* (merge-pathnames uiop:*wild-file* dir)))
                    (when (and (%searchable-file-p entry additional-file-p)
                                (not (ignored-p entry scopes)))
-                     (let ((target (resolve entry)))
-                       (when target (push target result)))))
+                     (let ((target (resolve entry dir)))
+                       (when (and target (not (gethash target visited)))
+                         (setf (gethash target visited) t)
+                         (push target result)))))
                  (when recursive
                    (dolist (child (uiop:subdirectories dir))
                      (unless (or (equal ".git" (car (last (pathname-directory child))))
                                  (ignored-p child scopes))
-                       (let ((target (resolve child)))
+                       (let ((target (resolve child dir)))
                          (when target (walk target scopes)))))))))
       (walk root (list (cons root (%compile-ignore-patterns
                                    (%local-ignore-patterns

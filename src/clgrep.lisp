@@ -8,6 +8,7 @@
                 #:native-path-namestring
                 #:normalize-path-for-display
                 #:resolve-readable-path
+                #:path-inside-p
                 #:allowed-read-path)
   (:import-from #:cl-mcp/src/utils/hash
                 #:alist-to-hash-table)
@@ -56,11 +57,21 @@ Accepts a list of strings, a vector of strings, a single string, or NIL."
     (t nil)))
 
 (defparameter *clgrep-default-timeout-seconds* 15
-  "Seconds a clgrep-search runs before it is stopped, when the call names no
+  "Seconds to search after file discovery when the call names no
 timeout_seconds.  The search runs inline in the server process, and over stdio
 nothing else is answered while it runs, so a pattern that backtracks without
 end -- (a*)*[^ab] against a long run of a's -- must not hold it for longer.
 A search of a whole project normally takes well under a second.")
+
+(defun %readable-search-target (entry directory)
+  "Resolve ENTRY under an already authorized physical DIRECTORY.
+Only links leaving DIRECTORY need another policy check, which can consult ASDF."
+  (handler-case
+      (let ((target (truename entry)))
+        (if (path-inside-p target directory)
+            target
+            (allowed-read-path target)))
+    (file-error () nil)))
 
 (defun clgrep-search (pattern &key path recursive case-insensitive form-types limit include-form
                                    (timeout-seconds *clgrep-default-timeout-seconds*))
@@ -77,7 +88,7 @@ Arguments:
   FORM-TYPES       - Filter by form types, e.g., '(\"defun\" \"defmethod\") (optional)
   LIMIT            - Maximum number of results to return (optional)
   INCLUDE-FORM     - If true, include full form text in results (default: NIL)
-  TIMEOUT-SECONDS  - Stop the search after this many seconds (default:
+  TIMEOUT-SECONDS  - Limit matching after discovery to this many seconds (default:
                      *CLGREP-DEFAULT-TIMEOUT-SECONDS*; NIL for none)
 
 Returns the matches collected, whether TIMEOUT-SECONDS stopped the search,
@@ -100,17 +111,16 @@ contains:
             (zerop (length (string-trim '(#\Space #\Tab) pattern))))
     (error "Pattern cannot be empty"))
   (let ((effective-limit (or limit 200))
-        (search-path (resolve-readable-path path :must-exist t))
+        (search-path (sb-sys:without-interrupts
+                       (resolve-readable-path path :must-exist t)))
         (types (%parse-form-types form-types))
         (skipped 0))
     (multiple-value-bind (results timed-out)
         (semantic-grep search-path pattern
                        :recursive recursive
                        :resolve-path
-                       (lambda (entry)
-                         ;; Follow only existing targets and open the checked pathname.
-                         (or (handler-case (allowed-read-path (truename entry))
-                               (file-error () nil))
+                       (lambda (entry directory)
+                         (or (%readable-search-target entry directory)
                              (progn (incf skipped) nil)))
                        :case-insensitive case-insensitive
                        :form-types types
@@ -294,8 +304,8 @@ takes as it is.
 Only .lisp, .asd and .ros files are searched, honouring the .gitignore of the
 search root alone. A line outside every top-level form is never reported.
 
-The search stops after timeout_seconds (default 15) and returns what it found
-by then, saying so; a cancelled request (notifications/cancelled) stops it too.
+The timeout_seconds budget (default 15) starts after file discovery. A timeout
+returns the hits found so far. A cancellation (notifications/cancelled) stops the search.
 
 Recommended workflow:
 1. clgrep-search to locate functions/usages across the project
@@ -325,7 +335,7 @@ it was reached")
                        :description "Add each form's text to the JSON matches (default: false; the
 content text shows signatures either way)")
          (timeout-seconds :type :number :json-name "timeout_seconds"
-                          :description "Stop the search after this many seconds and return the
+                          :description "After discovery, search for this many seconds and return the
 matches found until then (optional, default 15); the text then says so and the JSON 'timed_out' is
 true. A pattern with nested repetition, such as (a*)*, can backtrack for minutes on one long
 line."))

@@ -323,6 +323,27 @@ return (VALUES text payload): the rendered summary and the result hash."
     (values (and content (plusp (length content)) (gethash "text" (aref content 0)))
             payload)))
 
+(deftest clgrep-discovers-files-before-starting-the-search-timer
+  (with-broken-fixture ("tests/tmp/clgrep-discovery/")
+    (let ((deadlines nil))
+      (cl-mcp/src/utils/clgrep:semantic-grep
+       dir "alpha" :timeout-seconds 5
+       :resolve-path (lambda (entry parent)
+                       (ok (equal parent (truename dir)))
+                       (push cl-mcp/src/utils/clgrep:*search-deadline* deadlines)
+                       entry))
+      (ok (equal '(nil nil) deadlines)))))
+
+(deftest clgrep-reuses-the-permission-of-a-resolved-directory
+  ;; Model a directory admitted by ASDF at the start of the search. Its
+  ;; descendants must stay searchable without consulting the registry again.
+  (uiop:with-temporary-file (:pathname file :type "lisp")
+    (let* ((*project-root* (asdf:system-source-directory :cl-mcp))
+           (target (truename file))
+           (directory (uiop:pathname-directory-pathname target)))
+      (ok (not (cl-mcp/src/utils/paths:allowed-read-path target)))
+      (ok (equal target (cl-mcp/src/clgrep::%readable-search-target file directory))))))
+
 (deftest clgrep-checks-linked-files-and-directories
   (let* ((base (uiop:ensure-directory-pathname
                 (sb-posix:mkdtemp
@@ -330,7 +351,7 @@ return (VALUES text payload): the rendered summary and the result hash."
                                                           (uiop:temporary-directory))))))
          (*project-root* (merge-pathnames "project/" base))
          (outside (merge-pathnames "other/" base))
-         (links '("out" "alias.lisp" "back")))
+         (links '("out" "alias.lisp" "back" "dup.lisp" "broken.lisp")))
     (unwind-protect
          (progn
            (dolist (dir (list *project-root* outside))
@@ -338,12 +359,14 @@ return (VALUES text payload): the rendered summary and the result hash."
              (with-open-file (s (merge-pathnames "sample.lisp" dir) :direction :output)
                (format s "(defun ~A () :probe)" (if (eq dir outside) "private" "local"))))
            (loop for name in links
-                 for target in '("../other" "../other/sample.lisp" ".")
+                 for target in '("../other" "../other/sample.lisp" "." "sample.lisp" "missing")
                  do (sb-posix:symlink target (namestring (merge-pathnames name *project-root*))))
            (multiple-value-bind (text payload)
                (%call-clgrep ":probe" "recursive" t "include_form" t)
              (ok (= 1 (gethash "count" payload)))
              (ok (search "local" text))
+             (let ((hit (elt (gethash "matches" payload) 0)))
+               (ok (= 1 (length (gethash "match_lines" hit)))))
              (ok (not (search "private" (with-output-to-string (s) (yason:encode payload s)))))
              (ok (eql 2 (gethash "skipped_paths" payload)))
              (ok (search "Skipped 2" text))))
@@ -354,13 +377,22 @@ return (VALUES text payload): the rendered summary and the result hash."
 (deftest clgrep-keeps-searching-after-invalid-utf8
   (uiop:with-temporary-file (:pathname file :type "lisp" :stream out
                              :element-type '(unsigned-byte 8))
-    (write-sequence #(59 59 32 255 10) out)
-    (write-sequence (sb-ext:string-to-octets "(defun still-here () 42)") out)
+    (write-sequence (sb-ext:string-to-octets
+                     (format nil "(defun probe-before () 1)~%(defun probe-during () \"")) out)
+    (write-byte 255 out)
+    (write-sequence (sb-ext:string-to-octets
+                     (format nil "\")~%(defun probe-after () 3)")) out)
     (finish-output out)
     (let ((*project-root* (uiop:pathname-directory-pathname file)))
-      (multiple-value-bind (text payload) (%call-clgrep "still-here" "path" (namestring file))
-        (ok (search "still-here" text))
-        (ok (= 1 (gethash "count" payload)))))))
+      (multiple-value-bind (text payload) (%call-clgrep "probe-" "path" (namestring file))
+        (declare (ignore text))
+        (let ((matches (gethash "matches" payload)))
+          (ok (= 3 (gethash "count" payload)))
+          (ok (equal '(1 2 3) (map 'list (lambda (hit) (gethash "line" hit)) matches)))
+          (ok (equal (list "(defun probe-before () 1)"
+                           (format nil "(defun probe-during () \"~C\")" (code-char #xfffd))
+                           "(defun probe-after () 3)")
+                     (map 'list (lambda (hit) (gethash "match" hit)) matches))))))))
 
 (deftest clgrep-search-tool-lists-matches-inside-an-unterminated-form
   (with-broken-fixture ("tests/tmp/clgrep-broken/")

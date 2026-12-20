@@ -418,6 +418,26 @@ in the cleanup form regardless of success or failure."
               "params" (make-ht "name" name "arguments" arguments)))
     state)))
 
+(deftest pooled-tools-report-the-loaded-system-definition
+  (if (not (spawn-available-p))
+      (skip "Worker spawning is unavailable")
+      (let ((*use-worker-pool* t)
+            (*current-session-id* "pooled-system-definition")
+            (cl-mcp/src/project-root:*project-root* (asdf:system-source-directory "cl-mcp"))
+            (expected (uiop:native-namestring (truename (asdf:system-source-file "cl-mcp"))))
+            (state (make-state)))
+        (setf (cl-mcp/src/state:protocol-version state) "2025-11-25")
+        (with-pool ()
+          (loop for tool in '("load-system" "run-tests")
+                for system in '("cl-mcp" "cl-mcp/tests/utils/strings-test")
+                for reply = (%call-repl-tool state tool (make-ht "system" system))
+                for result = (gethash "result" reply)
+                for data = (and result (gethash "structuredContent" result))
+                do (ok (and result (not (gethash "isError" result))))
+                   (ok (and data (equal expected (gethash "resolved_asd" data))))
+                   (ok (and data (equal "project" (gethash "asd_location" data))))
+                   (ok (and data (search expected (gethash "summary" data)))))))))
+
 (deftest pooled-repl-eval-accepts-json-integer-valued-print-length
   (if (not (spawn-available-p))
       (skip "SBCL launcher unavailable")
