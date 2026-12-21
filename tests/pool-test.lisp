@@ -1406,6 +1406,32 @@ in the cleanup form regardless of success or failure."
 ;;; Health monitor test (Issue #3, Critical)
 ;;; ---------------------------------------------------------------------------
 
+(deftest monitor-keeps-idle-stderr-until-the-session-sees-the-reset
+  ;; Simulate a dead worker whose pipe only reaches EOF after process exit.
+  (let ((*current-session-id* "monitor-stderr"))
+    (with-pool ()
+      (let* ((process (sb-ext:run-program "/bin/sh"
+                                          '("-c" "(sleep 0.3; printf idle-marker >&2) & exit 1")
+                                          :wait nil :output nil :error :stream))
+             (worker (cl-mcp/src/worker-client:make-worker
+                      :id -45 :state :bound :session-id *current-session-id*
+                      :process-info process))
+             (params (%make-eval-params "(+ 1 1)")))
+        (unwind-protect
+             (progn
+               (cl-mcp/src/worker-client::%start-stderr-drain worker)
+               (sb-ext:process-wait process)
+               (cl-mcp/src/pool::%handle-worker-crash worker)
+               (let* ((reply (proxy-to-worker 1 "worker/eval" params))
+                      (content (gethash "content" reply)))
+                 (ok (equal "not-executed" (gethash "execution_status" reply)))
+                 (ok (and (= 2 (length content))
+                          (search "idle-marker" (gethash "text" (aref content 1))))))
+               (let ((reply (proxy-to-worker 2 "worker/eval" params)))
+                 (ok (not (gethash "isError" reply)))
+                 (ok (not (search "idle-marker" (encode-json-line reply))))))
+          (kill-worker worker))))))
+
 (deftest health-monitor-detects-crashed-worker
   (testing "health monitor detects SIGKILL'd worker and recovers"
     (unless (spawn-available-p)

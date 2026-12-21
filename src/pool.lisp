@@ -31,6 +31,7 @@
                 #:worker-state #:worker-session-id
                 #:worker-init-state #:worker-init-error
                 #:record-worker-termination
+                #:%await-crash-diagnostic
                 #:worker-leaked-threads
                 #:worker-tcp-port
                 #:worker-pid #:worker-id
@@ -1193,6 +1194,10 @@ the shutdown ends the worker."
           (setf exit-status (string-downcase (symbol-name status))))
         (when (member status '(:exited :signaled))
           (setf exit-code (sb-ext:process-exit-code proc)))))
+    ;; The process can exit before the reader sees the final bytes. Finish
+    ;; collecting them before publishing the reset, outside the shared lock.
+    (when (and *pool-running* (eq :bound (worker-state crashed-worker)) exit-code)
+      (%await-crash-diagnostic crashed-worker "process-died"))
     (bordeaux-threads:with-lock-held (*pool-lock*)
       (unless *pool-running*
         (return-from %handle-worker-crash))

@@ -102,13 +102,19 @@ message SBCL prints on a control stack guard page fault, among them
 `control_stack_guard_page_protected not NIL`. The server uses fixed
 descriptions and never copies the worker's stderr into the reset notice.
 
-When a worker crashes during a request, that request's error response can also
-include a second text item in `content`, headed `Worker stderr (last lines):`.
+After a crash, the owning session's error response can include a second text
+item in `content`, headed `Recent worker stderr (may include delayed output):`.
 It contains up to 20 recent diagnostic lines (4096 characters total) from the
-worker's process stderr, including a final line without a newline. Treat it as
-output from the evaluated program. The first text item retains the state-loss
-and retry guidance. Only the session that sent the request can receive this
-excerpt. It is never stored in the reset notice or shown in `pool-status`.
+worker's process stderr. Treat it as output from the evaluated program.
+The first text item retains the state-loss and retry guidance. The excerpt
+stays separate from the reset notice and never appears in `pool-status`.
+
+Each reply from the worker clears the lines collected so far. This leaves
+diagnostics from a crash between calls available when the next call discovers
+the loss. If the pool detects the crash first, the next proxy response reporting
+that pending reset can include the latest available excerpt. The RPC socket
+and stderr pipe are independent, so a line can arrive after its request has
+finished. The excerpt describes the worker and may span more than one request.
 
 A single reader drains stderr from launch, including while the server waits
 for the startup handshake. Startup errors can include up to 4096 characters
@@ -116,19 +122,21 @@ from the start of the failure, including quoted component names. An SBCL
 `Unhandled` header or a `worker.fatal` log entry takes precedence over earlier
 build output. Successful authentication discards the startup excerpt.
 
-The reader suppresses lines resembling credentials before forwarding them
-to the server log or saving them for either excerpt. The crash excerpt for
-an RPC also omits structured logs, assignments, runtime frames and hexadecimal addresses.
+The reader masks the worker's authentication secret and recognizable
+credential values before logging or saving output. It keeps ordinary text
+such as `cl-tokenizer` and paths containing commit hashes. Lines longer than
+4096 characters retain a bounded prefix with a `[truncated]` marker.
+The runtime crash excerpt also omits structured logs, assignments, runtime
+frames and hexadecimal addresses.
 These filters cannot recognize every possible secret. Avoid printing sensitive
 values to process stderr.
 
-On unexpected EOF or a transport failure after the process has exited,
-the server allows up to one second in total for exit and the last stderr
-lines to arrive. A planned stop or request timeout skips this wait. A
-diagnostic can be absent if the pool records the loss first or the output
-arrives too late.
+On unexpected EOF, a stream error, or detection of process exit, the server
+allows up to one second for exit and the last stderr lines to arrive. This
+includes a final line without a newline if the pipe closes in time. A
+planned stop or request timeout skips this wait. Late output can be lost.
 
-It is told by the first response that can: the request that met the loss,
+The first available response reports the reset. This can be the request that met the loss,
 or else the session's next request, which is then not run
 (`not-executed`) because it was written against state that no longer
 exists. Several losses not yet told are told together. A `pool-kill-worker`
