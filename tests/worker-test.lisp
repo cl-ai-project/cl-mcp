@@ -1935,7 +1935,21 @@ exit 1")
     (let ((text (get-output-stream-string log)))
       (ok (search "diagnosis" text))
       (ok (search "[truncated]" text))
-      (ok (not (search "ffff" text))))))
+      (ok (not (search "ffff" text)))))
+  ;; The first mask shortens the line enough to expose the end of the
+  ;; lookahead buffer. Only a few token characters fit in that buffer.
+  (let* ((worker (cl-mcp/src/worker-client:make-worker :session-id "cut"))
+         (log (make-string-output-stream))
+         (cl-mcp/src/log:*log-stream* log)
+         (start (format nil "diagnosis: Bearer ~A " (make-string 300 :initial-element #\x)))
+         (line (format nil "~A~A ghp_abcdef0123456789"
+                       start (make-string (- 4224 (length start) 10) :initial-element #\z))))
+    (cl-mcp/src/worker-client::%drain-worker-stderr worker (make-string-input-stream line))
+    (dolist (text (list (get-output-stream-string log)
+                        (cl-mcp/src/worker-client::%stderr-excerpt worker)))
+      (ok (search "diagnosis" text))
+      (ok (search "[truncated]" text))
+      (ok (not (search "ghp_" text))))))
 
 (deftest monitor-stderr-is-scoped-to-the-claimed-event
   (let ((session "reused-stderr-session"))

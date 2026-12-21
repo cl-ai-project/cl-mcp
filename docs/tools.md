@@ -136,12 +136,17 @@ allows up to one second for exit and the last stderr lines to arrive. This
 includes a final line without a newline if the pipe closes in time. A
 planned stop or request timeout skips this wait. Late output can be lost.
 
+If a request arrives while the monitor is collecting diagnostics from its
+dead worker, it waits for the monitor to record the loss. The server does
+not send the request to that worker. The response reports `not-executed`.
+
 The first available response reports the reset. This can be the request that met the loss,
 or else the session's next request, which is then not run
 (`not-executed`) because it was written against state that no longer
 exists. Several losses not yet told are told together. A `pool-kill-worker`
 response tells the kill itself (`Worker 12 was stopped by pool-kill-worker.`)
-and any earlier loss not yet told.
+and any earlier loss not yet told. This administrative response does not
+include stderr excerpts. A loss reported here is not repeated on the next call.
 
 The notice says only what is known. `The session is now using another worker.`
 is added only when this response acquired one; otherwise it says nothing

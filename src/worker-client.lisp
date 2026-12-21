@@ -682,7 +682,7 @@ prefix with lookahead so a credential crossing the display limit can be masked."
                 "(?:\"(?:\\\\.|[^\"\\\\])*(?:\"|$)|'[^']*(?:'|$)|[^\\s,;]+)"))
   "A credential field, its separator, and a quoted or unquoted value.")
 
-(defun %redact-stderr-line (line secret)
+(defun %redact-stderr-line (line secret &optional overflow)
   "Mask credential values before either logging or retaining the diagnostic.
 SECRET is the worker's generated hex string, never an arbitrary pattern."
   (let ((text (if (and secret (search secret line))
@@ -697,8 +697,13 @@ SECRET is the worker's generated hex string, never an arbitrary pattern."
                 text "\\1[redacted]"))
     (setf text (regex-replace-all *stderr-credential-pattern* text "\\1[redacted]"))
     (setf text (regex-replace-all "://[^ /]*@" text "://[redacted]@"))
-    (regex-replace-all "(?i)\\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA)[a-z0-9_-]{12,}"
-                       text "[redacted]")))
+    ;; An earlier mask can pull the end of the lookahead buffer into view.
+    ;; At that cut only, a recognizable token may have fewer than 12 characters.
+    (regex-replace-all
+     (concatenate 'string
+                  "(?i)\\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA)"
+                  (if overflow "(?:[a-z0-9_-]{12,}|[a-z0-9_-]*$)" "[a-z0-9_-]{12,}"))
+     text "[redacted]")))
 
 (defun %bounded-stderr-line (line secret overflow)
   "Redact first so truncation cannot publish a prefix of the worker secret."
@@ -709,7 +714,7 @@ SECRET is the worker's generated hex string, never an arbitrary pattern."
           for start = (- (length line) n)
           when (string= line secret :start1 start :end2 n)
             do (setf line (subseq line 0 start)) (return)))
-  (let ((text (%redact-stderr-line line secret))
+  (let ((text (%redact-stderr-line line secret overflow))
         (marker " [truncated]"))
     (if (or overflow (> (max (length line) (length text)) +stderr-max-chars+))
         (concatenate 'string

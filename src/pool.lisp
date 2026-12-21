@@ -1732,7 +1732,7 @@ slip through.
 
 Signals an error if the pool is shutting down or if the worker
 cannot be created."
-  (let* ((entry nil) (need-spawn nil) (assigned-from-standby nil)
+  (let* ((entry nil) (need-spawn nil) (assigned-from-standby nil) (recovery-generation nil)
          (old-worker-to-kill nil) (standbys-to-kill '()) (spawn-generation nil)
          (capacity-exceeded nil) (circuit-breaker-tripped nil)
          (dedicated-p (dedicated-repl-id-p session-id))
@@ -1745,6 +1745,11 @@ cannot be created."
         (error 'pool-shutting-down))
       (setf entry (gethash session-id *affinity-map*))
       (cond
+        ;; A queued recovery can still be waiting for the last bytes of
+        ;; stderr. Never lend its worker, even though it is still :BOUND.
+        ((and (member entry (generation-recovering *generation*))
+              (eq :bound (worker-state entry)))
+         (setf recovery-generation *generation*))
         ;; Path 1: Existing bound worker — return immediately
         ((and entry (typep entry 'worker) (eq :bound (worker-state entry)))
          (unless (%per-worker-init-p)
@@ -1853,6 +1858,13 @@ cannot be created."
                 ;; Counted here, where it is decided; %SPAWN-AND-BIND
                 ;; finishes it.
                 (setf spawn-generation (%begin-spawn)))))))
+    (when recovery-generation
+      ;; Help the monitor outside the lock. Its job may not even have started.
+      ;; Only the first contender that still owns this worker can record its
+      ;; death and start a replacement. The other finds the placeholder or
+      ;; replacement when it looks up the session again.
+      (%handle-worker-crash entry recovery-generation)
+      (return-from get-or-assign-worker (get-or-assign-worker session-id)))
     ;; Kill orphaned worker outside the lock.  For timeout/stream-error
     ;; crashes the OS process may still be alive; without this it would
     ;; leak as an untracked SBCL process.

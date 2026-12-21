@@ -1413,16 +1413,19 @@ in the cleanup form regardless of success or failure."
       (let* ((process (sb-ext:run-program "/bin/sh"
                                           '("-c" "(sleep 0.3; printf idle-marker >&2) & exit 1")
                                           :wait nil :output nil :error :stream))
+             (sent (make-string-output-stream))
              (worker (cl-mcp/src/worker-client:make-worker
                       :id -45 :state :bound :session-id *current-session-id*
-                      :process-info process))
+                      :process-info process
+                      :stream (make-two-way-stream (make-string-input-stream "") sent)))
              (params (%make-eval-params "(+ 1 1)")))
         (unwind-protect
              (progn
                (cl-mcp/src/worker-client::%start-stderr-drain worker)
                (sb-ext:process-wait process)
                (bt:with-lock-held (cl-mcp/src/pool::*pool-lock*)
-                 (push worker cl-mcp/src/pool::*all-workers*))
+                 (push worker cl-mcp/src/pool::*all-workers*)
+                 (setf (gethash *current-session-id* cl-mcp/src/pool::*affinity-map*) worker))
                ;; Re-scan while the dead child still has a writer on its pipe.
                (let* ((threads nil)
                       (cl-mcp/src/pool::*start-pool-thread-function*
@@ -1433,14 +1436,17 @@ in the cleanup form regardless of success or failure."
                  (declare (ignorable cl-mcp/src/pool::*start-pool-thread-function*))
                  (loop repeat 5 do (cl-mcp/src/pool::%check-worker-health))
                  (ok (= 1 (length threads)))
+                 ;; Call while the monitor is waiting for stderr. Even an attempted
+                 ;; send would make the retry guidance ambiguous.
+                 (let* ((reply (proxy-to-worker 1 "worker/eval" params))
+                        (content (gethash "content" reply)))
+                   (ok (equal "" (get-output-stream-string sent)))
+                   (ok (equal "not-executed" (gethash "execution_status" reply)))
+                   (ok (and (= 2 (length content))
+                            (search "idle-marker" (gethash "text" (aref content 1))))))
                  (dolist (thread threads)
-                   (sb-thread:join-thread thread :timeout 5 :default nil)
+                   (sb-thread:join-thread thread :timeout 10 :default nil)
                    (ok (not (bt:thread-alive-p thread)))))
-               (let* ((reply (proxy-to-worker 1 "worker/eval" params))
-                      (content (gethash "content" reply)))
-                 (ok (equal "not-executed" (gethash "execution_status" reply)))
-                 (ok (and (= 2 (length content))
-                          (search "idle-marker" (gethash "text" (aref content 1))))))
                (let ((reply (proxy-to-worker 2 "worker/eval" params)))
                  (ok (not (gethash "isError" reply)))
                  (ok (not (search "idle-marker" (encode-json-line reply))))))
@@ -1922,6 +1928,32 @@ send-root-to-session-worker failure"
     (dolist (task (copy-list cl-mcp/src/pool::*recovery-threads*)) (funcall task))
     (ok (eq :standby (worker-state worker)))
     (ok (null cl-mcp/src/pool::*recovery-threads*))))
+
+(deftest acquire-can-finish-a-queued-recovery
+  ;; No background work runs until after the call. The caller can make
+  ;; progress without sending to a worker the monitor already found dead.
+  (let ((*current-session-id* "queued-recovery"))
+    (with-pool ()
+      (let* ((sent (make-string-output-stream))
+             (worker (cl-mcp/src/worker-client:make-worker
+                      :id -46 :state :bound :session-id *current-session-id*
+                      :stream (make-two-way-stream (make-string-input-stream "") sent)))
+             (tasks nil)
+             (cl-mcp/src/pool::*start-pool-thread-function*
+               (lambda (thunk name) (declare (ignore name)) (push thunk tasks) thunk)))
+        (declare (ignorable cl-mcp/src/pool::*start-pool-thread-function*))
+        (bt:with-lock-held (cl-mcp/src/pool::*pool-lock*)
+          (push worker cl-mcp/src/pool::*all-workers*)
+          (setf (gethash *current-session-id* cl-mcp/src/pool::*affinity-map*) worker))
+        (cl-mcp/src/pool::%check-worker-health)
+        (unwind-protect
+             (let ((reply (proxy-to-worker 1 "worker/eval" (%make-eval-params "42"))))
+               (ok (equal "" (get-output-stream-string sent)))
+               (ok (equal "not-executed" (gethash "execution_status" reply)))
+               (ok (search "Worker -46" (encode-json-line reply))))
+          (loop while tasks do (funcall (pop tasks))))
+        (let ((next (proxy-to-worker 2 "worker/eval" (%make-eval-params "42"))))
+          (ok (not (gethash "isError" next))))))))
 
 (deftest concurrent-recovery-respects-cap
   ;; Queue real monitor work without running it yet. A worker can remain
