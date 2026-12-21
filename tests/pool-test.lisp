@@ -1421,7 +1421,21 @@ in the cleanup form regardless of success or failure."
              (progn
                (cl-mcp/src/worker-client::%start-stderr-drain worker)
                (sb-ext:process-wait process)
-               (cl-mcp/src/pool::%handle-worker-crash worker)
+               (bt:with-lock-held (cl-mcp/src/pool::*pool-lock*)
+                 (push worker cl-mcp/src/pool::*all-workers*))
+               ;; Re-scan while the dead child still has a writer on its pipe.
+               (let* ((threads nil)
+                      (cl-mcp/src/pool::*start-pool-thread-function*
+                        (lambda (thunk name)
+                          (let ((thread (bt:make-thread thunk :name name)))
+                            (push thread threads)
+                            thread))))
+                 (declare (ignorable cl-mcp/src/pool::*start-pool-thread-function*))
+                 (loop repeat 5 do (cl-mcp/src/pool::%check-worker-health))
+                 (ok (= 1 (length threads)))
+                 (dolist (thread threads)
+                   (sb-thread:join-thread thread :timeout 5 :default nil)
+                   (ok (not (bt:thread-alive-p thread)))))
                (let* ((reply (proxy-to-worker 1 "worker/eval" params))
                       (content (gethash "content" reply)))
                  (ok (equal "not-executed" (gethash "execution_status" reply)))
@@ -1877,66 +1891,70 @@ send-root-to-session-worker failure"
 ;;; Concurrent recovery cap test (Major #3)
 ;;; ---------------------------------------------------------------------------
 
+(deftest monitor-retries-after-failed-recovery-start
+  (let* ((worker (cl-mcp/src/worker-client:make-worker :id 79 :state :standby))
+         (cl-mcp/src/pool::*pool-running* t)
+         (cl-mcp/src/pool::*all-workers* (list worker))
+         (cl-mcp/src/pool::*recovery-threads* nil)
+         (cl-mcp/src/pool::*worker-alive-function* (constantly nil))
+         (attempts 0)
+         (cl-mcp/src/pool::*start-pool-thread-function*
+           (lambda (thunk name)
+             (declare (ignore name))
+             (when (= 1 (incf attempts)) (error "Injected thread start failure"))
+             thunk)))
+    (declare (ignorable cl-mcp/src/pool::*all-workers* cl-mcp/src/pool::*worker-alive-function*
+                        cl-mcp/src/pool::*start-pool-thread-function*))
+    (handler-case (cl-mcp/src/pool::%check-worker-health) (error () nil))
+    (ok (null cl-mcp/src/pool::*recovery-threads*))
+    (cl-mcp/src/pool::%check-worker-health)
+    (ok (= 2 attempts))
+    ;; A shutdown may overtake queued work. Its cleanup must still release the slot.
+    (setf cl-mcp/src/pool::*pool-running* nil)
+    (dolist (task (copy-list cl-mcp/src/pool::*recovery-threads*)) (funcall task))
+    (ok (null cl-mcp/src/pool::*recovery-threads*))
+    ;; Reusing this fixture must permit another scan. If the owner removes
+    ;; the worker before the queued callback runs, cleanup belongs to it.
+    (setf cl-mcp/src/pool::*pool-running* t)
+    (cl-mcp/src/pool::%check-worker-health)
+    (ok (= 3 attempts))
+    (setf cl-mcp/src/pool::*all-workers* nil)
+    (dolist (task (copy-list cl-mcp/src/pool::*recovery-threads*)) (funcall task))
+    (ok (eq :standby (worker-state worker)))
+    (ok (null cl-mcp/src/pool::*recovery-threads*))))
+
 (deftest concurrent-recovery-respects-cap
-  (testing "health monitor defers recovery when cap is reached"
-    (unless (spawn-available-p)
-      (skip "ros not available"))
-    ;; Set max concurrent recoveries to 1 so the 2nd crash is deferred
-    (let ((cl-mcp/src/pool::*max-concurrent-recoveries* 1))
-      (with-pool ()
-        ;; Assign two workers to different sessions
-        (let ((w1 (get-or-assign-worker "cap-session-1"))
-              (w2 (get-or-assign-worker "cap-session-2")))
-          (ok w1 "worker 1 assigned")
-          (ok w2 "worker 2 assigned")
-          ;; Kill both workers
-          (sb-posix:kill (worker-pid w1) sb-posix:sigkill)
-          (sb-posix:kill (worker-pid w2) sb-posix:sigkill)
-          (sleep 0.5)
-          ;; Manually simulate health monitor crash detection:
-          ;; First recovery should proceed (active-count = 0 < 1)
-          (let ((recovery-started 0)
-                (recovery-deferred 0))
-            (dolist (w (list w1 w2))
-              (let ((active-count
-                      (bordeaux-threads:with-lock-held
-                          (cl-mcp/src/pool::*pool-lock*)
-                        (length cl-mcp/src/pool::*recovery-threads*))))
-                (if (>= active-count
-                        cl-mcp/src/pool::*max-concurrent-recoveries*)
-                    (incf recovery-deferred)
-                    ;; Simulate recovery thread creation (same as health monitor)
-                    (let ((thread nil))
-                      (bordeaux-threads:with-lock-held
-                          (cl-mcp/src/pool::*pool-lock*)
-                        (setf thread
-                              (bordeaux-threads:make-thread
-                               (lambda ()
-                                 (unwind-protect
-                                     (handler-case
-                                         (cl-mcp/src/pool::%handle-worker-crash w)
-                                       (error (e)
-                                         (declare (ignore e))
-                                         nil))
-                                   (bordeaux-threads:with-lock-held
-                                       (cl-mcp/src/pool::*pool-lock*)
-                                     (setf cl-mcp/src/pool::*recovery-threads*
-                                           (remove thread
-                                                  cl-mcp/src/pool::*recovery-threads*)))))
-                               :name "test-recovery"))
-                        (push thread cl-mcp/src/pool::*recovery-threads*))
-                      (incf recovery-started)))))
-            ;; First should start, second should be deferred
-            (ok (= recovery-started 1)
-                (format nil "exactly 1 recovery started (got ~D)"
-                        recovery-started))
-            (ok (= recovery-deferred 1)
-                (format nil "exactly 1 recovery deferred (got ~D)"
-                        recovery-deferred))
-            ;; Wait for the recovery thread to finish
-            (wait-until (lambda ()
-                          (notany #'bordeaux-threads:thread-alive-p
-                                  (bordeaux-threads:with-lock-held
-                                      (cl-mcp/src/pool::*pool-lock*)
-                                    (copy-list cl-mcp/src/pool::*recovery-threads*))))
-                        :timeout 30)))))))
+  ;; Queue real monitor work without running it yet. A worker can remain
+  ;; :BOUND for several scans while its recovery waits for stderr.
+  (with-pool ()
+    (let* ((a (cl-mcp/src/worker-client:make-worker :id 71 :state :bound :session-id "cap-a"))
+           (b (cl-mcp/src/worker-client:make-worker :id 72 :state :bound :session-id "cap-b"))
+           (c (cl-mcp/src/worker-client:make-worker :id 73 :state :standby))
+           (cl-mcp/src/pool::*max-concurrent-recoveries* 2)
+           (cl-mcp/src/pool::*all-workers* (list a))
+           (cl-mcp/src/pool::*recovery-threads* nil)
+           (cl-mcp/src/pool::*worker-alive-function* (constantly nil))
+           (started nil)
+           (ended nil)
+           (cl-mcp/src/pool::*start-pool-thread-function*
+             (lambda (thunk name) (push name started) thunk))
+           (cl-mcp/src/pool::*kill-worker-function*
+             (lambda (worker) (push (worker-id worker) ended) (kill-worker worker))))
+      (declare (ignorable cl-mcp/src/pool::*worker-alive-function*
+                          cl-mcp/src/pool::*start-pool-thread-function*
+                          cl-mcp/src/pool::*kill-worker-function*
+                          cl-mcp/src/pool::*max-concurrent-recoveries*))
+      (loop repeat 5 do (cl-mcp/src/pool::%check-worker-health))
+      (ok (equal '("pool-recover-71") started))
+      (setf cl-mcp/src/pool::*all-workers* (list a b c))
+      (cl-mcp/src/pool::%check-worker-health)
+      (ok (equal '("pool-recover-72" "pool-recover-71") started))
+      (ok (= 2 (length cl-mcp/src/pool::*recovery-threads*)))
+      ;; Run the queued recoveries. The third worker may now take a slot.
+      (dolist (task (copy-list cl-mcp/src/pool::*recovery-threads*)) (funcall task))
+      (ok (null cl-mcp/src/pool::*recovery-threads*))
+      (cl-mcp/src/pool::%check-worker-health)
+      (ok (equal "pool-recover-73" (first started)))
+      (dolist (task (copy-list cl-mcp/src/pool::*recovery-threads*)) (funcall task))
+      (ok (equal '(71 72 73) (sort ended #'<)))
+      (ok (null cl-mcp/src/pool::*recovery-threads*)))))

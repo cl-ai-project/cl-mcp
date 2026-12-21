@@ -383,6 +383,9 @@ decided, and whether it is still owed.  Every slot is guarded by
   ;; The replenishment's handle, published in the critical section that
   ;; decides it.
   (replenish-thread nil)
+  ;; The workers with a scheduled or running recovery. They may still be
+  ;; :BOUND while the recovery waits for the last bytes of stderr.
+  (recovering nil)
   (idle-retirement-threads nil))
 
 ;;; A DEFSTRUCT slot takes no documentation, so the readers get theirs here.
@@ -1150,11 +1153,13 @@ be counted by both."
         (remhash session-id *crash-history*)
         t))))
 
-(defun %handle-worker-crash (crashed-worker)
+(defun %handle-worker-crash (crashed-worker &optional generation)
   "Handle a crashed worker: take it out of the pool, end it, and when it was
 bound to a session, bind that session a replacement.  The state the session
 lost is recorded in the reset ledger, which the session's next response
 tells it.  Skips workers whose state is not :bound, :standby, or :crashed.
+Monitor jobs pass GENERATION so a delayed job can only end a worker its
+original pool still owns.
 
 Everything about the death is decided in one critical section, under the
 same lock GET-OR-ASSIGN-WORKER takes: the worker is published :CRASHED, its
@@ -1199,7 +1204,11 @@ the shutdown ends the worker."
     (when (and *pool-running* (eq :bound (worker-state crashed-worker)) exit-code)
       (%await-crash-diagnostic crashed-worker "process-died"))
     (bordeaux-threads:with-lock-held (*pool-lock*)
-      (unless *pool-running*
+      ;; The pool can stop or a caller can take over cleanup during the wait.
+      (unless (and *pool-running*
+                   (or (null generation)
+                       (and (eq generation *generation*)
+                            (member crashed-worker *all-workers*))))
         (return-from %handle-worker-crash))
       (case (worker-state crashed-worker)
         (:bound
@@ -1312,6 +1321,41 @@ Returns T if alive, NIL if dead.  Does not acquire any locks or perform I/O."
                          *health-monitor-lock*
                          :timeout *health-check-interval-seconds*))))
 
+(defun %schedule-worker-recovery (worker)
+  "Schedule at most one recovery for WORKER. Return the active count if
+the cap deferred a new recovery, and NIL otherwise."
+  (bt:with-lock-held (*pool-lock*)
+    (let ((generation *generation*)
+          (thread nil))
+      ;; The liveness check used a snapshot. Recheck ownership and reserve
+      ;; capacity in the same critical section, even across concurrent scans.
+      (when (and *pool-running*
+                 (member worker *all-workers*)
+                 (member (worker-state worker) '(:bound :standby))
+                 (not (member worker (generation-recovering generation))))
+        (let ((active (length *recovery-threads*)))
+          (when (>= active *max-concurrent-recoveries*)
+            (return-from %schedule-worker-recovery active)))
+        (flet ((recover ()
+                 (unwind-protect
+                      (handler-case (%handle-worker-crash worker generation)
+                        (error (e)
+                          (log-event :error "pool.monitor.recovery-error"
+                                     "worker_id" (worker-id worker)
+                                     "error" (princ-to-string e))))
+                   (bt:with-lock-held (*pool-lock*)
+                     (setf (generation-recovering generation)
+                           (delete worker (generation-recovering generation)))
+                     (when (eq generation *generation*)
+                       (setf *recovery-threads* (remove thread *recovery-threads*)))))))
+          ;; A failed start leaves no reservation. The new thread needs this
+          ;; lock to publish the death or unregister, so neither can race us.
+          (setf thread
+                (%start-pool-work #'recover (format nil "pool-recover-~A" (worker-id worker))))
+          (push worker (generation-recovering generation))
+          (push thread *recovery-threads*)))))
+  nil)
+
 (defun %check-worker-health ()
   "Check every bound and standby worker once.  Detect crashed ones using
 OS-level process liveness, which acquires no lock and performs no I/O, and
@@ -1326,41 +1370,12 @@ monitor, separated so the ownership contracts can run it at a chosen point."
     (dolist (w workers)
       (when (member (worker-state w) '(:bound :standby))
         (unless (%worker-alive-p w)
-          ;; Cap concurrent recoveries to prevent resource
-          ;; exhaustion when many workers crash at once.
-          (let ((active-count
-                  (bt:with-lock-held (*pool-lock*)
-                    (length *recovery-threads*))))
-            (if (>= active-count *max-concurrent-recoveries*)
-                (log-event :warn "pool.monitor.recovery-deferred"
-                           "worker_id" (worker-id w)
-                           "active_recoveries" active-count
-                           "max" *max-concurrent-recoveries*)
-                ;; Queue crash recovery as separate work so one slow
-                ;; recovery doesn't block checking other workers.  Register
-                ;; under lock BEFORE the work can self-remove (both use
-                ;; *pool-lock*).
-                (let ((thread nil))
-                  (bt:with-lock-held (*pool-lock*)
-                    (setf thread
-                          (%start-pool-work
-                           (lambda ()
-                             (unwind-protect
-                                 (handler-case
-                                     (%handle-worker-crash w)
-                                   (error (e)
-                                     (log-event :error
-                                      "pool.monitor.recovery-error"
-                                      "worker_id"
-                                      (worker-id w) "error"
-                                      (princ-to-string e))))
-                               (bt:with-lock-held (*pool-lock*)
-                                 (setf *recovery-threads*
-                                       (remove thread
-                                               *recovery-threads*)))))
-                           (format nil "pool-recover-~A"
-                                   (worker-id w))))
-                    (push thread *recovery-threads*))))))))
+          (let ((active-count (%schedule-worker-recovery w)))
+            (when active-count
+              (log-event :warn "pool.monitor.recovery-deferred"
+                         "worker_id" (worker-id w)
+                         "active_recoveries" active-count
+                         "max" *max-concurrent-recoveries*))))))
     ;; Prune stale crash-history entries for sessions that
     ;; have no recent crashes (all timestamps outside window).
     (let ((window-start (- (get-universal-time)
