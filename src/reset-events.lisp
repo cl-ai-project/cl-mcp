@@ -35,6 +35,7 @@
            #:*termination-causes*
            #:record-termination
            #:amend-termination-exit
+           #:amend-pending-crash-diagnostic
            #:worker-termination
            #:termination-cause
            #:pending-session-resets
@@ -157,6 +158,16 @@ when WORKER has none."
         (setf (reset-event-exit-status event) exit-status
               (reset-event-exit-code event) exit-code))
       event)))
+
+(defun amend-pending-crash-diagnostic (worker diagnostic)
+  "Refresh the fixed failure tag after stderr drains. Return the event only
+while the crash is still owed, so a delivered or discarded reset stays final."
+  (with-lock-held (*reset-events-lock*)
+    (let ((event (gethash worker *terminations*)))
+      (when (and event (eq :pending (reset-event-status event))
+                 (eq :crashed (reset-event-cause event)))
+        (setf (reset-event-diagnostic event) diagnostic)
+        event))))
 
 (defun worker-termination (worker)
   "Return WORKER's event, or NIL while it has not ended."

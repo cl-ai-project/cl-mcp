@@ -31,7 +31,6 @@
                 #:worker-state #:worker-session-id
                 #:worker-init-state #:worker-init-error
                 #:record-worker-termination
-                #:%await-crash-diagnostic
                 #:worker-leaked-threads
                 #:worker-tcp-port
                 #:worker-pid #:worker-id
@@ -384,7 +383,7 @@ decided, and whether it is still owed.  Every slot is guarded by
   ;; decides it.
   (replenish-thread nil)
   ;; The workers with a scheduled or running recovery. They may still be
-  ;; :BOUND while the recovery waits for the last bytes of stderr.
+  ;; :BOUND until the recovery job or the next caller takes the lock.
   (recovering nil)
   (idle-retirement-threads nil))
 
@@ -623,6 +622,16 @@ An init-attributable crash is excluded for the reason it always was: the pool
 counts those separately, against initialization rather than the session."
   (and (not (worker-retired-p worker))
        (not (%init-attributable-crash-p worker))))
+
+(defun %worker-exit-details (worker)
+  "Read the observed process status and exit code without waiting for the child."
+  (handler-case
+      (let* ((process (worker-process-info worker))
+             (status (and process (sb-ext:process-status process))))
+        (values (and status (string-downcase (symbol-name status)))
+                (when (member status '(:exited :signaled))
+                  (sb-ext:process-exit-code process))))
+    (error () (values nil nil))))
 
 (defun %record-worker-death (worker exit-status exit-code
                              &key already-classified)
@@ -904,14 +913,20 @@ ends: in the critical section that registers the worker, which then counts
 in its place, or once the worker is ended."
   (let ((counted t))
     (unwind-protect
-      (let ((new-worker nil))
+      (let ((new-worker nil)
+            (spawn-error nil))
         (unwind-protect
             (progn
               ;; Recovery can spawn from a pool thread. Bind the session's
               ;; root so the replacement inherits it through the environment.
               (setf new-worker
                     (with-session-project-root (:session-id session-id)
-                      (%spawn-worker)))
+                      (handler-case (%spawn-worker)
+                        (cl-mcp/src/worker-client:worker-spawn-failed (e)
+                          ;; Preserve the launcher's redacted cause for callers
+                          ;; already waiting on this same replacement.
+                          (setf spawn-error (princ-to-string e))
+                          (error e)))))
               (setf (worker-state new-worker) :bound)
               (setf (worker-session-id new-worker) session-id)
               (let ((cancelled nil) (shut-down nil))
@@ -989,7 +1004,7 @@ in its place, or once the worker is ended."
               (when (eq :spawning (worker-placeholder-state placeholder))
                 (setf (worker-placeholder-state placeholder) :failed
                       (worker-placeholder-error-message placeholder)
-                      "Worker process failed to start."))
+                      (or spawn-error "Worker process failed to start.")))
               (%condition-broadcast
                (worker-placeholder-condvar placeholder)))
             (when new-worker
@@ -1025,8 +1040,7 @@ deadline to ensure the waiter outlives the actual spawn attempt."
       (:ready
        (worker-placeholder-worker placeholder))
       (:failed
-       (error "Worker spawn failed: ~A"
-              (worker-placeholder-error-message placeholder)))
+       (error "~A" (worker-placeholder-error-message placeholder)))
       (:spawning
        (error "Worker spawn timed out for session ~A"
               (worker-placeholder-session-id placeholder))))))
@@ -1189,22 +1203,11 @@ the shutdown ends the worker."
         (placeholder nil)
         (spawn-generation nil)
         (tripped nil))
-    ;; Read before the lock and recorded inside it: SB-EXT:PROCESS-STATUS is
-    ;; only a struct read, but *POOL-LOCK* is the lock every session's next
-    ;; request goes through, and there is nothing here it needs to see.
-    (ignore-errors
-      (let* ((proc (worker-process-info crashed-worker))
-             (status (and proc (sb-ext:process-status proc))))
-        (when status
-          (setf exit-status (string-downcase (symbol-name status))))
-        (when (member status '(:exited :signaled))
-          (setf exit-code (sb-ext:process-exit-code proc)))))
-    ;; The process can exit before the reader sees the final bytes. Finish
-    ;; collecting them before publishing the reset, outside the shared lock.
-    (when (and *pool-running* (eq :bound (worker-state crashed-worker)) exit-code)
-      (%await-crash-diagnostic crashed-worker "process-died"))
+    ;; Publish the death immediately. %END-WORKER drains stderr outside
+    ;; the pool lock before a replacement can be handed to the session.
+    (multiple-value-setq (exit-status exit-code) (%worker-exit-details crashed-worker))
     (bordeaux-threads:with-lock-held (*pool-lock*)
-      ;; The pool can stop or a caller can take over cleanup during the wait.
+      ;; The pool can stop or a caller can take over cleanup before this job runs.
       (unless (and *pool-running*
                    (or (null generation)
                        (and (eq generation *generation*)
@@ -1732,7 +1735,7 @@ slip through.
 
 Signals an error if the pool is shutting down or if the worker
 cannot be created."
-  (let* ((entry nil) (need-spawn nil) (assigned-from-standby nil) (recovery-generation nil)
+  (let* ((entry nil) (need-spawn nil) (assigned-from-standby nil)
          (old-worker-to-kill nil) (standbys-to-kill '()) (spawn-generation nil)
          (capacity-exceeded nil) (circuit-breaker-tripped nil)
          (dedicated-p (dedicated-repl-id-p session-id))
@@ -1744,12 +1747,16 @@ cannot be created."
       (unless *pool-running*
         (error 'pool-shutting-down))
       (setf entry (gethash session-id *affinity-map*))
+      ;; If the monitor has queued recovery but not started it yet, publish
+      ;; the death here. Path 1b takes ownership in this same critical section.
+      ;; The monitor will find the worker gone, and this call has just one
+      ;; normal assignment attempt, including the original error on failure.
+      (when (and (member entry (generation-recovering *generation*))
+                 (eq :bound (worker-state entry)))
+        (multiple-value-bind (status code) (%worker-exit-details entry)
+          (%record-worker-death entry status code))
+        (setf (worker-state entry) :crashed))
       (cond
-        ;; A queued recovery can still be waiting for the last bytes of
-        ;; stderr. Never lend its worker, even though it is still :BOUND.
-        ((and (member entry (generation-recovering *generation*))
-              (eq :bound (worker-state entry)))
-         (setf recovery-generation *generation*))
         ;; Path 1: Existing bound worker — return immediately
         ((and entry (typep entry 'worker) (eq :bound (worker-state entry)))
          (unless (%per-worker-init-p)
@@ -1858,13 +1865,6 @@ cannot be created."
                 ;; Counted here, where it is decided; %SPAWN-AND-BIND
                 ;; finishes it.
                 (setf spawn-generation (%begin-spawn)))))))
-    (when recovery-generation
-      ;; Help the monitor outside the lock. Its job may not even have started.
-      ;; Only the first contender that still owns this worker can record its
-      ;; death and start a replacement. The other finds the placeholder or
-      ;; replacement when it looks up the session again.
-      (%handle-worker-crash entry recovery-generation)
-      (return-from get-or-assign-worker (get-or-assign-worker session-id)))
     ;; Kill orphaned worker outside the lock.  For timeout/stream-error
     ;; crashes the OS process may still be alive; without this it would
     ;; leak as an untracked SBCL process.

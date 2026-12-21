@@ -28,7 +28,7 @@
                 #:*retired-leaked-thread-reason*
                 #:+leaked-thread-exit-code+)
   (:import-from #:cl-mcp/src/reset-events
-                #:record-termination #:termination-cause)
+                #:record-termination #:termination-cause #:amend-pending-crash-diagnostic)
   (:export #:worker
            #:make-worker
            #:spawn-worker
@@ -47,7 +47,6 @@
            #:worker-leaked-threads
            #:worker-stream-lock
            #:record-worker-termination
-           #:%await-crash-diagnostic
            #:worker-process-info
            #:kill-worker
            #:worker-crashed
@@ -678,7 +677,7 @@ prefix with lookahead so a credential crossing the display limit can be masked."
   (cl-ppcre:create-scanner
    (concatenate 'string
                 "(?i)((?:password|passwd|secret|token|credential|(?:api|private|access)[-_ ]?key)"
-                "[\"']?\\s*[:=]\\s*)"
+                "(?:[-_][a-z0-9]+)*[\"']?\\s*[:=]\\s*)"
                 "(?:\"(?:\\\\.|[^\"\\\\])*(?:\"|$)|'[^']*(?:'|$)|[^\\s,;]+)"))
   "A credential field, its separator, and a quoted or unquoted value.")
 
@@ -731,7 +730,8 @@ The reader has already redacted credentials."
     (when (or fatal (uiop:string-prefix-p "Unhandled " text))
       (setf (fill-pointer buffer) 0))
     (unless (or (and (char= #\{ (char text 0)) (not fatal))
-                (scan "[\\x00-\\x08\\x0a-\\x1f]|^[0-9]+: |^[A-Za-z_][A-Za-z_0-9]*=" text))
+                (scan "[\\x00-\\x08\\x0a-\\x1f]|^[0-9]+: " text)
+                (scan "^(?:\\++\\s*)?(?:export\\s+)?[A-Za-z_][A-Za-z_0-9]*=" text))
       (when (plusp (length buffer))
         (vector-push #\Newline buffer))
       (loop for ch across text while (vector-push ch buffer)))))
@@ -891,6 +891,18 @@ when the session id is reused. Neither the worker nor its output enters the noti
             (when text
               (setf latest text)
               (remhash event *monitor-stderr*))))))))
+
+(defun %refresh-monitor-stderr (worker)
+  "Attach late stderr to a monitor reset after the reader has finished.
+Keep raw text out of the ledger and never republish a claimed excerpt."
+  (when (equal "process-died" (worker-last-crash-reason worker))
+    (with-lock-held (*monitor-stderr-lock*)
+      (let* ((tag (with-lock-held ((worker-diagnostic-lock worker))
+                    (worker-diagnostic worker)))
+             (event (amend-pending-crash-diagnostic worker tag)))
+        (when event
+          (let ((text (worker-crash-stderr worker (worker-session-id worker))))
+            (when text (setf (gethash event *monitor-stderr*) text))))))))
 
 (defun record-worker-termination (worker cause &key reason (owed nil owed-p))
   "Record in the reset ledger (src/reset-events.lisp) that WORKER ended for
@@ -1431,6 +1443,7 @@ Robust against already-dead processes."
           (when (bt:thread-alive-p th)
             (ignore-errors (bt:destroy-thread th)))
           (setf (worker-stderr-thread worker) nil)))
+      (%refresh-monitor-stderr worker)
       (ignore-errors (sb-ext:process-close process)))
     (log-event :info "worker.killed"
                "id" (worker-id worker)

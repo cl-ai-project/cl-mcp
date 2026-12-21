@@ -1410,9 +1410,10 @@ in the cleanup form regardless of success or failure."
   ;; Simulate a dead worker whose pipe only reaches EOF after process exit.
   (let ((*current-session-id* "monitor-stderr"))
     (with-pool ()
-      (let* ((process (sb-ext:run-program "/bin/sh"
-                                          '("-c" "(sleep 0.3; printf idle-marker >&2) & exit 1")
-                                          :wait nil :output nil :error :stream))
+      (let* ((script "exec 3<&0
+(read ready <&3; echo 'Heap exhausted, game over.' >&2; printf idle-marker >&2) & exit 1")
+             (process (sb-ext:run-program "/bin/sh" (list "-c" script)
+                                          :wait nil :input :stream :output nil :error :stream))
              (sent (make-string-output-stream))
              (worker (cl-mcp/src/worker-client:make-worker
                       :id -45 :state :bound :session-id *current-session-id*
@@ -1436,12 +1437,22 @@ in the cleanup form regardless of success or failure."
                  (declare (ignorable cl-mcp/src/pool::*start-pool-thread-function*))
                  (loop repeat 5 do (cl-mcp/src/pool::%check-worker-health))
                  (ok (= 1 (length threads)))
-                 ;; Call while the monitor is waiting for stderr. Even an attempted
-                 ;; send would make the retry guidance ambiguous.
+                 ;; The reset and replacement reservation must be visible before
+                 ;; the last diagnostic is available. Only then release the writer.
+                 (ok (wait-until
+                      (lambda ()
+                        (bt:with-lock-held (cl-mcp/src/pool::*pool-lock*)
+                          (and (eq :crashed (cl-mcp/src/reset-events:termination-cause worker))
+                               (typep (gethash *current-session-id* cl-mcp/src/pool::*affinity-map*)
+                                      'cl-mcp/src/pool::worker-placeholder))))
+                      :timeout 0.5))
+                 (write-line "ready" (sb-ext:process-input process))
+                 (finish-output (sb-ext:process-input process))
                  (let* ((reply (proxy-to-worker 1 "worker/eval" params))
                         (content (gethash "content" reply)))
                    (ok (equal "" (get-output-stream-string sent)))
                    (ok (equal "not-executed" (gethash "execution_status" reply)))
+                   (ok (search "SBCL reported heap exhaustion" (gethash "text" (aref content 0))))
                    (ok (and (= 2 (length content))
                             (search "idle-marker" (gethash "text" (aref content 1))))))
                  (dolist (thread threads)
@@ -1928,6 +1939,50 @@ send-root-to-session-worker failure"
     (dolist (task (copy-list cl-mcp/src/pool::*recovery-threads*)) (funcall task))
     (ok (eq :standby (worker-state worker)))
     (ok (null cl-mcp/src/pool::*recovery-threads*))))
+
+(deftest queued-recovery-surfaces-the-first-spawn-failure
+  (let ((*current-session-id* "queued-failure"))
+    (with-pool ()
+      (let* ((worker (cl-mcp/src/worker-client:make-worker
+                      :id -47 :state :bound :session-id *current-session-id*))
+             (attempts 0)
+             (placeholder nil)
+             (tasks nil)
+             (cl-mcp/src/pool::*spawn-worker-function*
+               (lambda ()
+                 (bt:with-lock-held (cl-mcp/src/pool::*pool-lock*)
+                   (setf placeholder
+                         (gethash *current-session-id* cl-mcp/src/pool::*affinity-map*)))
+                 (error 'cl-mcp/src/worker-client:worker-spawn-failed
+                        :message (format nil "replacement-attempt-~D" (incf attempts)))))
+             (cl-mcp/src/pool::*start-pool-thread-function*
+               (lambda (thunk name) (declare (ignore name)) (push thunk tasks) thunk)))
+        (declare (ignorable cl-mcp/src/pool::*spawn-worker-function*
+                            cl-mcp/src/pool::*start-pool-thread-function*))
+        (bt:with-lock-held (cl-mcp/src/pool::*pool-lock*)
+          (push worker cl-mcp/src/pool::*all-workers*)
+          (setf (gethash *current-session-id* cl-mcp/src/pool::*affinity-map*) worker))
+        (cl-mcp/src/worker-client::%remember-stderr-line worker "prior failure")
+        (cl-mcp/src/pool::%check-worker-health)
+        (unwind-protect
+             (let* ((reply (proxy-to-worker 1 "worker/eval" (%make-eval-params "42")))
+                    (text (encode-json-line reply)))
+               (ok (equal "not-executed" (gethash "execution_status" reply)))
+               (ok (search "Worker -47" text))
+               (ok (search "prior failure" text))
+               (ok (search "replacement-attempt-1" text)))
+          (loop while tasks do (funcall (pop tasks))))
+        (ok (= 1 attempts))
+        ;; A concurrent caller already waiting on that spawn sees its cause too.
+        (let ((message (handler-case (cl-mcp/src/pool::%wait-for-placeholder placeholder)
+                         (error (e) (princ-to-string e)))))
+          (ok (search "replacement-attempt-1" message)))
+        ;; Only a later request may try again. The reset was already delivered.
+        (let ((text (encode-json-line (proxy-to-worker 2 "worker/eval" (%make-eval-params "42")))))
+          (ok (= 2 attempts))
+          (ok (search "replacement-attempt-2" text))
+          (ok (not (search "prior failure" text)))
+          (ok (not (search "Worker -47" text))))))))
 
 (deftest acquire-can-finish-a-queued-recovery
   ;; No background work runs until after the call. The caller can make

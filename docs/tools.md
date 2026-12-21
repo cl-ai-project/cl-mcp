@@ -123,9 +123,11 @@ from the start of the failure, including quoted component names. An SBCL
 build output. Successful authentication discards the startup excerpt.
 
 The reader masks the worker's authentication secret and recognizable
-credential values before logging or saving output. It keeps ordinary text
-such as `cl-tokenizer` and paths containing commit hashes. Lines longer than
-4096 characters retain a bounded prefix with a `[truncated]` marker.
+credential values, including compound names such as `SECRET_KEY`, before
+logging or saving output. Startup excerpts also omit shell assignments,
+including those prefixed with `export` or shell tracing marks. The reader
+keeps ordinary text such as `cl-tokenizer` and paths containing commit hashes.
+Lines longer than 4096 characters retain a bounded prefix with a `[truncated]` marker.
 The runtime crash excerpt also omits structured logs, assignments, runtime
 frames and hexadecimal addresses.
 These filters cannot recognize every possible secret. Avoid printing sensitive
@@ -136,9 +138,13 @@ allows up to one second for exit and the last stderr lines to arrive. This
 includes a final line without a newline if the pipe closes in time. A
 planned stop or request timeout skips this wait. Late output can be lost.
 
-If a request arrives while the monitor is collecting diagnostics from its
-dead worker, it waits for the monitor to record the loss. The server does
-not send the request to that worker. The response reports `not-executed`.
+When the monitor detects a death, the pool records the loss before waiting
+for stderr. Late diagnostics can supplement a pending notice until the
+session claims it. A request that
+finds recovery queued or in progress does not send anything to the dead
+worker. It reports `not-executed`. If the replacement fails to start, the
+request reports the failure without starting a second replacement. A
+later request can try again.
 
 The first available response reports the reset. This can be the request that met the loss,
 or else the session's next request, which is then not run

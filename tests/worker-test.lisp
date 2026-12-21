@@ -1836,6 +1836,23 @@ done")
       (ok (not (search "bad-value" message)))
       (ok (and start (<= (- (length message) start (length prefix)) 4096))))))
 
+(deftest worker-startup-redacts-compound-credential-names
+  (multiple-value-bind (message log)
+      (%failed-startup-message
+       "echo 'SECRET_KEY=hidden-plain' >&2
+echo 'export SECRET_KEY=hidden-export' >&2
+echo '+ SECRET_KEY=hidden-trace' >&2
+echo 'secret_key: hidden-yaml' >&2
+echo 'config: {\"service_token_value\":\"hidden json\"}' >&2
+echo 'Component cl-tokenizer missing' >&2
+exit 1")
+    (dolist (text (list message log))
+      (ok (search "Component cl-tokenizer missing" text))
+      (ok (not (search "hidden" text))))
+    (ok (not (search "SECRET_KEY=" message)))
+    (ok (search "secret_key: [redacted]" message))
+    (ok (search "SECRET_KEY=[redacted]" log))))
+
 (deftest worker-stderr-redacts-values-and-keeps-component-names
   (let* ((name "Component \"cl-tokenizer\" not found")
          (path "/qlot/dists/0123456789abcdef0123456789abcdef01234567/password-manager")
