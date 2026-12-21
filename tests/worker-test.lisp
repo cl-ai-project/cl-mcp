@@ -1681,6 +1681,7 @@ echo pre-handshake-marker >&2"
                     (reader (cl-mcp/src/worker-client::worker-stderr-thread worker)))
                (unwind-protect
                     (progn
+                      (ok (null (cl-mcp/src/worker-client::worker-startup-stderr worker)))
                       (setf (gethash "code" params) "(+ 20 22)")
                       (let ((reply (cl-mcp/src/worker-client:worker-rpc
                                     worker "worker/eval" params :timeout 10)))
@@ -1711,6 +1712,7 @@ echo pre-handshake-marker >&2"
                        (dotimes (i 30) (format s \"diagnostic line ~D~%\" i))
                        (write-line \"Authorization: Bearer secret-value\" s)
                        (write-line \"API_KEY=bad-value\" s)
+                       (write-line \"Component \\\"runtime-only\\\" not found\" s)
                        (write-line (uiop:getenv \"MCP_WORKER_SECRET\") s)
                        (write-string \"GX10-REPRO-WORKER-STDERR-20261019-RohTgWI5\" s)
                        (finish-output s)
@@ -1728,7 +1730,8 @@ echo pre-handshake-marker >&2"
                 (ok (and tail (search "diagnostic line 29" tail)))
                 (when tail
                   (ok (< (length tail) 4200))
-                  (dolist (excluded '("startup-only" "old-marker" "secret-value" "bad-value"))
+                  (dolist (excluded '("startup-only" "old-marker" "secret-value" "bad-value"
+                                      "runtime-only"))
                     (ok (not (search excluded tail))))
                   (ok (not (cl-ppcre:scan "[a-fA-F0-9]{64}" tail)))))
               (ok (null (cl-mcp/src/worker-client:worker-crash-stderr worker "other-session")))
@@ -1790,6 +1793,48 @@ echo pre-handshake-marker >&2"
       (ok (not (search "oversize-fragment" output)))
       (ok (not (search "example" output)))
       (ok (= 1 (%occurrences "last line" output))))))
+
+(defun %failed-startup-message (script)
+  "Return the startup error after the test launcher runs SCRIPT."
+  (let ((message nil))
+    (%call-with-worker-launcher
+     script
+     (lambda ()
+       (handler-case
+           (cl-mcp/src/worker-client:kill-worker (cl-mcp/src/worker-client:spawn-worker))
+         (worker-spawn-failed (c)
+           (setf message (cl-mcp/src/worker-client::worker-spawn-failed-message c))))))
+    (or message (error "Expected worker startup to fail"))))
+
+(deftest worker-startup-reports-missing-asdf-component
+  (let* ((name (format nil "cl-mcp-missing-startup-~D" (random #xffffffff)))
+         (message
+           (%failed-startup-message
+            (format nil "exec ~A --noinform --no-sysinit --no-userinit --non-interactive ~
+                         --eval '(require :asdf)' --eval '(asdf:load-system ~S)'"
+                    (uiop:escape-sh-token (uiop:native-namestring sb-ext:*runtime-pathname*))
+                    name))))
+    (ok (search "MISSING-COMPONENT" message :test #'char-equal) message)
+    (ok (search (format nil "Component ~S not found" name) message :test #'char-equal)
+        message)))
+
+(deftest worker-startup-keeps-the-cause-through-noisy-output
+  (dolist (cause '("Unhandled CONDITION in thread #<THREAD {123}>:
+Component \"missing\" not found"
+                   "{\"event\":\"worker.fatal\",\"error\":\"missing definition\"}"))
+    (let* ((noise "i=0; while [ $i -lt 100 ]; do
+  echo \"frame $i of a long backtrace filling the diagnostic buffer\" >&2
+  i=$((i+1))
+done")
+           (message
+             (%failed-startup-message
+              (format nil "~A~%printf '%s\\n' ~A >&2~%echo 'API_KEY=bad-value' >&2~%~A~%exit 1"
+                      noise (uiop:escape-sh-token cause) noise)))
+           (prefix "child stderr: ")
+           (start (search prefix message)))
+      (ok (search cause message))
+      (ok (not (search "bad-value" message)))
+      (ok (and start (<= (- (length message) start (length prefix)) 4096))))))
 
 (deftest spawn-worker-includes-child-stderr-in-error
   (testing "spawn-worker surfaces child stderr in WORKER-SPAWN-FAILED message"

@@ -168,7 +168,8 @@ and the cancellation stands."))
 The pool lock protects INIT-STATE and INIT-ERROR. INIT-STATE is NIL until the
 per-worker hook starts, then :INITIALIZING until it reaches :RUNNING or :FAILED.
 INIT-ERROR holds the failure message in :FAILED state and is NIL otherwise.
-DIAGNOSTIC-LOCK protects DIAGNOSTIC and the bounded STDERR-LINES.
+DIAGNOSTIC-LOCK protects DIAGNOSTIC, STARTUP-STDERR and STDERR-LINES.
+STARTUP-STDERR holds the start of a failure until authentication succeeds.
 STDERR-OWNER identifies the session at send time, never a standby or startup.
 DIAGNOSTIC holds the latest recognized runtime failure keyword or NIL."
   (id nil)
@@ -189,6 +190,7 @@ DIAGNOSTIC holds the latest recognized runtime failure keyword or NIL."
   (request-counter 0 :type integer)
   (stderr-thread nil)
   ;; Only the classification enters the reset ledger. The tail stays on this worker.
+  (startup-stderr nil)
   (stderr-lines nil)
   (stderr-owner nil)
   (diagnostic-lock (make-lock "worker-diagnostic"))
@@ -677,17 +679,34 @@ lines without buffering them or treating a fragment as a new diagnostic."
       (scan "(?i)private[-_ ]?key|credential|access[-_ ]?key|://[^ /]*@|[a-f0-9]{32,}" line)
       (scan "(?i)(sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA)[a-z0-9_-]{12,}" line)))
 
+(defun %remember-startup-line (buffer text)
+  "Keep the start of a failure instead of the end of its backtrace.
+A condition or fatal log entry takes precedence over earlier build output.
+The reader has already excluded sensitive lines."
+  (let ((fatal (and (char= #\{ (char text 0))
+                    (scan "\"event\"\\s*:\\s*\"worker\\.fatal\"" text))))
+    (when (or fatal (uiop:string-prefix-p "Unhandled " text))
+      (setf (fill-pointer buffer) 0))
+    (unless (or (and (char= #\{ (char text 0)) (not fatal))
+                (scan "[\\x00-\\x08\\x0a-\\x1f]|^[0-9]+: |^[A-Za-z_][A-Za-z_0-9]*=" text))
+      (when (plusp (length buffer))
+        (vector-push #\Newline buffer))
+      (loop for ch across text while (vector-push ch buffer)))))
+
 (defun %remember-stderr-line (worker line)
-  "Keep at most twenty recent plain diagnostics, newest first, off the reset ledger."
+  "Keep the startup cause or the current RPC's twenty most recent plain diagnostics."
   (let ((text (string-trim '(#\Space #\Tab #\Return) line)))
-    (unless (or (zerop (length text)) (%runtime-backtrace-frame-p text)
-                (%runtime-failure-tag text)
-                ;; Exclude structured logs, assignments, addresses and control sequences.
-                (scan "[{}=\"\\x00-\\x1f]|0[xX][0-9a-fA-F]+" text))
+    (unless (zerop (length text))
       (with-lock-held ((worker-diagnostic-lock worker))
-        (push (copy-seq text) (worker-stderr-lines worker))
-        (let ((last (nthcdr 19 (worker-stderr-lines worker))))
-          (when last (setf (cdr last) nil)))))))
+        (cond
+          ((worker-startup-stderr worker)
+           (%remember-startup-line (worker-startup-stderr worker) text))
+          ((or (%runtime-backtrace-frame-p text) (%runtime-failure-tag text)
+               (scan "[{}=\"\\x00-\\x1f]|0[xX][0-9a-fA-F]+" text)))
+          (t
+           (push (copy-seq text) (worker-stderr-lines worker))
+           (let ((last (nthcdr 19 (worker-stderr-lines worker))))
+             (when last (setf (cdr last) nil)))))))))
 
 (defun %stderr-excerpt (worker)
   "Select the newest complete lines that fit. Caller holds the diagnostic lock."
@@ -762,6 +781,8 @@ lines without buffering them or treating a fragment as a new diagnostic."
           (let ((response (%read-json-rpc-response stream 0 10)))
             (unless (and (hash-table-p response) (gethash "authenticated" response))
               (error 'worker-spawn-failed :message "Worker authentication failed"))))
+        (with-lock-held ((worker-diagnostic-lock worker))
+          (setf (worker-startup-stderr worker) nil))
         (log-event :info "worker.spawned" "id" id "tcp_port" tcp-port "pid" pid)
         (setf (worker-state worker) :standby)
         worker))))
@@ -770,7 +791,10 @@ lines without buffering them or treating a fragment as a new diagnostic."
   "Return an authenticated standby worker or signal WORKER-SPAWN-FAILED.
 On any unsuccessful exit, stop the child and its reader before using the
 bounded diagnostic excerpt. No other thread ever reads the pipe."
-  (let ((worker (make-worker :id (%next-worker-id)))
+  (let ((worker (make-worker :id (%next-worker-id)
+                             :startup-stderr (make-array +stderr-max-chars+
+                                                         :element-type 'character
+                                                         :fill-pointer 0)))
         (ready nil))
     (handler-case
         (unwind-protect
@@ -781,7 +805,9 @@ bounded diagnostic excerpt. No other thread ever reads the pipe."
                            (worker-spawn-failed-message e)
                            (princ-to-string e)))
               (excerpt (with-lock-held ((worker-diagnostic-lock worker))
-                         (%stderr-excerpt worker))))
+                         (let ((buffer (worker-startup-stderr worker)))
+                           (when (and buffer (plusp (length buffer)))
+                             (copy-seq buffer))))))
           ;; The reader has already forwarded the child's diagnostics once.
           (log-event :warn "worker.spawn.failed" "id" (worker-id worker) "error" message)
           (error 'worker-spawn-failed

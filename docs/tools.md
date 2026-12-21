@@ -111,10 +111,14 @@ and retry guidance. Only the session that sent the request can receive this
 excerpt. It is never stored in the reset notice or shown in `pool-status`.
 
 A single reader drains stderr from launch, including while the server waits
-for the startup handshake. If startup fails, the error can include a bounded
-excerpt. The reader suppresses lines resembling credentials before forwarding
-them to the server log or saving them for an excerpt. Excerpts also omit
-structured log lines, assignments, runtime frames and hexadecimal addresses.
+for the startup handshake. Startup errors can include up to 4096 characters
+from the start of the failure, including quoted component names. An SBCL
+`Unhandled` header or a `worker.fatal` log entry takes precedence over earlier
+build output. Successful authentication discards the startup excerpt.
+
+The reader suppresses lines resembling credentials before forwarding them
+to the server log or saving them for either excerpt. The crash excerpt for
+an RPC also omits structured logs, assignments, runtime frames and hexadecimal addresses.
 These filters cannot recognize every possible secret. Avoid printing sensitive
 values to process stderr.
 
