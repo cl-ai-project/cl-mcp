@@ -1542,7 +1542,11 @@ in the cleanup form regardless of success or failure."
           ;; Second session should exceed capacity
           (ok (signals (get-or-assign-worker "capacity-session-2")
                        'pool-capacity-exceeded)
-              "pool-capacity-exceeded signaled for second session"))))))
+              "pool-capacity-exceeded signaled for second session")
+          (handler-case (get-or-assign-worker "capacity-session-2")
+            (pool-capacity-exceeded (err)
+              (ok (search "CL_MCP_MAX_POOL_SIZE" (princ-to-string err)))
+              (ok (search "restart" (princ-to-string err))))))))))
 
 (deftest pool-shutting-down-signals
   (testing "get-or-assign-worker after shutdown signals pool-shutting-down"

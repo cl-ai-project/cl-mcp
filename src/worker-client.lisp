@@ -45,6 +45,7 @@
            #:worker-init-state #:worker-init-error
            #:worker-id
            #:worker-leaked-threads
+           #:worker-idle-since
            #:worker-stream-lock
            #:record-worker-termination
            #:worker-process-info
@@ -187,6 +188,9 @@ DIAGNOSTIC holds the latest recognized runtime failure keyword or NIL."
   ;; Parent-side per-worker readiness, protected by the pool lock.
   (init-state nil)
   (init-error nil)
+  ;; Monotonic timestamp at assignment or the last RPC answer. NIL during
+  ;; an exchange. Sampled for diagnostics only, never for eviction.
+  (idle-since (get-internal-real-time))
   (request-counter 0 :type integer)
   (stderr-thread nil)
   ;; Only the classification enters the reset ledger. The tail stays on this worker.
@@ -1324,6 +1328,7 @@ without marking the worker as crashed."
            (result
              (handler-case
                  (flet ((exchange ()
+                          (setf (worker-idle-since worker) nil)
                           (%write-request-line (worker-stream worker) line)
                           (%read-json-rpc-response (worker-stream worker) id nil
                                                    :preserve-json-types
@@ -1377,6 +1382,7 @@ without marking the worker as crashed."
                                        (format nil "protocol-error: ~A" e))
                  (error 'worker-crashed :worker worker
                         :reason (format nil "protocol-error: ~A" e))))))
+      (setf (worker-idle-since worker) (get-internal-real-time))
       ;; Retire diagnostics on a reply, including an RPC error. Between replies
       ;; the worker may die while idle, before our next write detects the loss.
       (with-lock-held ((worker-diagnostic-lock worker))

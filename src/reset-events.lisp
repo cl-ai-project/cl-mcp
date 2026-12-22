@@ -57,7 +57,7 @@
               a thread an earlier deadline could not stop;
   :CANCELLED  it was stopped to cancel the request it was running;
   :KILLED     it was stopped by pool-kill-worker;
-  :IDLE-EXPIRED it was stopped after its dedicated REPL's idle timeout;
+  :IDLE-EXPIRED it was stopped after an HTTP or dedicated REPL idle timeout;
   :RELEASED   its session was released;
   :SHUTDOWN   the pool was shut down;
   :STOPPED    the pool ended it for any other reason.

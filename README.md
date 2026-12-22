@@ -341,6 +341,7 @@ Disable the worker pool with `MCP_NO_WORKER_POOL=1` or the `:worker-pool` keywor
 | `CL_MCP_WORKER_POOL_WARMUP` | Number of standby workers to maintain (non-negative integer) | `1` |
 | `CL_MCP_MAX_POOL_SIZE` | Maximum total workers, bound + standby (positive integer) | `16` |
 | `CL_MCP_DEDICATED_REPL_IDLE_SECONDS` | Seconds of inactivity before a dedicated worker is retired (`0` disables idle retirement) | `900` |
+| `CL_MCP_HTTP_WORKER_IDLE_SECONDS` | Seconds an HTTP session can sit idle before its default worker is released (`0` disables this timeout) | `900` |
 | `MCP_WORKER_INIT_SYSTEM` | ASDF system to load on worker assignment (master gate for the init hook) | (unset = off) |
 | `MCP_WORKER_INIT_ENTRY` | `PKG:SYMBOL` nullary thunk run after the load (preferred activation) | (none) |
 | `MCP_WORKER_INIT_EVAL` | Lisp form run via repl-eval as an escape hatch | (none) |

@@ -31,7 +31,7 @@
                 #:worker-state #:worker-session-id
                 #:worker-init-state #:worker-init-error
                 #:record-worker-termination
-                #:worker-leaked-threads
+                #:worker-leaked-threads #:worker-idle-since
                 #:worker-tcp-port
                 #:worker-pid #:worker-id
                 #:worker-process-info
@@ -74,6 +74,7 @@
            #:shutdown-pool
            #:get-or-assign-worker
            #:set-dedicated-repl-idle
+           #:set-http-worker-idle
            #:release-session
            #:kill-session-worker
            #:broadcast-root-to-workers
@@ -102,7 +103,8 @@
   (:report (lambda (c s)
              (format s "~A limit reached (~D workers). ~
                         Close finished agents' REPLs with repl-close ~
-                        or end unused MCP sessions."
+                        or end unused MCP sessions. To increase capacity, raise ~
+                        CL_MCP_MAX_POOL_SIZE and restart the server."
                      (if (pool-capacity-dedicated-p c) "Dedicated REPL" "Pool size")
                      (pool-capacity-exceeded-limit c)))))
 
@@ -183,6 +185,10 @@ be a positive integer).  Must be >= *worker-pool-warmup*.")
 (defvar *health-check-interval-seconds* 10.0d0
   "Seconds between health monitor iterations while the pool is running.")
 
+(defvar *http-worker-idle-seconds*
+  (%env-int "CL_MCP_HTTP_WORKER_IDLE_SECONDS" 900 :min 0)
+  "Idle time before reclaiming an HTTP session's default worker. Zero disables expiry.")
+
 (defvar *dedicated-repl-idle-seconds*
   (%env-int "CL_MCP_DEDICATED_REPL_IDLE_SECONDS" 900 :min 0)
   "Seconds a dedicated worker may sit idle before the pool retires it. Zero disables expiry.")
@@ -230,8 +236,8 @@ Enable the pool to use it.")))
 (defvar *affinity-map* (make-hash-table :test 'equal)
   "Maps session-id (string) to worker or worker-placeholder.")
 
-(defvar *dedicated-repl-deadlines* (make-hash-table :test 'equal)
-  "Idle dedicated REPL deadlines in internal real-time units, guarded by *POOL-LOCK*.")
+(defvar *worker-idle-deadlines* (make-hash-table :test 'equal)
+  "HTTP and dedicated REPL deadlines in internal real-time units, guarded by *POOL-LOCK*.")
 
 (defvar *standby-workers* nil
   "List of workers in :standby state ready for assignment.")
@@ -1394,19 +1400,26 @@ monitor, separated so the ownership contracts can run it at a chosen point."
           (dolist (sid stale)
             (remhash sid *crash-history*)))))))
 
-(defun set-dedicated-repl-idle (session-id idle-p)
-  "Update the idle deadline of a dedicated REPL after admission or completion.
-The caller serializes these transitions with admission and close for SESSION-ID."
+(defun %set-worker-idle (session-id idle-p seconds)
+  "The caller serializes these transitions with admission and close for SESSION-ID."
   (bt:with-lock-held (*pool-lock*)
-    (if (and idle-p *pool-running* (plusp *dedicated-repl-idle-seconds*)
+    (if (and idle-p *pool-running* (plusp seconds)
              (gethash session-id *affinity-map*))
-        (setf (gethash session-id *dedicated-repl-deadlines*)
+        (setf (gethash session-id *worker-idle-deadlines*)
               (+ (get-internal-real-time)
-                 (* *dedicated-repl-idle-seconds* internal-time-units-per-second)))
-        (remhash session-id *dedicated-repl-deadlines*))))
+                 (* seconds internal-time-units-per-second)))
+        (remhash session-id *worker-idle-deadlines*))))
+
+(defun set-dedicated-repl-idle (session-id idle-p)
+  "Update the dedicated REPL's idle deadline after admission or completion."
+  (%set-worker-idle session-id idle-p *dedicated-repl-idle-seconds*))
+
+(defun set-http-worker-idle (session-id idle-p)
+  "Arm the default HTTP worker's idle deadline only while no request is in flight."
+  (%set-worker-idle session-id idle-p *http-worker-idle-seconds*))
 
 (defun %expire-idle-dedicated-workers (now)
-  "Detach dedicated workers past their idle deadlines, keeping their REPLs and roots."
+  "Detach idle dedicated and HTTP workers, keeping their sessions and roots."
   (let ((expired nil)
         (generation nil))
     (bt:with-lock-held (*pool-lock*)
@@ -1416,19 +1429,23 @@ The caller serializes these transitions with admission and close for SESSION-ID.
                    (let ((worker (gethash session-id *affinity-map*)))
                      (cond
                        ((null worker)
-                        (remhash session-id *dedicated-repl-deadlines*))
+                        (remhash session-id *worker-idle-deadlines*))
                        ((and (<= deadline now) (typep worker 'worker)
                              (case (worker-state worker)
                                (:bound (%worker-alive-p worker))
                                ((:crashed :dead) t)))
                         (when (eq :bound (worker-state worker))
-                          (record-worker-termination worker :idle-expired))
+                          (record-worker-termination
+                           worker :idle-expired
+                           :reason (unless (dedicated-repl-id-p session-id) "http")))
+                        (when (and *runtime-owner* (eq worker (cdr *runtime-owner*)))
+                          (setf *runtime-owner* nil))
                         (setf (worker-state worker) :released
                               *all-workers* (remove worker *all-workers*))
                         (remhash session-id *affinity-map*)
-                        (remhash session-id *dedicated-repl-deadlines*)
+                        (remhash session-id *worker-idle-deadlines*)
                         (push (%begin-ending worker) expired)))))
-                 *dedicated-repl-deadlines*)))
+                 *worker-idle-deadlines*)))
     (when expired
       (flet ((finish ()
                (dolist (worker expired)
@@ -1449,7 +1466,7 @@ The caller serializes these transitions with admission and close for SESSION-ID.
       (%schedule-replenish))))
 
 (defun %health-monitor-loop ()
-  "Check worker health and reclaim idle dedicated workers until *POOL-RUNNING* is NIL.
+  "Check worker health and reclaim idle workers until *POOL-RUNNING* is NIL.
 Catch transient errors so the next monitor iteration can run."
   (loop while *pool-running*
         do (%wait-for-next-health-check)
@@ -1537,7 +1554,7 @@ Serialized by *init-lock* to prevent concurrent initialization."
             *runtime-init-disabled* nil)
       (clrhash *init-attributable-crashes*)
       (clrhash *crash-history*)
-      (clrhash *dedicated-repl-deadlines*)
+      (clrhash *worker-idle-deadlines*)
       ;; A new pool, with an account of its own: background work an earlier
       ;; one still owes -- a spawn its shutdown gave up waiting for -- counts
       ;; against that one's cap and flags, and adds nothing to this one.
@@ -1663,7 +1680,7 @@ whose work it waits for and whose workers it ends."
           (setf *all-workers* nil
                 *standby-workers* nil)
           (clrhash *affinity-map*)
-          (clrhash *dedicated-repl-deadlines*)
+          (clrhash *worker-idle-deadlines*)
           ;; No worker survives a shutdown to be the runtime's owner.
           (setf *runtime-owner* nil)
           ;; Recorded before any is signalled, so the EOF each in-flight request
@@ -1810,6 +1827,7 @@ cannot be created."
                          (%worker-alive-p w))
                     (setf (worker-state w) :bound
                           (worker-session-id w) session-id
+                          (worker-idle-since w) (get-internal-real-time)
                           (gethash session-id *affinity-map*) w)
                     (setf assigned-from-standby w)
                     (return))
@@ -1933,7 +1951,7 @@ then checks state outside it) will skip it and not treat the
 impending kill as a crash."
   (let ((worker-to-kill nil))
     (bt:with-lock-held (*pool-lock*)
-      (remhash session-id *dedicated-repl-deadlines*)
+      (remhash session-id *worker-idle-deadlines*)
       ;; Outside the branches below, because a reset can be owed with no
       ;; worker in the map: recovery that dropped the worker, or a
       ;; replacement spawn that failed, leaves one behind.  The session is
@@ -2142,6 +2160,12 @@ unrestricted REPL access bypassing MCP security policies."
                 ;; condition arose and the worker has not been asked for
                 ;; anything since.
                 (gethash "leaked_threads" ht) (worker-leaked-threads w))
+          (when (eq (worker-state w) :bound)
+            (let ((since (worker-idle-since w)))
+              (setf (gethash "idle_seconds" ht)
+                    (if since
+                        (floor (- (get-internal-real-time) since) internal-time-units-per-second)
+                        0))))
           (when (worker-init-state w)
             (setf (gethash "init_state" ht) (string-downcase (worker-init-state w))
                   (gethash "last_init_error" ht) (worker-init-error w)))

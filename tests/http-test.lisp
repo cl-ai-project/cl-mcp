@@ -1016,6 +1016,46 @@ Host header's value, which is 127.0.0.1:PORT otherwise."
             (setf cl-mcp/src/proxy:*use-worker-pool* previous-pool)
             (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))))
 
+(deftest idle-http-worker-expires-without-ending-the-session
+  (if (not (spawn-available-p))
+      (ok t "no worker launcher")
+      (let ((cl-mcp/src/proxy:*use-worker-pool* t)
+            (cl-mcp/src/pool::*max-pool-size* 1)
+            (cl-mcp/src/pool::*http-worker-idle-seconds* 900))
+        (cl-mcp/tests/test-helpers:with-pool ()
+          (let* ((session (create-session))
+                 (id (http-session-id session))
+                 (cl-mcp/src/proxy:*current-session-id* id))
+            (flet ((eval-on-worker (n)
+                     (cl-mcp/src/proxy:proxy-to-worker n "worker/eval"
+                                                       (make-ht "code" "42")))
+                   (sweep ()
+                     (cl-mcp/src/pool::%expire-idle-dedicated-workers
+                      (+ (get-internal-real-time) (* 3600 internal-time-units-per-second)))))
+              (unwind-protect
+                   (progn
+                     (get-session id :acquire t)
+                     (ok (not (gethash "isError" (eval-on-worker 1))))
+                     (cl-mcp/src/http::%release-session-request session)
+                     (let ((worker (find-session-worker id))
+                           (info (aref (cl-mcp/src/pool:pool-worker-info) 0)))
+                       (ok (typep (gethash "idle_seconds" info) '(integer 0)))
+                       (get-session id :acquire t)
+                       (get-session id :acquire t)
+                       (cl-mcp/src/http::%release-session-request session)
+                       (sweep)
+                       (ok (eq worker (find-session-worker id)) "the last call is still active")
+                       (cl-mcp/src/http::%release-session-request session))
+                     (sweep)
+                     (ok (null (find-session-worker id)))
+                     (ok (eq session (get-session id :acquire t)))
+                     (let ((reply (eval-on-worker 2)))
+                       (ok (equal "not-executed" (gethash "execution_status" reply)))
+                       (ok (search "HTTP worker idle timeout" (encode-json-line reply))))
+                     (ok (not (gethash "isError" (eval-on-worker 3))))
+                     (cl-mcp/src/http::%release-session-request session))
+                (cl-mcp/src/http::delete-session id))))))))
+
 (deftest http-cancels-agent-repl-requests-and-releases-workers-on-delete
   (if (not (and (http-port-available-p) (spawn-available-p)))
       (ok t "HTTP or SBCL launcher unavailable")

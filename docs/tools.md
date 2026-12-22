@@ -82,6 +82,14 @@ and stops waiting at once when it is cancelled. Either way it was not sent:
 once (`Pool size limit reached`, `not-executed`); requests are not queued for
 room.
 
+The health monitor releases an HTTP session's default worker after 15 minutes
+without requests (`CL_MCP_HTTP_WORKER_IDLE_SECONDS`, set to `0` to disable).
+The timer starts when the last HTTP request finishes. The session and its
+project root survive until session expiry. The next worker call reports the
+loss once with `not-executed`. Dedicated REPLs have their own idle timeout.
+If the pool is full, end unused sessions or raise `CL_MCP_MAX_POOL_SIZE`
+and restart the server.
+
 A request whose worker was retired -- it exits on receiving a request while
 it still carries a thread an earlier deadline could not stop -- is
 `not-executed`: it retires before running it.
@@ -2077,6 +2085,9 @@ Output fields:
   case, normally `bound` or `standby`), `session` (string or null; longer ids are cut to 8
   characters plus `...`), `pid`, `tcp_port`, and `leaked_threads` (threads a deadline could
   not stop, as of that worker's last answer; the text shows it when non-zero)
+- Bound workers also show `idle_seconds`, whole seconds since the last worker RPC
+  answer or assignment, zero during an exchange. HTTP requests handled entirely
+  by the parent can keep a session active without resetting this RPC age.
 - With per-worker initialization, each assigned worker reports `init_state` (`initializing`,
   `running`, or `failed`) and `last_init_error` (an error message on failure).
 - `init_owner_session` identifies the init hook's owner using the same eight-character prefix

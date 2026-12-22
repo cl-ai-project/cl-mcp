@@ -10,7 +10,7 @@
   (:import-from #:cl-mcp/src/proxy #:*use-worker-pool*)
   (:import-from #:cl-mcp/src/tools/registry #:set-enabled-tool-groups)
   (:import-from #:cl-mcp/src/pool
-                #:initialize-pool #:shutdown-pool #:release-session
+                #:initialize-pool #:shutdown-pool #:release-session #:set-http-worker-idle
                 #:%warn-if-init-without-pool)
   (:import-from #:cl-mcp/src/project-root #:forget-session-project-root)
   (:import-from #:bordeaux-threads #:make-lock #:with-lock-held)
@@ -141,6 +141,8 @@ this call sees the request (see %RELEASE-SESSION-REQUEST)."
         (when (and result acquire)
           (bordeaux-threads:with-lock-held
               ((http-session-active-requests-lock result))
+            (when (and *use-worker-pool* (zerop (http-session-active-requests result)))
+              (set-http-worker-idle session-id nil))
             (incf (http-session-active-requests result))))))
     (when expired-session
       (close-repl-sessions (http-session-state expired-session))
@@ -185,13 +187,15 @@ was sent for, never the server default."
   "Count one request of SESSION as finished.  The last one to finish after the
 session was deleted forgets its project root, which DELETE-SESSION left while
 the request was in flight."
-  (let ((idle (bordeaux-threads:with-lock-held
-                  ((http-session-active-requests-lock session))
-                (zerop (decf (http-session-active-requests session))))))
-    (when (and idle
-               (bordeaux-threads:with-lock-held (*sessions-lock*)
-                 (not (eq session (gethash (http-session-id session) *sessions*)))))
-      (forget-session-project-root (http-session-id session)))))
+  ;; Use the same lock order as GET-SESSION. A new admission cannot disarm
+  ;; the timer between observing the last completion and arming it.
+  (let ((id (http-session-id session)) (forget nil))
+    (with-lock-held (*sessions-lock*)
+      (with-lock-held ((http-session-active-requests-lock session))
+        (when (zerop (decf (http-session-active-requests session)))
+          (cond ((not (eq session (gethash id *sessions*))) (setf forget t))
+                (*use-worker-pool* (set-http-worker-idle id t))))))
+    (when forget (forget-session-project-root id))))
 
 ;;; ------------------------------------------------------------
 ;;; Session Cleanup
