@@ -128,7 +128,6 @@ null an inline call would never have sent."
     ("CL-MCP/SRC/WORKER-CLIENT" . "WORKER-RPC")
     ("CL-MCP/SRC/WORKER-CLIENT" . "WORKER-CRASHED")
     ("CL-MCP/SRC/WORKER-CLIENT" . "WORKER-CRASHED-REASON")
-    ("CL-MCP/SRC/WORKER-CLIENT" . "WORKER-CRASH-STDERR")
     ("CL-MCP/SRC/WORKER-CLIENT" . "TAKE-MONITOR-STDERR")
     ("CL-MCP/SRC/WORKER-CLIENT" . "RPC-NOT-SENT")
     ("CL-MCP/SRC/WORKER-CLIENT" . "RPC-NOT-SENT-REASON")
@@ -392,7 +391,9 @@ sentence.  With TEXT NIL, the notice is the whole message."
          (message (format nil "~@[~A~]~:[~; ~]~@[~A~]"
                           text (and text notice) notice))
          (result (make-ht "content" (text-content message) "isError" t)))
-    (when (and events (eq outcome :not-executed) *current-session-id*)
+    ;; A crash during the call and one reported by the pool share a single
+    ;; delivery path. Only the response claiming the reset gets its excerpt.
+    (when (and events *current-session-id*)
       (%with-worker-stderr
        result (uiop:symbol-call :cl-mcp/src/worker-client :take-monitor-stderr
                                 events *current-session-id*)))
@@ -476,13 +477,8 @@ told here, once."
               (fail "Worker RPC timed out: the worker did not answer within its deadline, so the proxy stopped waiting for it and is stopping it."
                     :execution-unknown))
              (event
-              (let ((result (fail (format nil "The worker running this request ~A."
-                                          (describe-end))
-                                  :execution-unknown))
-                    (tail (and (eq cause :crashed)
-                               (uiop:symbol-call :cl-mcp/src/worker-client
-                                                 :worker-crash-stderr worker session-id))))
-                (%with-worker-stderr result tail)))
+              (fail (format nil "The worker running this request ~A." (describe-end))
+                    :execution-unknown))
              (t
               (fail (format nil "The worker running this request stopped unexpectedly~@[ (~A)~]."
                             reason)

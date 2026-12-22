@@ -676,10 +676,11 @@ prefix with lookahead so a credential crossing the display limit can be masked."
 (defparameter *stderr-credential-pattern*
   (cl-ppcre:create-scanner
    (concatenate 'string
-                "(?i)((?:password|passwd|secret|token|credential|(?:api|private|access)[-_ ]?key)"
-                "(?:[-_][a-z0-9]+)*[\"']?\\s*[:=]\\s*)"
-                "(?:\"(?:\\\\.|[^\"\\\\])*(?:\"|$)|'[^']*(?:'|$)|[^\\s,;]+)"))
-  "A credential field, its separator, and a quoted or unquoted value.")
+                "(?is)((?:authorization|cookie|password|passwd|secret|token|credential|"
+                "(?:api|private|access)[-_ ]?key)(?:[-_][a-z0-9]+)*"
+                "(?:\\\\*[\"'])?\\s*[:=]\\s*).*"))
+  "Match a credential key even when its closing quote is JSON-escaped.
+Spaces, commas and semicolons can all be part of a value. Mask to the end.")
 
 (defun %redact-stderr-line (line secret &optional overflow)
   "Mask credential values before either logging or retaining the diagnostic.
@@ -687,14 +688,10 @@ SECRET is the worker's generated hex string, never an arbitrary pattern."
   (let ((text (if (and secret (search secret line))
                   (regex-replace-all secret line "[redacted]")
                   line)))
-    ;; A header may carry several credentials. Do not expose its continuation.
-    (setf text (regex-replace-all
-                "(?i)(authorization|cookie)([\"']?\\s*[:=]\\s*).*"
-                text "\\1\\2[redacted]"))
+    (setf text (regex-replace-all *stderr-credential-pattern* text "\\1[redacted]"))
     (setf text (regex-replace-all
                 "(?i)(bearer\\s+)[^\\s,;\"']+"
                 text "\\1[redacted]"))
-    (setf text (regex-replace-all *stderr-credential-pattern* text "\\1[redacted]"))
     (setf text (regex-replace-all "://[^ /]*@" text "://[redacted]@"))
     ;; An earlier mask can pull the end of the lookahead buffer into view.
     ;; At that cut only, a recognizable token may have fewer than 12 characters.
@@ -703,6 +700,21 @@ SECRET is the worker's generated hex string, never an arbitrary pattern."
                   "(?i)\\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA)"
                   (if overflow "(?:[a-z0-9_-]{12,}|[a-z0-9_-]*$)" "[a-z0-9_-]{12,}"))
      text "[redacted]")))
+
+(defun %redact-fatal-stderr (line secret)
+  "Mask the decoded error of a complete worker.fatal record without cutting
+the JSON object short. Return NIL to use the raw line filter on other input."
+  (when (and (search "worker.fatal" line) (not (json-too-deep-p line)))
+    (ignore-errors
+      (let* ((record (decode-json-text line :preserve-json-types t))
+             (message (and (hash-table-p record) (gethash "error" record))))
+        (when (and (stringp message) (equal "worker.fatal" (gethash "event" record)))
+          ;; Never forward unfiltered fields alongside the cleaned message.
+          (setf (gethash "error" record) "")
+          (let ((envelope (encode-json-line record)))
+            (when (equal envelope (%redact-stderr-line envelope secret))
+              (setf (gethash "error" record) (%redact-stderr-line message secret))
+              (encode-json-line record))))))))
 
 (defun %bounded-stderr-line (line secret overflow)
   "Redact first so truncation cannot publish a prefix of the worker secret."
@@ -713,7 +725,8 @@ SECRET is the worker's generated hex string, never an arbitrary pattern."
           for start = (- (length line) n)
           when (string= line secret :start1 start :end2 n)
             do (setf line (subseq line 0 start)) (return)))
-  (let ((text (%redact-stderr-line line secret overflow))
+  (let ((text (or (and (not overflow) (%redact-fatal-stderr line secret))
+                  (%redact-stderr-line line secret overflow)))
         (marker " [truncated]"))
     (if (or overflow (> (max (length line) (length text)) +stderr-max-chars+))
         (concatenate 'string
@@ -873,15 +886,15 @@ bounded diagnostic excerpt. No other thread ever reads the pipe."
         (t :crashed)))
 
 (defvar *monitor-stderr* (make-hash-table :test 'eq :weakness :key)
-  "Bounded excerpts for deaths the pool observed between calls. Keyed by the
+  "Bounded excerpts for crashes detected by the monitor or an RPC. Keyed by the
 exact reset event so releasing a session also retires its diagnostics, even
 when the session id is reused. Neither the worker nor its output enters the notice.")
 
 (defvar *monitor-stderr-lock* (make-lock "worker-monitor-stderr")
-  "Publish a monitor diagnosis together with its event, before a claimant can read it.")
+  "Publish a crash diagnosis together with its event, before a claimant can read it.")
 
 (defun take-monitor-stderr (events session-id)
-  "Take the latest available monitor excerpt for this session's claimed EVENTS."
+  "Take the latest available crash excerpt for this session's claimed EVENTS."
   (with-lock-held (*monitor-stderr-lock*)
     (let ((latest nil))
       (dolist (event events latest)
@@ -893,9 +906,9 @@ when the session id is reused. Neither the worker nor its output enters the noti
               (remhash event *monitor-stderr*))))))))
 
 (defun %refresh-monitor-stderr (worker)
-  "Attach late stderr to a monitor reset after the reader has finished.
+  "Attach late stderr to a pending crash after the reader has finished.
 Keep raw text out of the ledger and never republish a claimed excerpt."
-  (when (equal "process-died" (worker-last-crash-reason worker))
+  (when (eq :crashed (termination-cause worker))
     (with-lock-held (*monitor-stderr-lock*)
       (let* ((tag (with-lock-held ((worker-diagnostic-lock worker))
                     (worker-diagnostic worker)))
@@ -923,8 +936,10 @@ worker held a session's state, and only its end is owed to anyone."
                                                  (worker-diagnostic worker)))
                                  :exit-status (worker-last-exit-status worker)
                                  :exit-code (worker-last-exit-code worker))))
-      (if (and bound session (eq cause :crashed) (equal reason "process-died"))
-          ;; The pool may replace this worker before the next call sees its loss.
+      (if (and bound session (eq cause :crashed))
+          ;; A pool RPC (root synchronization or init) can observe the same
+          ;; transport errors as a tool RPC, but has no tool response of its
+          ;; own. Save the excerpt with the event for whichever call claims it.
           (with-lock-held (*monitor-stderr-lock*)
             (multiple-value-bind (event new-p) (record-end)
               (let ((text (and new-p (worker-crash-stderr worker session))))

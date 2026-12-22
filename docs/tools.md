@@ -111,8 +111,10 @@ stays separate from the reset notice and never appears in `pool-status`.
 
 Each reply from the worker clears the lines collected so far. This leaves
 diagnostics from a crash between calls available when the next call discovers
-the loss. If the pool detects the crash first, the next proxy response reporting
-that pending reset can include the latest available excerpt. The RPC socket
+the loss. If the pool detects the crash first, including during an init hook
+or project root synchronization, the next proxy response reporting that
+pending reset can include the latest available excerpt. Only the response
+that reports the reset can include its excerpt. The RPC socket
 and stderr pipe are independent, so a line can arrive after its request has
 finished. The excerpt describes the worker and may span more than one request.
 
@@ -124,7 +126,10 @@ build output. Successful authentication discards the startup excerpt.
 
 The reader masks the worker's authentication secret and recognizable
 credential values, including compound names such as `SECRET_KEY`, before
-logging or saving output. Startup excerpts also omit shell assignments,
+logging or saving output. A recognized credential field hides the rest of
+the line because its value may contain spaces, commas or semicolons. This
+can hide diagnostics on the same line. The reader also masks credentials
+inside JSON-escaped `worker.fatal` errors. Startup excerpts omit shell assignments,
 including those prefixed with `export` or shell tracing marks. The reader
 keeps ordinary text such as `cl-tokenizer` and paths containing commit hashes.
 Lines longer than 4096 characters retain a bounded prefix with a `[truncated]` marker.

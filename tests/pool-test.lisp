@@ -1687,6 +1687,35 @@ both detect the same crash"
 ;;; Recovery after a failed project-root sync
 ;;; ---------------------------------------------------------------------------
 
+(deftest pool-init-crash-reports-stderr-once
+  (unless (spawn-available-p)
+    (skip "ros not available"))
+  (let ((*current-session-id* "init-crash-stderr"))
+    (with-pool ()
+      (let ((worker (get-or-assign-worker *current-session-id*))
+            (hook "(let ((s (sb-sys:make-fd-stream 2 :output t :auto-close nil)))
+                      (write-line \"password: correct horse battery\" s)
+                      (write-string \"hook diagnostic\" s)
+                      (finish-output s)
+                      (sb-ext:exit :code 73 :abort t))"))
+        ;; Run the pool's init RPCs synchronously so they detect the exit
+        ;; before the next tool call acquires the replacement.
+        (cl-mcp/src/pool::%initialize-assigned-worker
+         worker *current-session-id* (list :system "asdf" :eval hook) nil)
+        (ok (eq :crashed (worker-state worker)))
+        (ok (member (worker-last-crash-reason worker) '("eof" "stream-error") :test #'equal))
+        (let* ((reply (proxy-to-worker 1 "worker/eval" (%make-eval-params "42")))
+               (items (gethash "content" reply))
+               (tail (and (= 2 (length items)) (gethash "text" (aref items 1)))))
+          (ok (equal "not-executed" (gethash "execution_status" reply)))
+          (ok (not (search "hook diagnostic" (gethash "text" (aref items 0)))))
+          (ok (and tail (search "hook diagnostic" tail)))
+          (ok (and tail (search "password: [redacted]" tail)))
+          (ok (not (search "horse" (encode-json-line reply)))))
+        (let ((next (proxy-to-worker 2 "worker/eval" (%make-eval-params "42"))))
+          (ok (not (gethash "isError" next)))
+          (ok (not (search "hook diagnostic" (encode-json-line next)))))))))
+
 (deftest send-root-corruption-does-not-return-broken-worker
   (testing "get-or-assign-worker does not return a worker corrupted by
 send-root-to-session-worker failure"

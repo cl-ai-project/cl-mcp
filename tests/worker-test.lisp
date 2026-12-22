@@ -1610,17 +1610,18 @@ before its death is recorded."
       (cl-mcp/src/reset-events:discard-session-resets session))))
 
 (deftest monitor-refresh-keeps-recorded-exhaustion
-  (loop for (line phrase) in '(("Control stack exhausted, fault: 0x1" "control stack exhaustion")
-                               ("Heap exhausted, game over." "heap exhaustion"))
+  (loop for (line phrase reason)
+          in '(("Control stack exhausted, fault: 0x1" "control stack exhaustion" "process-died")
+               ("Heap exhausted, game over." "heap exhaustion" "stream-error"))
         do (let* ((session "monitor-expiring-tag")
                   (worker (cl-mcp/src/worker-client:make-worker
                            :id -48 :state :bound :session-id session
-                           :last-crash-reason "process-died"))
+                           :last-crash-reason reason))
                   (remaining (cl-mcp/src/worker-client::%observe-stderr-line worker line 0)))
              (unwind-protect
                   (progn
                     (cl-mcp/src/worker-client:record-worker-termination
-                     worker :crashed :reason "process-died")
+                     worker :crashed :reason reason)
                     ;; Noise ages the reader's tag out after the death was recorded.
                     (loop repeat 21
                           do (setf remaining (cl-mcp/src/worker-client::%observe-stderr-line
@@ -1804,6 +1805,9 @@ echo pre-handshake-marker >&2"
                     (ok (not (search excluded tail))))
                   (ok (not (cl-ppcre:scan "[a-fA-F0-9]{64}" tail)))))
               (ok (null (cl-mcp/src/worker-client:worker-crash-stderr worker "other-session")))
+              ;; A direct crash must consume the saved excerpt as well.
+              (let ((event (cl-mcp/src/reset-events:worker-termination worker)))
+                (ok (null (cl-mcp/src/worker-client:take-monitor-stderr (list event) session))))
               (ok (null (cl-mcp/src/reset-events:claim-session-resets session))))
          (cl-mcp/src/worker-client:kill-worker worker)
          (cl-mcp/src/reset-events:discard-session-resets session))))))
@@ -1905,6 +1909,48 @@ done")
       (ok (not (search "bad-value" message)))
       (ok (and start (<= (- (length message) start (length prefix)) 4096))))))
 
+(deftest worker-fatal-hides-json-escaped-credentials
+  (dolist (error-text '("bad {\"password\":\"hidden value\"}"
+                        "bad {\"secret_key\":\"hidden; still hidden\"}"
+                        "bad {\"Authorization\":\"Basic hidden\"}"))
+    (let ((line (format nil "{\"event\":\"worker.fatal\",\"error\":~S}" error-text)))
+      ;; A truncated record cannot be decoded. The raw filter still sees
+      ;; the escaped quote between the field name and the colon.
+      (let ((cut (cl-mcp/src/worker-client::%bounded-stderr-line
+                  (subseq line 0 (- (length line) 2)) nil t)))
+        (ok (search "[redacted]" cut))
+        (ok (not (search "hidden" cut))))
+      (multiple-value-bind (message log)
+          (%failed-startup-message
+           (format nil "printf '%s\\n' ~A >&2~%exit 1" (uiop:escape-sh-token line)))
+        (let* ((start (position #\{ message))
+               (obj (and start (ignore-errors
+                                 (cl-mcp/src/utils/sanitize:decode-json-text
+                                  (subseq message start))))))
+          (ok (and obj (equal "worker.fatal" (gethash "event" obj))))
+          (ok (and obj (search "[redacted]" (gethash "error" obj)))))
+        (dolist (text (list message log))
+          (ok (search "worker.fatal" text))
+          (ok (search "bad" text))
+          (ok (search "[redacted]" text))
+          (ok (not (search "hidden" text))))))))
+
+(deftest worker-stderr-hides-unquoted-credential-tails
+  (multiple-value-bind (message log)
+      (%failed-startup-message
+       "echo 'password: correct horse battery' >&2
+echo 'DB_PASSWORD=abc;def,ghi' >&2
+echo 'missing dependency' >&2
+exit 1")
+    (dolist (text (list message log))
+      (ok (search "password: [redacted]" text))
+      (ok (search "missing dependency" text))
+      (ok (not (search "horse" text)))
+      (ok (not (search "battery" text)))
+      (ok (not (search ";def" text)))
+      (ok (not (search ",ghi" text))))
+    (ok (search "DB_PASSWORD=[redacted]" log))))
+
 (deftest worker-startup-redacts-compound-credential-names
   (multiple-value-bind (message log)
       (%failed-startup-message
@@ -2005,7 +2051,11 @@ exit 1")
            (%start-quiet-drain worker)
            (cl-mcp/src/worker-client::%mark-worker-crashed worker "stream-error")
            (ok (equal "final diagnostic"
-                      (cl-mcp/src/worker-client:worker-crash-stderr worker session))))
+                      (cl-mcp/src/worker-client:worker-crash-stderr worker session)))
+           (let ((events (cl-mcp/src/reset-events:claim-session-resets session)))
+             (ok (equal "final diagnostic"
+                        (cl-mcp/src/worker-client:take-monitor-stderr events session)))
+             (ok (null (cl-mcp/src/worker-client:take-monitor-stderr events session)))))
       (cl-mcp/src/worker-client:kill-worker worker)
       (cl-mcp/src/reset-events:discard-session-resets session))))
 
@@ -2014,7 +2064,7 @@ exit 1")
          (worker (cl-mcp/src/worker-client:make-worker))
          (log (make-string-output-stream))
          (cl-mcp/src/log:*log-stream* log)
-         (line (format nil "diagnosis: token=~A ~A~A"
+         (line (format nil "diagnosis: Bearer ~A ~A~A"
                        (make-string 300 :initial-element #\x)
                        (make-string 3880 :initial-element #\z) key)))
     (cl-mcp/src/worker-client::%drain-worker-stderr worker (make-string-input-stream line) key)
