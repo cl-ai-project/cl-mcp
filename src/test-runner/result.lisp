@@ -157,6 +157,8 @@ comparison is exactly where it matters."
                 :reader test-resolution-error-system-name)
    (detail :initarg :detail :initform "could not resolve the requested test(s)"
            :reader test-resolution-error-detail)
+   (available :initarg :available :initform nil
+              :reader test-resolution-error-available)
    (hint :initarg :hint :initform nil
          :reader test-resolution-error-hint))
   (:report (lambda (condition stream)
@@ -345,25 +347,26 @@ TEST-RESOLUTION entry) instead of letting the condition propagate as an opaque
 RPC-level error.  Mirrors MAKE-LOAD-FAILURE-RESULT for load failures so every
 run-tests outcome is a machine-readable structured hash, and the same
 representation covers both Rove and FiveAM target-resolution failures."
-  (let ((system-name (or (test-resolution-error-system-name condition) requested-system))
-        (detail (test-resolution-error-detail condition))
-        (hint (test-resolution-error-hint condition)))
-    (make-test-result
-     :passed 0
-     :failed 1
-     :pending 0
-     :framework :unresolved
-     :duration 0
-     :failed-tests
-     (vector
-      (make-failure-detail
-       :test-name "TEST-RESOLUTION"
-       :description (if system-name
-                        (format nil "Could not resolve tests for ~A" system-name)
-                        "Could not resolve the requested test(s)")
-       :reason (if hint
-                   (format nil "~A~%~%Hint: ~A" detail hint)
-                   detail))))))
+  (let* ((system-name (or (test-resolution-error-system-name condition) requested-system))
+         (detail (test-resolution-error-detail condition))
+         (hint (test-resolution-error-hint condition))
+         (available (test-resolution-error-available condition))
+         (result
+           (make-test-result
+            :passed 0 :failed 1 :pending 0 :framework :unresolved :duration 0
+            :failed-tests
+            (vector
+             (make-failure-detail
+              :test-name "TEST-RESOLUTION"
+              :description (if system-name
+                               (format nil "Could not resolve tests for ~A" system-name)
+                               "Could not resolve the requested test(s)")
+              :reason (if hint
+                          (format nil "~A~%~%Hint: ~A" detail hint)
+                          detail))))))
+    (when available
+      (setf (gethash "available_tests" result) available))
+    result))
 
 (defun make-timeout-result (seconds &key thread-leaked)
   "Build the structured result for a test run that hit its SECONDS deadline.

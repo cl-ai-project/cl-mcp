@@ -8,6 +8,7 @@
   (:use #:cl)
   (:import-from #:cl-mcp/src/tools/helpers
                 #:make-ht #:text-content #:json-bool)
+  (:import-from #:cl-mcp/src/wire/framing #:+max-json-line-bytes+)
   (:import-from #:cl-mcp/src/object-registry
                 #:inspectable-p #:register-object)
   (:import-from #:cl-mcp/src/inspect-core
@@ -929,20 +930,17 @@ failures of the tests past it are counted, under one object-id of their own.")
   "Characters of one field of a test's failure -- its name, description, form,
 values, reason or frame -- written into run-tests' text (%CLIP-FAILURE-FIELD).
 A test that compares a large structure prints all of it, and one such field can
-be as long as many failures; its whole text stays in failed_tests, and the
-failure is registered for inspect-object.  A load, resolution or timeout
-failure is not cut: its reason is the whole report, with the hint or the
-available names at its end, and is written as it was before this bound.")
+be as long as many failures. The whole failure stays available via inspect-object.")
 
-(defun %clip-failure-field (text)
+(defun %clip-failure-field (text &optional (limit *failure-field-max-chars*))
   "Return TEXT, a failure field's printed text, or its first and last halves of
-*FAILURE-FIELD-MAX-CHARS* around a marker saying how much was cut and that the
-whole is under the object-id on the failure's first line.  Both ends are kept:
+LIMIT around a marker saying how much was cut. The object-id on the failure
+or list holds the original. Both ends are kept:
 a form's head names what was tested and its tail the last argument, and a
 FiveAM reason reads `X ... which is not EQUAL to Y'."
   (let ((text (if (stringp text) text (princ-to-string text)))
-        (half (floor *failure-field-max-chars* 2)))
-    (if (<= (length text) *failure-field-max-chars*)
+        (half (floor limit 2)))
+    (if (<= (length text) limit)
         text
         (let ((cut (format nil "~A … [~D of ~D chars cut; whole under its object-id] … ~A"
                            (subseq text 0 half) (- (length text) (* 2 half))
@@ -1019,7 +1017,7 @@ name are told apart by the files their failures name."
              (setf current group))
     (nreverse groups)))
 
-(defun %write-failures (stream failures &key (clip t))
+(defun %write-failures (stream failures &key (index-p t))
   "Write FAILURES, a vector of failure details, to STREAM under a Failures:
 heading, and return the failure index as two values: a list of entries for
 failures_index and an entry for failures_index_rest, or NIL.
@@ -1034,17 +1032,17 @@ with failures past the detailed ones are listed under them.  The failures of the
 remaining tests are counted, under one object-id: a table from test name to its
 failures.  The ids are this image's object registry's (inspect-object), so they
 go stale with the worker, and a run registers at most *FAILURES-INDEXED* + 1 +
-*FAILURES-DETAILED* objects; failed_tests keeps every failure whole too.
+*FAILURES-DETAILED* objects.
 
 Unbounded, a run whose shared fixture broke wrote every failure in full, and
 twice in structuredContent, whose summary is this text beside failed_tests.
 
-CLIP false is the single synthetic failure of a load, resolution or timeout,
-whose reason is the whole report: it is written whole and not indexed."
+INDEX-P is false for a synthetic load, resolution or timeout failure. Allow
+more room for its reason and hint. It has no failure index."
   (format stream "~%Failures:~%")
   (let* ((total (length failures))
          (detailed (min total *failures-detailed*))
-         (tests (and clip (%group-failures failures detailed)))
+         (tests (and index-p (%group-failures failures detailed)))
          (indexed (subseq tests 0 (min (length tests) *failures-indexed*)))
          (rest (nthcdr (length indexed) tests))
          (ids (make-hash-table :test 'eq))
@@ -1087,9 +1085,7 @@ whose reason is the whole report: it is written whole and not indexed."
                            "tests" (length rest)
                            "object_id" (register-object table))))))
     (flet ((field (text)
-             (if clip
-                 (%clip-failure-field text)
-                 (if (stringp text) text (princ-to-string text)))))
+             (%clip-failure-field text (if index-p *failure-field-max-chars* 4000))))
       (loop for i from 0 below detailed
             for fail = (aref failures i)
             do (let* ((raw (list (gethash "test_name" fail)
@@ -1132,6 +1128,118 @@ whose reason is the whole report: it is written whole and not indexed."
                         a vector lists each failure's own id, a table each test's.~%")))
     (values index rest-entry)))
 
+(defparameter *test-detail-budget* 65536
+  "Budget per legacy array, failed_tests or passed_tests, before JSON escaping.
+Keep complete leading entries. The summary and index have their own limits.")
+
+(defun %test-budget-left (value left)
+  "Charge the strings and structure of a test result against LEFT.
+The runner produces JSON objects, vectors, strings, counts and flags.
+Allow 16 characters per node for punctuation and scalars. Stop as soon
+as the budget runs out, without copying or encoding the remaining data."
+  (decf left 16)
+  (unless (minusp left)
+    (typecase value
+      (string (decf left (length value)))
+      (vector
+       (loop for item across value until (minusp left)
+             do (setf left (%test-budget-left item left))))
+      (hash-table
+       (loop for key being the hash-keys of value using (hash-value item)
+             until (minusp left)
+             do (setf left (%test-budget-left item (%test-budget-left key left)))))))
+  left)
+
+(defun %fit-test-report (report summary)
+  "Leave room for six-character JSON escapes and the worker envelope.
+If an unusually large capture or source still overflows the budget, keep
+the verdict, counts and index, with one handle to the report as built."
+  (if (minusp (%test-budget-left report (floor +max-json-line-bytes+ 8)))
+      (let* ((id (register-object report))
+             (small (make-ht "report_object_id" id
+                             "content" (text-content
+                                        (format nil "~A~%Large report [object-id: ~A]~%"
+                                                (%clip-failure-field summary 4000) id)))))
+        (dolist (field '("verdict" "passed" "failed" "pending" "duration_ms" "framework"
+                         "success" "counts_available" "failures_index_rest"))
+          (multiple-value-bind (value presentp) (gethash field report)
+            (when presentp (setf (gethash field small) value))))
+        (when (gethash "failures_index" report)
+          (setf (gethash "failures_index" small)
+                (map 'vector (lambda (entry)
+                               (let ((copy (copy-hash-table entry)))
+                                 (remhash "source" copy)
+                                 copy))
+                     (gethash "failures_index" report))))
+        small)
+      report))
+
+(defun %test-detail-prefix (entries)
+  (loop with left = *test-detail-budget*
+        for entry across entries for i from 0
+        do (setf left (%test-budget-left entry left))
+        when (minusp left) return (subseq entries 0 i)
+        finally (return entries)))
+
+(defun %add-test-details (report field entries)
+  (let* ((kept (%test-detail-prefix entries))
+         (omitted (- (length entries) (length kept))))
+    (setf (gethash field report) kept)
+    (when (plusp omitted)
+      (setf (gethash (concatenate 'string field "_omitted") report) omitted)
+      ;; Failures are already reachable from the index or the synthetic
+      ;; failure's id. Passing test names have no index.
+      (when (equal field "passed_tests")
+        (setf (gethash "passed_tests_object_id" report) (register-object entries))))))
+
+(defun %test-list-preview (report field entries)
+  "Put a small preview in REPORT and return it for the text renderer.
+Keep the original list for inspection if even one field was shortened."
+  (let* ((items (coerce entries 'vector))
+         (count (min 20 (length items)))
+         (cut (< count (length items))))
+    (labels ((clip (text limit)
+               (let ((shown (%clip-failure-field text limit)))
+                 (unless (equal text shown) (setf cut t))
+                 shown))
+             (preview (entry)
+               (if (stringp entry)
+                   (clip entry 500)
+                   (let ((copy (copy-hash-table entry)))
+                     (maphash
+                      (lambda (key value)
+                        (cond ((stringp value)
+                               (setf (gethash key copy)
+                                     (clip value (if (equal key "message") 1000 500))))
+                              ((equal key "reasons")
+                               (when (> (length value) 5)
+                                 (setf cut t
+                                       (gethash "reasons_omitted" copy) (- (length value) 5)))
+                               (setf (gethash key copy)
+                                     (map 'vector (lambda (reason) (clip reason 500))
+                                          (subseq value 0 (min 5 (length value))))))))
+                      entry)
+                     copy))))
+      (let ((shown (map 'vector #'preview (subseq items 0 count))))
+        (when (plusp count)
+          (setf (gethash field report) shown))
+        (when cut
+          (setf (gethash (concatenate 'string field "_omitted") report)
+                (- (length items) count)
+                (gethash (concatenate 'string field "_object_id") report)
+                (register-object items)))
+        shown))))
+
+(defun %write-test-list-note (stream report field)
+  (let ((id (gethash (concatenate 'string field "_object_id") report))
+        (more (gethash (concatenate 'string field "_omitted") report)))
+    (when id
+      (format stream "~&  ~A: ~A. Full list [object-id: ~A]~%"
+              field (if (plusp more)
+                        (format nil "~D more entr~:@P" more)
+                        "some fields shortened")
+              id))))
+
 (defun build-run-tests-response (test-result)
   "Build the standard run-tests response with summary text.
 TEST-RESULT is the hash-table returned by run-tests core.
@@ -1141,7 +1249,7 @@ failures_index_rest for a run with real failures: writing the failures
 (%WRITE-FAILURES) registers them in this image's object registry.
 Includes rich failure details (description, form, values), bounded by
 %WRITE-FAILURES, and debug output in the summary text so MCP clients rendering
-only content[].text see them; failed_tests keeps every failure whole.
+only content[].text see them. Bound detail arrays before crossing the worker wire.
 Raw stdout/stderr are kept in structured fields only (not in content text)."
   (let* ((passed (gethash "passed" test-result 0))
          (failed (gethash "failed" test-result 0))
@@ -1153,19 +1261,27 @@ Raw stdout/stderr are kept in structured fields only (not in content text)."
           (if (vectorp failed-tests)
               failed-tests
               (coerce (or failed-tests 'nil) 'vector)))
-         (skipped-tests (coerce (or (gethash "skipped_tests" test-result) #()) 'vector))
+         (response (make-ht "passed" passed "failed" failed "pending" pending
+                            "framework" framework-name "duration_ms" duration))
+         (skips (gethash "skipped_tests" test-result))
+         (skipped-tests (%test-list-preview response "skipped_tests" skips))
+         (warnings (gethash "warning_records" test-result))
+         (shown-warnings (%test-list-preview response "warning_records" warnings))
          (debug-output-str (gethash "debug_output" test-result))
          ;; Rove and FiveAM can omit loaded tests. FiveAM can also run
          ;; suites the root suite's test-op would miss.
-         (unreached (coerce (or (gethash "unreached_tests" test-result) #()) 'list))
-         (outside (coerce (or (gethash "suites_outside_root" test-result) #()) 'list))
+         (unreached (gethash "unreached_tests" test-result))
+         (outside (gethash "suites_outside_root" test-result))
+         (shown-unreached (%test-list-preview response "unreached_tests" unreached))
+         (shown-outside (%test-list-preview response "suites_outside_root" outside))
          ;; Set by %WRITE-FAILURES while the summary is written.
          (failures-index nil)
          (failures-index-rest nil)
          (verdict-and-headline
           (multiple-value-list
            (%run-tests-verdict framework-name passed failed pending failed-tests-vector
-                               unreached outside)))
+                               (and (plusp (length unreached)) unreached)
+                               (and (plusp (length outside)) outside))))
          (summary
           (with-output-to-string (s)
             (format s "~A~%" (second verdict-and-headline))
@@ -1174,23 +1290,23 @@ Raw stdout/stderr are kept in structured fields only (not in content text)."
             (format s "Duration: ~Dms~%" duration)
             (%write-system-source s test-result)
             (fresh-line s)
-            ;; A skip is what a pass must not hide: list each test that
-            ;; skipped anything, with the reasons it gave.
+            ;; Keep the original counts even when only a prefix is shown.
             (when (plusp (length skipped-tests))
-              (format s "~%Skipped (~D test~:P):~%" (length skipped-tests))
+              (format s "~%Skipped (~D test~:P):~%" (length skips))
               (loop for entry across skipped-tests
-                    do (format s "  ~A~@[ (~A)~] — ~{~A~^; ~}~%"
+                    do (format s "  ~A~@[ (~A)~] — ~{~A~^; ~}~@[ (~D more reason~:P)~]~%"
                                (gethash "test_name" entry)
                                (let ((status (gethash "status" entry)))
                                  (if (equal status "passed") "passed the rest" status))
-                               (coerce (gethash "reasons" entry) 'list))))
-            (when (and unreached (string= framework-name "rove"))
+                               (coerce (gethash "reasons" entry) 'list)
+                               (gethash "reasons_omitted" entry))))
+            (when (and (plusp (length unreached)) (string= framework-name "rove"))
               (format s "~%Did not run (~D): ~{~A~^, ~}~%  Rove loaded these tests but ~
                          did not run them. List each test system directly in the test ~
                          aggregate's :depends-on in the .asd. An :import-from alone ~
                          can leave a sibling suite out.~%"
-                      (length unreached) unreached))
-            (when (and unreached (not (string= framework-name "rove")))
+                      (length unreached) (coerce shown-unreached 'list)))
+            (when (and (plusp (length unreached)) (not (string= framework-name "rove")))
               (format s "~%Did not run (~D): ~{~A~^, ~}~%  Defined in this system's ~
                          packages, but the run did not reach them. Two causes: (1) a ~
                          file declaring its suite :in the root suite loaded before the ~
@@ -1200,8 +1316,8 @@ Raw stdout/stderr are kept in structured fields only (not in content text)."
                          after the root's file in the .asd; (2) a test in no suite, ~
                          (test (NAME :suite nil) ...), that no test that ran depends ~
                          on -- put it in a suite, or name it in a :depends-on.~%"
-                      (length unreached) unreached))
-            (when outside
+                      (length unreached) (coerce shown-unreached 'list)))
+            (when (plusp (length outside))
               (format s "~%Suites outside the root suite (~D): ~{~A~^, ~}~%  run-tests ~
                          ran them, but a test-op that runs the root suite -- the ~
                          scaffold's runs (fiveam:run! :<system>) -- skips them. Nest ~
@@ -1209,25 +1325,27 @@ Raw stdout/stderr are kept in structured fields only (not in content text)."
                          already says so loaded before the root's file on this worker ~
                          and joined an earlier load of the root: add (:import-from ~
                          <the root suite file's package>) to its file's defpackage.~%"
-                      (length outside) outside))
+                      (length outside) (coerce shown-outside 'list)))
             (when (plusp (length failed-tests-vector))
               (multiple-value-setq (failures-index failures-index-rest)
                 (%write-failures s failed-tests-vector
-                                 :clip (not (member framework-name
+                                 :index-p (not (member framework-name
                                                     '("load-error" "unresolved" "timeout")
                                                     :test #'string=)))))
             ;; A test system refused for a warning: the warning with its
             ;; place, written as load-system writes it.
-            (let ((refusing (remove-if-not
-                             #'%fails-compile-p
-                             (coerce (or (gethash "warning_records" test-result) #())
-                                     'list))))
+            (let ((refusing (remove-if-not #'%fails-compile-p
+                                          (coerce shown-warnings 'list))))
               (when refusing
                 (format s "~%Warnings (~D) -- ASDF refuses a file that compiles with a ~
                            WARNING:"
-                        (length refusing))
+                        (count-if #'%fails-compile-p warnings))
                 (%write-full-warnings s refusing)
                 (terpri s)))
+            (%test-list-preview response "available_tests" (gethash "available_tests" test-result))
+            (dolist (field '("skipped_tests" "unreached_tests" "suites_outside_root"
+                             "warning_records" "available_tests"))
+              (%write-test-list-note s response field))
             ;; The fallback's only verdict is what the runner printed, and
             ;; content[].text is all a client shows: without its tail here,
             ;; "read stdout" pointed at a field nobody sees.
@@ -1242,22 +1360,21 @@ Raw stdout/stderr are kept in structured fields only (not in content text)."
                         tail tail)))
             (when (and debug-output-str (plusp (length debug-output-str)))
               (format s "~%;; debug output~%~A" debug-output-str)))))
-    (let ((response
-           (make-ht "content" (text-content summary) "verdict" (first verdict-and-headline)
-                    "passed" passed "failed" failed "pending" pending
-                    "framework" framework-name
-                    "duration_ms" duration "failed_tests" failed-tests-vector)))
-      (dolist (field '("success" "stdout" "stderr" "debug_output" "passed_tests"
-                       "counts_available" "skipped_tests" "unreached_tests"
-                       "suites_outside_root" "warning_records" "resolved_asd" "asd_location"))
-        (multiple-value-bind (value presentp)
-            (gethash field test-result)
-          (when presentp (setf (gethash field response) value))))
-      (when failures-index
-        (setf (gethash "failures_index" response) (coerce failures-index 'vector)))
-      (when failures-index-rest
-        (setf (gethash "failures_index_rest" response) failures-index-rest))
-      response)))
+    (setf (gethash "content" response) (text-content summary)
+          (gethash "verdict" response) (first verdict-and-headline))
+    (%add-test-details response "failed_tests" failed-tests-vector)
+    (when (gethash "passed_tests" test-result)
+      (%add-test-details response "passed_tests" (coerce (gethash "passed_tests" test-result)
+                                                        'vector)))
+    (dolist (field '("success" "stdout" "stderr" "debug_output" "counts_available"
+                     "resolved_asd" "asd_location"))
+      (multiple-value-bind (value presentp) (gethash field test-result)
+        (when presentp (setf (gethash field response) value))))
+    (when failures-index
+      (setf (gethash "failures_index" response) (coerce failures-index 'vector)))
+    (when failures-index-rest
+      (setf (gethash "failures_index_rest" response) failures-index-rest))
+    (%fit-test-report response summary)))
 
 (defun %stale-location-note (line)
   "Return the sentence appended to a location whose file changed after it was

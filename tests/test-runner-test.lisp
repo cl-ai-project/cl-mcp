@@ -1754,6 +1754,157 @@ everything again."
                  (ok (eql 0 (search headline text))
                      (format nil "and its text opens with ~A" headline)))))))
 
+(deftest run-tests-keeps-a-verdict-even-if-a-capture-outgrows-the-line
+  ;; Simulate a raised capture limit. After escaping, stdout alone is
+  ;; larger than a worker line. A generic RPC error would lose the index.
+  (let* ((cl-mcp/src/object-registry::*object-registry*
+           (cl-mcp/src/object-registry::make-object-registry))
+         (output (make-string 3000000 :initial-element (code-char 0)))
+         (failure (cl-mcp/src/tools/helpers:make-ht "test_name" "red"))
+         (raw (cl-mcp/src/tools/helpers:make-ht
+               "framework" "rove" "passed" 2 "failed" 1
+               "failed_tests" (vector failure) "stdout" output))
+         (report (build-run-tests-response raw))
+         (summary (gethash "text" (aref (gethash "content" report) 0)))
+         (index (aref (gethash "failures_index" report) 0))
+         (id (gethash "report_object_id" report))
+         (saved (and id (cl-mcp/src/object-registry::lookup-object id))))
+    (ok (equal "fail" (gethash "verdict" report)))
+    (ok (= 1 (gethash "failed" report)))
+    (ok (= 2 (gethash "passed" report)))
+    (ok (eq failure (cl-mcp/src/object-registry::lookup-object (gethash "object_id" index))))
+    (ok (and id (search id summary)))
+    (ok (and saved (eq output (gethash "stdout" saved))))
+    (ok (< (length (cl-mcp/src/utils/sanitize:encode-json-line report)) 100000))))
+
+(deftest run-tests-marks-a-cut-within-a-single-skipped-test
+  (let* ((entry (cl-mcp/src/tools/helpers:make-ht
+                 "test_name" "partly" "status" "passed"
+                 "reasons" #("a" "b" "c" "d" "e" "f" "g")))
+         (raw (cl-mcp/src/tools/helpers:make-ht
+               "framework" "rove" "passed" 1 "skipped_tests" (vector entry)))
+         (report (build-run-tests-response raw))
+         (id (gethash "skipped_tests_object_id" report))
+         (shown (aref (gethash "skipped_tests" report) 0))
+         (summary (gethash "text" (aref (gethash "content" report) 0))))
+    (ok (equal "pass" (gethash "verdict" report)))
+    (ok (equalp #("a" "b" "c" "d" "e") (gethash "reasons" shown)))
+    (ok (eql 2 (gethash "reasons_omitted" shown)))
+    (ok (search "2 more reasons" summary))
+    (ok (and id (search id summary)))
+    (ok (and id (eq entry (aref (cl-mcp/src/object-registry::lookup-object id) 0))))))
+
+(deftest large-failures-fit-on-the-worker-wire
+  ;; The values alone exceed the worker's 16 Mi character line. Use the
+  ;; real wire encoder, including the index and the legacy fields.
+  (let* ((cl-mcp/src/object-registry::*object-registry*
+           (cl-mcp/src/object-registry::make-object-registry))
+         (value (make-string 50000 :initial-element #\v))
+         (failures (loop for n below 340
+                         collect (cl-mcp/src/tools/helpers:make-ht
+                                  "test_name" (format nil "test-~D" n)
+                                  "values" (vector value))))
+         (report (build-run-tests-response
+                  (cl-mcp/src/test-runner/result:make-test-result
+                   :framework :rove :failed 340 :failed-tests failures
+                   :passed 340 :passed-tests (make-list 340 :initial-element value))))
+         (wire (cl-mcp/src/utils/sanitize:encode-json-line
+                (cl-mcp/src/tools/helpers:result 9 report)))
+         (index (gethash "failures_index" report))
+         (rest (gethash "failures_index_rest" report)))
+    (ok (< (length wire) 1000000))
+    (ok (equal "fail" (gethash "verdict" report)))
+    (ok (= 340 (gethash "failed" report) (gethash "passed" report)))
+    (ok (= 30 (length index)))
+    (ok (= 310 (gethash "tests" rest)))
+    (ok (eq (first failures)
+            (cl-mcp/src/object-registry::lookup-object (gethash "object_id" (aref index 0)))))
+    (ok (eq (car (last failures))
+            (aref (gethash "test-339"
+                           (cl-mcp/src/object-registry::lookup-object
+                            (gethash "object_id" rest))) 0)))
+    (dolist (field '("failed_tests" "passed_tests"))
+      (let ((kept (length (gethash field report)))
+            (omitted (gethash (concatenate 'string field "_omitted") report 0)))
+        (ok (plusp omitted))
+        (ok (= 340 (+ kept omitted)))))))
+
+(deftest run-tests-bounds-auxiliary-lists-and-keeps-their-originals
+  (let* ((cl-mcp/src/object-registry::*object-registry*
+           (cl-mcp/src/object-registry::make-object-registry))
+         (long (make-string 4000 :initial-element #\r))
+         (skip (cl-mcp/src/tools/helpers:make-ht
+                "test_name" "sometimes" "status" "passed"
+                "reasons" (make-array 50 :initial-element long)))
+         (warning (cl-mcp/src/tools/helpers:make-ht
+                   "fails_compile" t "file" "bad.lisp" "line" 17 "message" long))
+         (names (coerce (loop for i below 75 collect (format nil "name-~D" i)) 'vector))
+         (raw (cl-mcp/src/tools/helpers:make-ht
+               "framework" "fiveam" "passed" 7
+               "skipped_tests" (make-array 75 :initial-element skip)
+               "warning_records" (make-array 75 :initial-element warning)
+               "unreached_tests" names "suites_outside_root" names))
+         (report (build-run-tests-response raw))
+         (reply (cl-mcp/src/tools/helpers:result 2 report))
+         (data (gethash "structuredContent"
+                        (gethash "result"
+                                 (cl-mcp/src/test-runner::%publish-test-report
+                                  reply "2025-06-18"))))
+         (summary (gethash "summary" data)))
+    (ok (equal "pass-incomplete" (gethash "verdict" data)))
+    (ok (search "75 TESTS DID NOT RUN" summary))
+    (ok (search "bad.lisp:17" summary))
+    (ok (search "name-19" summary))
+    (let ((has-extra-name (not (null (search "name-20" summary)))))
+      (ok (not has-extra-name)))
+    (ok (< (length summary) 120000))
+    (let ((has-long-message (not (null (search long summary)))))
+      (ok (not has-long-message)))
+    (ok (< (length (cl-mcp/src/utils/sanitize:encode-json-line data)) 300000))
+    (dolist (field '("skipped_tests" "warning_records" "unreached_tests" "suites_outside_root"))
+      (let ((id (gethash (concatenate 'string field "_object_id") data)))
+        (ok (= 20 (length (gethash field data))))
+        (ok (eql 55 (gethash (concatenate 'string field "_omitted") data)))
+        (ok (and id (search id summary)))
+        (ok (and id (eq (gethash field raw) (cl-mcp/src/object-registry::lookup-object id))))))
+    (ok (= 4000 (length (gethash "message" warning))))
+    (ok (= 50 (length (gethash "reasons" skip))))))
+
+(deftest run-tests-keeps-the-ends-of-a-long-load-or-resolution-error
+  (dolist (framework '(:load-error :unresolved))
+    (let* ((reason (concatenate 'string "condition name " (make-string 100000 :initial-element #\a)
+                                " Hint: fix this file"))
+           (failure (cl-mcp/src/tools/helpers:make-ht "test_name" "load" "reason" reason))
+           (raw (cl-mcp/src/test-runner/result:make-test-result
+                 :framework framework :failed 1 :failed-tests (list failure)))
+           (report (build-run-tests-response raw))
+           (summary (gethash "text" (aref (gethash "content" report) 0))))
+      (ok (< (length summary) 6000))
+      (ok (search "condition name" summary))
+      (ok (search "Hint: fix this file" summary))
+      (ok (search "[object-id: " summary))
+      (ok (null (gethash "failures_index" report))))))
+
+(deftest run-tests-bounds-the-registered-names-in-an-unresolved-report
+  (let ((registered (make-hash-table)))
+    (loop for name being the external-symbols of (find-package :cl)
+          repeat 80 do (setf (gethash name registered) t))
+    (let* ((raw (handler-case
+                    (cl-mcp/src/test-runner/protocol::%resolve-registered-test
+                     "NO-SUCH" (find-package :cl) :rove registered)
+                  (cl-mcp/src/test-runner/result:test-resolution-error (condition)
+                    (cl-mcp/src/test-runner/result:make-resolution-failure-result condition))))
+           (report (build-run-tests-response raw))
+           (summary (gethash "text" (aref (gethash "content" report) 0)))
+           (id (gethash "available_tests_object_id" report))
+           (all (and id (cl-mcp/src/object-registry::lookup-object id))))
+      (ok (search "NO-SUCH" summary))
+      (ok (search "Available in COMMON-LISP" summary))
+      (ok (eql 60 (gethash "available_tests_omitted" report)))
+      (ok (= 20 (length (gethash "available_tests" report))))
+      (ok (= 80 (length all)))
+      (ok (and id (search id summary))))))
+
 (deftest build-run-tests-response-bounds-its-failure-list
   ;; A broken shared fixture fails dozens of tests.  Written out whole, the
   ;; list went into the text and, as summary, into structuredContent beside
@@ -1968,7 +2119,7 @@ everything again."
                     (text (response (list (detail "pkg::just-over" "form" just-over)))))
             "a field the marker would lengthen is left whole"))
       ;; A load or resolution failure is one synthetic failure whose reason is
-      ;; the whole report, its hint at the end: never cut, and not indexed.
+      ;; the whole report. This one fits the larger budget and needs no index.
       (let ((report (concatenate 'string (make-string (* 2 field-max) :initial-element #\c)
                                  (format nil "~%~%Hint: fix the file it names."))))
         (dolist (framework '(:load-error :unresolved :timeout))

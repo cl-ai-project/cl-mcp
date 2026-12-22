@@ -1849,12 +1849,23 @@ characters, its head, so for a longer run the 4000 end at the truncation note, n
 runner's last line (a `⚠ RAN, RESULT UNKNOWN` summary shows the stdout tail from the true end).
 `structuredContent` also leaves out `failed_tests`, whatever the verdict, and `passed_tests`, a
 name per passing test, which the count in `passed` stands for. `failures_index` stands for
-`failed_tests`; a `LOAD FAILED`, `UNRESOLVED` or `TIMEOUT` report, which has no index, is whole in
-`summary`. What the agent reads stays bounded however many tests failed or passed (by count: a
+`failed_tests`. A `LOAD FAILED`, `UNRESOLVED` or `TIMEOUT` report has no index and appears in
+`summary` with the ends of long reasons preserved. The report stays bounded by count (a
 test name in the index is cut like any field), and each failure is still reachable whole through
 its object-id.
 All supported versions receive a text summary in `content` and the individual report fields
 at the top level of the tool result.
+
+The verdict and counts reflect the complete run. Both the text and the structured report
+show up to 20 entries each for `skipped_tests`, `unreached_tests`, `suites_outside_root`,
+`warning_records` and `available_tests` (registered names on a failed lookup). Long fields
+keep their first and last 250 characters, or 500 each for warning messages, with a marker
+when that shortens the text. A skipped test shows up to five reasons and counts the rest in
+`reasons_omitted`. When a list or an entry is shortened, the report adds
+`<field>_omitted` (the number of entries left out, possibly zero) and
+`<field>_object_id` for the complete list. For example, if 75 tests were missed,
+`unreached_tests` shows the first 20, `unreached_tests_omitted` is 55, and
+`inspect-object` can read all 75 using `unreached_tests_object_id`.
 
 Input:
 - `system` (string, required): ASDF system name to test (e.g., `"my-project/tests"`). A system ASDF does not know yet is looked for under the project root, as `load-system` does; a name found nowhere is reported as such, not as a broken worker. The system and its direct `<system>/...` dependencies are cleared and their `.asd` read again, so every system defined there that the test system reaches is loaded again; any other file of a package-inferred system, or of a system defined in another `.asd`, is loaded again only when its FASL is stale, so a definition made in `repl-eval` there stays for the run. A file of its tree written in the same second as its fasl has the fasl deleted first, so an edit made right after a compile is what runs (ASDF's timestamps have one-second resolution). Rove keeps every test and hook (`setup`, `teardown`, `defhook`) it has loaded, so before that load the ones made by the files it is about to load again (as ASDF's plan for it names them) are dropped, and the load makes again what those files still hold: a `deftest` deleted from one of them no longer runs, and a file the load leaves alone -- one another system shares, or one sharing a package with a reloaded file -- keeps all its tests. The runner records each test's ASDF component by suite. For hooks and tests without that record, it uses the file in SBCL's function name. If no file is available, as can happen under `repl-eval`, it drops the entry only when a reloaded file defines its package.
@@ -1890,7 +1901,7 @@ Output:
   With Rove, a test whose only results are `(skip ...)`, however deep inside `testing` blocks, is pending,
   not passed, although Rove's own result object calls it passed
 - `skipped_tests` (array, Rove, present when any test skipped): `test_name`, `status` and
-  `reasons` of every test that skipped anything, including one that passed on what it did check,
+  `reasons` of tests that skipped anything, including one that passed on what it did check,
   so a skip is never hidden inside a pass. `status` is how the test was counted: `"pending"` (it
   checked nothing), `"passed"` or `"failed"`; the summary text lists them under `Skipped` as
   `NAME (pending)`, `NAME (passed the rest)` or `NAME (failed)`
@@ -1961,7 +1972,20 @@ The text's `Failures:` list, and the index that comes with it, are bounded, so a
 
 A few contrived values still get past these guards, such as a printer recursing inside SBCL's circle detection; see #415.
 
-A field stops at 1,000,000 characters, saying `… [printing stopped at 1000000 characters]`. Rove is run with its `none` reporter, so it builds no summary of its own to print every failing value in (#418). Text the test framework renders itself while the test runs is printed with the settings the test thread has: Rove's default description, FiveAM's reason, and the report prove builds. Such text can still be cut by a `*print-length*` set in `repl-eval`, and with a circular value it can still not end (#415). The first 10 failures are written out with their details, each field (name, description, `Form:`, `Got:`, `Reason`/`Error`, `In:`) longer than 1000 characters cut at its middle -- its first and last 500 kept around `… [N of M chars cut; whole under its object-id] …` -- and a failure with a field cut carries `[object-id: …]` on its first line: that failure, whole. The failures are then grouped by test, in the order the tests first failed, and the first 30 tests are indexed, each with an object-id holding all its failures (the failure itself for a test with one, else a vector of them). Under `N more failures without details, from:` the text lists the indexed tests that have failures past the detailed ones, each with `(K failures in all)` when it has more than one and its `[object-id: …]`; the failures of tests past the index are counted as `... and N more failures from T more tests [object-id: …]`, a table from test name to its failures (a second test of one name keyed `name (file)`). A closing line says to `inspect-object` an id to read them whole. A test's failures come one after another, so consecutive failures of one name are one test whatever source each assertion names; a name met again later is another test when its failures name a different source file, since Rove names a test without its package. `inspect-object` lists 50 entries by default: pass `max_elements` to see more of a large table, and keep `max_depth` low, since every child it shows is registered and a deep look at hundreds of tests can push the run's own ids out of the registry. A run of 10 failures or fewer with nothing cut prints no ids, exactly as before. The ids are the worker's: like any `inspect-object` id they are refused as stale once the worker is replaced, and the oldest are dropped when the worker's object registry (1000 objects, shared with `repl-eval`) fills -- re-run the test to get them again. A run registers at most 41 objects (30 tests, the rest, 10 cut failures), and they keep their failures alive until they are dropped, however large the printed values. A `LOAD FAILED`, `UNRESOLVED` or `TIMEOUT` report's single failure is never cut nor indexed: its reason is the whole report, with the hint or the available names at its end, and is written as before. The result's top-level `failed_tests` and `passed_tests` keep everything, for a program reading the JSON.
+A field stops at 1,000,000 characters, saying `… [printing stopped at 1000000 characters]`. Rove is run with its `none` reporter, so it builds no summary of its own to print every failing value in (#418). Text the test framework renders itself while the test runs is printed with the settings the test thread has: Rove's default description, FiveAM's reason, and the report prove builds. Such text can still be cut by a `*print-length*` set in `repl-eval`, and with a circular value it can still not end (#415). The first 10 failures are written out with their details, each field (name, description, `Form:`, `Got:`, `Reason`/`Error`, `In:`) longer than 1000 characters cut at its middle -- its first and last 500 kept around `… [N of M chars cut; whole under its object-id] …` -- and a failure with a field cut carries `[object-id: …]` on its first line: that failure, whole. The failures are then grouped by test, in the order the tests first failed, and the first 30 tests are indexed, each with an object-id holding all its failures (the failure itself for a test with one, else a vector of them). Under `N more failures without details, from:` the text lists the indexed tests that have failures past the detailed ones, each with `(K failures in all)` when it has more than one and its `[object-id: …]`; the failures of tests past the index are counted as `... and N more failures from T more tests [object-id: …]`, a table from test name to its failures (a second test of one name keyed `name (file)`). A closing line says to `inspect-object` an id to read them whole. A test's failures come one after another, so consecutive failures of one name are one test whatever source each assertion names; a name met again later is another test when its failures name a different source file, since Rove names a test without its package. `inspect-object` lists 50 entries by default: pass `max_elements` to see more of a large table, and keep `max_depth` low, since every child it shows is registered and a deep look at hundreds of tests can push the run's own ids out of the registry. A run of 10 failures or fewer with nothing cut prints no ids, exactly as before. The ids are the worker's: like any `inspect-object` id they are refused as stale once the worker is replaced, and the oldest are dropped when the worker's object registry (1000 objects, shared with `repl-eval`) fills -- re-run the test to get them again.
+
+The failure index and detailed failures use at most 41 objects (30 tests, the rest,
+10 cut failures). A `LOAD FAILED`, `UNRESOLVED` or `TIMEOUT` report instead allows 4000
+characters per field before inserting the same middle marker, keeping the beginning of
+the condition and its final hint. A cut report has an object-id on its first failure.
+
+The top-level `failed_tests` and `passed_tests` arrays keep complete leading entries
+within separate 65,536-character budgets, charging for keys and structure before JSON
+escaping. Check `failed_tests_omitted` and `passed_tests_omitted` for the number left
+out, even when the first entry alone exceeds the budget. Use the failure ids above
+or `passed_tests_object_id` to inspect the rest. If the report still risks exceeding
+the worker line limit, the result keeps the verdict, counts and failure index without
+source paths. Use `report_object_id` for the report before this last reduction.
 
 - `failures_index` (array, when a failing run has failures to index): one entry per failing test, the first 30 in the order they first failed: `test_name`, `failures` (how many of its assertions failed), `object_id` (for `inspect-object`), and `source` when the runner recorded one (Rove). The source's `file` is a filesystem path, relative to the project root when it lies under it and absolute otherwise, as `clgrep-search` writes a match's file, so it can be passed straight to `lisp-read-file`; a file recorded as a relative name (`repl-eval`, for a test defined through `repl-eval`) is not re-rooted, and one that does not read as a namestring is kept as recorded. `failed_tests` and the failures under an `object_id` keep the path as the runner recorded it: for Rove, SBCL's namestring, absolute and escaped for the pathname reader (`a\[1].lisp` for `a[1].lisp`)
 - `failures_index_rest` (object, when more tests failed than the index holds): `failures`, `tests`, and the `object_id` of a table from each of those tests' names to its failures
@@ -2017,7 +2041,7 @@ Notes:
   `clear_fasls=true`, then call `run-tests` on `app-tests`.
 - Rove and FiveAM resolve every `test`/`tests` name after the reload, before running any
   selected test. An unknown name returns `✗ UNRESOLVED` with a single `TEST-RESOLUTION`
-  entry in `failed_tests`. Its reason names the missing target and lists the registered
+  failure. Its reason names the missing target and lists up to 20 registered
   names in the requested package when available
 - Test names must be fully qualified with package prefix (e.g., `"package::test-name"`)
 - With the worker pool enabled, a worker crash is distinct from a test failure:
