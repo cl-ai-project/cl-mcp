@@ -1237,10 +1237,9 @@ user's next call learns why the session was reset")
           (ok (eq standby replacement) "the standby is what gets assigned")
           (ok (equal '(:retired) (owed session))
               "and the reset is still owed, once")))))
-  (testing "the circuit breaker halting recovery does not swallow it"
-    ;; The breaker gives up on recovery and returns, clearing the history as
-    ;; it goes -- so the session is served again on the next request, by a
-    ;; fresh image.  That request is exactly the one that has to be told.
+  (testing "a one-shot breaker refusal does not consume the owed reset"
+    ;; A direct acquisition has no response in which to tell the reset.
+    ;; Only the proxy or pool-kill-worker can claim that notice.
     (unless (spawn-available-p)
       (skip "worker processes cannot be spawned here"))
     (let ((cl-mcp/src/pool::*crash-breaker-threshold* 1))
@@ -1251,6 +1250,11 @@ user's next call learns why the session was reset")
                          sb-posix:sigkill)
           (await-process-death worker)
           (cl-mcp/src/pool::%handle-worker-crash worker)
+          (ok (handler-case
+                  (progn (cl-mcp/src/pool:get-or-assign-worker session) nil)
+                (error (condition)
+                  (search "Circuit breaker tripped" (princ-to-string condition)))))
+          (ok (equal '(:crashed) (owed session)) "the refusal preserves the cause")
           (let ((replacement (cl-mcp/src/pool:get-or-assign-worker session)))
             (ok (not (eq worker replacement)))
             (ok (equal '(:crashed) (owed session))

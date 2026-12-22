@@ -1379,6 +1379,38 @@ in the cleanup form regardless of success or failure."
 ;;; Circuit breaker test (Issue #2, Critical)
 ;;; ---------------------------------------------------------------------------
 
+(deftest breaker-refuses-one-request-and-starts-a-fresh-window
+  (unless (spawn-available-p)
+    (skip "ros not available"))
+  (let ((cl-mcp/src/pool::*crash-breaker-threshold* 2)
+        (*current-session-id* "breaker-rounds"))
+    (with-pool ()
+      (flet ((call (id code)
+               (proxy-to-worker id "worker/eval" (%make-eval-params code))))
+        (dolist (path '(:request :monitor))
+          (let ((die "(sb-ext:exit :abort t)"))
+            (ok (equal "execution-unknown" (gethash "execution_status" (call 1 die))))
+            (ok (not (gethash "isError" (call 2 "42"))) "one crash does not trip")
+            (ecase path
+              (:request
+               (ok (equal "execution-unknown" (gethash "execution_status" (call 3 die)))))
+              (:monitor
+               (let ((worker (get-or-assign-worker *current-session-id*)))
+                 (sb-posix:kill (worker-pid worker) sb-posix:sigkill)
+                 (ok (wait-until (lambda () (not (cl-mcp/src/pool::%worker-alive-p worker)))))
+                 (cl-mcp/src/pool::%handle-worker-crash worker))))
+            (let* ((reply (call 4 "(error \"must not run\")"))
+                   (text (gethash "text" (aref (gethash "content" reply) 0))))
+              (ok (equal "not-executed" (gethash "execution_status" reply)))
+              (ok (search "Circuit breaker tripped" text))
+              (ok (not (search "Recovery halted" text)))
+              (when (eq path :monitor)
+                (ok (search "stopped unexpectedly" text)))
+              (ok (null (gethash *current-session-id* cl-mcp/src/pool::*crash-history*))))
+            (let ((next (call 5 "42")))
+              (ok (not (gethash "isError" next)))
+              (ok (not (search "Circuit breaker" (encode-json-line next)))))))))))
+
 (deftest circuit-breaker-trips-after-threshold
   (testing "circuit breaker removes session after threshold crashes"
     (unless (spawn-available-p)

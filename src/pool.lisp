@@ -56,6 +56,7 @@
   (:import-from #:cl-mcp/src/reset-events
                 #:amend-termination-exit
                 #:claim-session-resets
+                #:record-breaker-trip #:claim-breaker-trip
                 #:discard-session-resets
                 #:discard-all-resets)
   (:import-from #:cl-mcp/src/project-root
@@ -263,7 +264,7 @@ Used by the circuit breaker to detect repeated crash loops.")
 
 (defparameter *crash-breaker-threshold* 3
   "Maximum crashes allowed within *crash-breaker-window* before
-halting recovery for a session.")
+refusing one worker acquisition and clearing that session's history.")
 
 (defparameter *max-concurrent-recoveries* 4
   "Maximum number of concurrent crash recovery threads.
@@ -1189,7 +1190,7 @@ without attempting to spawn a replacement: the session's next request does.
 
 Includes a circuit breaker: if a session's worker has crashed
 *crash-breaker-threshold* times within *crash-breaker-window* seconds,
-recovery is halted and the session is removed from the affinity map.
+leave the session unbound and refuse its next acquisition once.
 
 Exits immediately when *pool-running* is NIL (shutdown in progress):
 the shutdown ends the worker."
@@ -1225,15 +1226,13 @@ the shutdown ends the worker."
                                                exit-status exit-code))
          (%drop-owner-worker crashed-worker)
          (setf (worker-state crashed-worker) :crashed)
-         (setf tripped (%count-crash-against-breaker crashed-worker session-id))
          ;; Only while this worker is still the session's: another thread
          ;; may have replaced it already.
          (when (eql (gethash session-id *affinity-map*) crashed-worker)
            (cond
-             ;; The recovery stops here.  The session is not halted for
-             ;; good -- the history is cleared, so its next request is
-             ;; served, and told the reset from the ledger.
-             (tripped (remhash session-id *affinity-map*))
+             ((%count-crash-against-breaker crashed-worker session-id)
+              (setf tripped t)
+              (remhash session-id *affinity-map*))
              (t
               (setf placeholder (make-worker-placeholder :session-id session-id)
                     (gethash session-id *affinity-map*) placeholder
@@ -1257,7 +1256,8 @@ the shutdown ends the worker."
          ;; marked crashed, and waits in the ledger for the session.
          (when (eql (gethash session-id *affinity-map*) crashed-worker)
            (remhash session-id *affinity-map*)
-           (setf bound-dropped t))
+           (setf bound-dropped t
+                 tripped (%count-crash-against-breaker crashed-worker session-id)))
          ;; A crashed standby too: an RPC timeout marks a standby :CRASHED
          ;; before the monitor finds its process dead, and left on this list
          ;; it is a worker the pool has ended, still offered as a standby and
@@ -1267,6 +1267,7 @@ the shutdown ends the worker."
         (otherwise (return-from %handle-worker-crash)))
       (setf *standby-workers* (remove crashed-worker *standby-workers*)
             *all-workers* (remove crashed-worker *all-workers*))
+      (when tripped (record-breaker-trip session-id))
       (%begin-ending crashed-worker))
     (log-event :warn "pool.worker.crashed" "worker_id"
                (worker-id crashed-worker) "session" session-id
@@ -1745,7 +1746,8 @@ cannot be created."
     (bordeaux-threads:with-lock-held (*pool-lock*)
       (unless *pool-running*
         (error 'pool-shutting-down))
-      (setf entry (gethash session-id *affinity-map*))
+      (setf circuit-breaker-tripped (claim-breaker-trip session-id)
+            entry (gethash session-id *affinity-map*))
       ;; If the monitor has queued recovery but not started it yet, publish
       ;; the death here. Path 1b takes ownership in this same critical section.
       ;; The monitor will find the worker gone, and this call has just one
@@ -1767,37 +1769,8 @@ cannot be created."
          (setf old-worker-to-kill (%begin-ending entry))
          (remhash session-id *affinity-map*)
          (setf *all-workers* (remove entry *all-workers*))
-         ;; Circuit breaker: record crash and check threshold.
-         ;; Only for crashed workers (not :dead from normal kill).
-         ;; Skip push if %handle-worker-crash already pushed for this
-         ;; worker (prevents double-counting in the race window where
-         ;; the health monitor detects the crash first).
-         ;; A deliberate retirement leaves a clean replacement runtime, so
-         ;; the retirement does not count against the breaker.
-         (when (and (eq :crashed (worker-state entry))
-                    (not (worker-crash-history-pushed-p entry))
-                    (%breaker-countable-crash-p entry))
-           (let* ((now (get-universal-time))
-                  (window-start (- now *crash-breaker-window*))
-                  (history (gethash session-id *crash-history*)))
-             (setf history
-                   (remove-if (lambda (ts) (< ts window-start)) history))
-             (push now history)
-             (setf (gethash session-id *crash-history*) history)
-             (when (>= (length history) *crash-breaker-threshold*)
-               (setf circuit-breaker-tripped t))))
-         ;; Check circuit breaker even if we didn't push (health monitor
-         ;; may have already pushed enough to trip it).
-         (when (and (not circuit-breaker-tripped)
-                    (eq :crashed (worker-state entry))
-                    (worker-crash-history-pushed-p entry))
-           (let ((window-start (- (get-universal-time) *crash-breaker-window*))
-                  (history (gethash session-id *crash-history*)))
-             (setf history
-                   (remove-if (lambda (ts) (< ts window-start)) history))
-             (setf (gethash session-id *crash-history*) history)
-             (when (>= (length history) *crash-breaker-threshold*)
-               (setf circuit-breaker-tripped t))))
+         (when (eq :crashed (worker-state entry))
+           (setf circuit-breaker-tripped (%count-crash-against-breaker entry session-id)))
          ;; Nothing is said about the reset here: the ledger recorded it
          ;; when the worker ended, and the session's next response tells it.
          ;; A dead owner is forgotten as the runtime's worker.
@@ -1876,16 +1849,14 @@ cannot be created."
         (error 'pool-capacity-exceeded
                :dedicated-p dedicated-limit-p
                :limit (if dedicated-limit-p (1- *max-pool-size*) *max-pool-size*))))
-    ;; Circuit breaker: halt recovery after too many crashes.
-    ;; Checked outside the lock so the old worker is already cleaned up.
     (when circuit-breaker-tripped
-      (log-event :error "pool.circuit-breaker.tripped"
-                 "session" session-id
-                 "threshold" *crash-breaker-threshold*
-                 "window_seconds" *crash-breaker-window*)
-      (error "Circuit breaker tripped for session ~A: ~
-              worker crashed ~D times within ~Ds. Recovery halted."
-             session-id *crash-breaker-threshold* *crash-breaker-window*))
+      (when old-worker-to-kill
+        (log-event :error "pool.circuit-breaker.tripped"
+                   "session" session-id "threshold" *crash-breaker-threshold*
+                   "window_seconds" *crash-breaker-window*))
+      (error "Circuit breaker tripped after ~D worker crashes within ~Ds. ~
+              This request was refused. The next request can acquire a fresh worker."
+             *crash-breaker-threshold* *crash-breaker-window*))
     (let ((worker (cond
                     (assigned-from-standby
                      (%schedule-replenish)
@@ -1970,6 +1941,7 @@ impending kill as a crash."
       ;; the ledger it would greet a later session that reused the id with
       ;; someone else's crash.
       (discard-session-resets session-id)
+      (remhash session-id *crash-history*)
       ;; Its ownership of the runtime goes with it, whichever worker holds
       ;; it now -- or none, when the owner's worker died.
       (when (and *runtime-owner* (equal (car *runtime-owner*) session-id))
@@ -1983,12 +1955,10 @@ impending kill as a crash."
            (record-worker-termination worker-to-kill :released :owed nil)
            (setf (worker-state worker-to-kill) :released)
            (remhash session-id *affinity-map*)
-           (remhash session-id *crash-history*)
            (setf *all-workers* (remove worker-to-kill *all-workers*)))
           ((and entry (typep entry 'worker-placeholder))
            (setf (worker-placeholder-cancelled entry) t)
            (remhash session-id *affinity-map*)
-           (remhash session-id *crash-history*)
            (log-event :info "pool.session.cancelled-spawn"
                       "session" session-id)))))
     (when worker-to-kill

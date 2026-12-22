@@ -99,6 +99,11 @@ session is now using another worker. Run load-system again to restore your
 environment. This request was not run; send it again if you still need it.
 ```
 
+After three crashes in five minutes, the circuit breaker refuses one worker
+request with `not-executed` and clears the crash history. This applies whether
+a request or the health monitor detected the crash. The next request can
+acquire a fresh worker. The server never replays a request.
+
 If the worker reports an SBCL runtime failure just before it crashes, the
 notice may also say `SBCL reported heap exhaustion` or
 `SBCL reported control stack exhaustion`. The second covers each fatal
@@ -389,7 +394,7 @@ transactional or restore mutated shared state.
 With the worker pool enabled, if the worker process itself exits, the in-flight
 call instead reports a worker crash and no `error_context` is available. If
 the pool supplies a replacement worker, it starts with fresh Lisp state; the
-circuit breaker can halt automatic recovery after repeated crashes.
+circuit breaker refuses one request after repeated crashes.
 
 Example JSON‑RPC request:
 

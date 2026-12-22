@@ -92,6 +92,18 @@
                "an exit already observed is not replaced"))
       (discard-session-resets "ledger-test"))))
 
+(deftest breaker-refusals-follow-session-lifetime
+  (let ((cl-mcp/src/reset-events::*breaker-trips* (make-hash-table :test 'equal))
+        (cl-mcp/src/reset-events::*pending* (make-hash-table :test 'equal)))
+    (dolist (id '("first" "released" "shutdown"))
+      (cl-mcp/src/reset-events:record-breaker-trip id))
+    (discard-session-resets "released")
+    (ok (not (cl-mcp/src/reset-events:claim-breaker-trip "released")))
+    (ok (cl-mcp/src/reset-events:claim-breaker-trip "first"))
+    (ok (not (cl-mcp/src/reset-events:claim-breaker-trip "first")))
+    (cl-mcp/src/reset-events:discard-all-resets)
+    (ok (not (cl-mcp/src/reset-events:claim-breaker-trip "shutdown")))))
+
 (deftest a-reset-is-claimed-once
   (let ((a (%worker)) (b (%worker)))
     (record-termination a :crashed :worker-id 3 :session-id "ledger-test" :owed t)
