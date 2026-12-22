@@ -1794,6 +1794,90 @@ everything again."
     (ok (and id (search id summary)))
     (ok (and id (eq entry (aref (cl-mcp/src/object-registry::lookup-object id) 0))))))
 
+(deftest oversized-failure-keeps-its-identity-and-neighbors
+  (let ((cl-mcp/src/object-registry::*object-registry*
+          (cl-mcp/src/object-registry::make-object-registry))
+        (long (make-string 70000 :initial-element #\r))
+        (source (cl-mcp/src/tools/helpers:make-ht "file" "sample.lisp" "line" 37)))
+    (flet ((failure (name reason)
+             (cl-mcp/src/tools/helpers:make-ht "test_name" name "reason" reason
+                                               "source" source)))
+      (dolist (at '(0 3))
+        (let* ((failures (vector (failure "a" "one") (failure "b" "two")
+                                 (failure "c" "three") (failure "d" "four")))
+               (large (aref failures at)))
+          (setf (gethash "reason" large) long)
+          (let* ((raw (cl-mcp/src/test-runner/result:make-test-result
+                       :failed 4 :framework :rove :failed-tests failures))
+                 (report (build-run-tests-response raw))
+                 (kept (gethash "failed_tests" report))
+                 (index (gethash "failures_index" report))
+                 (id (gethash "object_id" (aref index at))))
+            (ok (equal '("a" "b" "c" "d")
+                       (map 'list (lambda (f) (gethash "test_name" f)) kept)))
+            (ok (zerop (gethash "failed_tests_omitted" report 0)))
+            (ok (eq large (cl-mcp/src/object-registry::lookup-object id)))
+            (ok (= 70000 (length (gethash "reason" large))))
+            (when (= (length kept) 4)
+              (let ((shown (aref kept at)))
+                (ok (equalp source (gethash "source" shown)))
+                (ok (search "chars cut" (gethash "reason" shown)))
+                (ok (equal "two" (gethash "reason" (aref kept 1))))))))))))
+
+(deftest oversized-failure-name-still-leaves-room-for-the-next-test
+  (let* ((name (make-string 70000 :initial-element #\n))
+         (first (cl-mcp/src/tools/helpers:make-ht "test_name" name))
+         (second (cl-mcp/src/tools/helpers:make-ht "test_name" "next"))
+         (raw (cl-mcp/src/test-runner/result:make-test-result
+               :framework :rove :failed 2 :failed-tests (vector first second)))
+         (report (build-run-tests-response raw))
+         (kept (gethash "failed_tests" report)))
+    (ok (= 2 (length kept)))
+    (when (= 2 (length kept))
+      (ok (search "chars cut" (gethash "test_name" (aref kept 0))))
+      (ok (equal "next" (gethash "test_name" (aref kept 1)))))
+    (ok (= 70000 (length (gethash "test_name" first))))))
+
+(deftest oversized-assertion-values-keep-the-next-failure
+  (let* ((values (make-array 5000 :initial-element "short"))
+         (first (cl-mcp/src/tools/helpers:make-ht "test_name" "many" "values" values))
+         (second (cl-mcp/src/tools/helpers:make-ht "test_name" "next" "values" #("x")))
+         (raw (cl-mcp/src/test-runner/result:make-test-result
+               :framework :rove :failed 2 :failed-tests (vector first second)))
+         (report (build-run-tests-response raw))
+         (kept (gethash "failed_tests" report)))
+    (ok (= 2 (length kept)))
+    (when (= 2 (length kept))
+      (let ((shown (aref kept 0)))
+        (ok (= 5000 (+ (length (gethash "values" shown))
+                       (gethash "values_omitted" shown 0))))
+        (ok (plusp (gethash "values_omitted" shown 0)))
+        (ok (equal "next" (gethash "test_name" (aref kept 1))))))
+    (ok (= 5000 (length (gethash "values" first))))))
+
+(deftest load-failed-keeps-the-compiler-tail-alongside-the-hint
+  (let* ((stderr (with-output-to-string (out)
+                   (loop for line from 1 to 40
+                         do (format out "~140A~%" (if (= line 26) "caught ERROR" "context")))))
+         (tail (cl-mcp/src/test-runner/result::%tail-lines stderr 40 4000)))
+    (dolist (cause (list "compile error" (make-string 10000 :initial-element #\x)))
+      (let* ((message (cl-mcp/src/test-runner/result:%format-load-error
+                       "example" (make-condition 'simple-error :format-control cause)
+                       stderr "while compiling sample.lisp"))
+             (condition (make-condition 'cl-mcp/src/test-runner/result:test-system-compile-failed
+                                        :format-control "~A" :format-arguments (list message)))
+             (raw (cl-mcp/src/test-runner/result:make-load-failure-result "example" condition))
+             (reason (gethash "reason" (aref (gethash "failed_tests" raw) 0)))
+             (report (build-run-tests-response raw))
+             (text (gethash "text" (aref (gethash "content" report) 0))))
+        (ok (> (length reason) 4000))
+        (ok (search "caught ERROR" reason))
+        (ok (search "caught ERROR" text))
+        (ok (search tail text))
+        (ok (search "while compiling sample.lisp" text))
+        (ok (search "Hint: the file did not compile" text))
+        (ok (< (length text) 9000))))))
+
 (deftest large-failures-fit-on-the-worker-wire
   ;; The values alone exceed the worker's 16 Mi character line. Use the
   ;; real wire encoder, including the index and the legacy fields.
@@ -1879,7 +1963,7 @@ everything again."
                  :framework framework :failed 1 :failed-tests (list failure)))
            (report (build-run-tests-response raw))
            (summary (gethash "text" (aref (gethash "content" report) 0))))
-      (ok (< (length summary) 6000))
+      (ok (< (length summary) (if (eq framework :load-error) 9000 6000)))
       (ok (search "condition name" summary))
       (ok (search "Hint: fix this file" summary))
       (ok (search "[object-id: " summary))

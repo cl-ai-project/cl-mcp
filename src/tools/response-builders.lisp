@@ -932,19 +932,18 @@ values, reason or frame -- written into run-tests' text (%CLIP-FAILURE-FIELD).
 A test that compares a large structure prints all of it, and one such field can
 be as long as many failures. The whole failure stays available via inspect-object.")
 
-(defun %clip-failure-field (text &optional (limit *failure-field-max-chars*))
-  "Return TEXT, a failure field's printed text, or its first and last halves of
-LIMIT around a marker saying how much was cut. The object-id on the failure
-or list holds the original. Both ends are kept:
-a form's head names what was tested and its tail the last argument, and a
-FiveAM reason reads `X ... which is not EQUAL to Y'."
+(defun %clip-failure-field (text &optional (limit *failure-field-max-chars*)
+                                           (head (floor limit 2)))
+  "Keep LIMIT characters around a marker saying how much was cut.
+Keep HEAD characters from the start and the balance from the end. The
+object-id on the failure or list holds the original."
   (let ((text (if (stringp text) text (princ-to-string text)))
-        (half (floor limit 2)))
+        (tail (- limit head)))
     (if (<= (length text) limit)
         text
         (let ((cut (format nil "~A … [~D of ~D chars cut; whole under its object-id] … ~A"
-                           (subseq text 0 half) (- (length text) (* 2 half))
-                           (length text) (subseq text (- (length text) half)))))
+                           (subseq text 0 head) (- (length text) limit)
+                           (length text) (subseq text (- (length text) tail)))))
           ;; Just past the limit, the marker would be longer than what it cuts.
           (if (< (length cut) (length text)) cut text)))))
 
@@ -1017,7 +1016,7 @@ name are told apart by the files their failures name."
              (setf current group))
     (nreverse groups)))
 
-(defun %write-failures (stream failures &key (index-p t))
+(defun %write-failures (stream failures &key framework)
   "Write FAILURES, a vector of failure details, to STREAM under a Failures:
 heading, and return the failure index as two values: a list of entries for
 failures_index and an entry for failures_index_rest, or NIL.
@@ -1037,10 +1036,13 @@ go stale with the worker, and a run registers at most *FAILURES-INDEXED* + 1 +
 Unbounded, a run whose shared fixture broke wrote every failure in full, and
 twice in structuredContent, whose summary is this text beside failed_tests.
 
-INDEX-P is false for a synthetic load, resolution or timeout failure. Allow
-more room for its reason and hint. It has no failure index."
+Synthetic load, resolution and timeout failures have no index. Allow more
+room for their reasons and hints."
   (format stream "~%Failures:~%")
-  (let* ((total (length failures))
+  (let* ((load-error-p (equal framework "load-error"))
+         (index-p (not (or load-error-p (equal framework "unresolved")
+                           (equal framework "timeout"))))
+         (total (length failures))
          (detailed (min total *failures-detailed*))
          (tests (and index-p (%group-failures failures detailed)))
          (indexed (subseq tests 0 (min (length tests) *failures-indexed*)))
@@ -1085,7 +1087,11 @@ more room for its reason and hint. It has no failure index."
                            "tests" (length rest)
                            "object_id" (register-object table))))))
     (flet ((field (text)
-             (%clip-failure-field text (if index-p *failure-field-max-chars* 4000))))
+             (cond (index-p (%clip-failure-field text))
+                   ;; Leave room for the 4000-character compiler tail plus
+                   ;; the file location and recovery hint around it.
+                   (load-error-p (%clip-failure-field text 8000 2000))
+                   (t (%clip-failure-field text 4000)))))
       (loop for i from 0 below detailed
             for fail = (aref failures i)
             do (let* ((raw (list (gethash "test_name" fail)
@@ -1130,7 +1136,7 @@ more room for its reason and hint. It has no failure index."
 
 (defparameter *test-detail-budget* 65536
   "Budget per legacy array, failed_tests or passed_tests, before JSON escaping.
-Keep complete leading entries. The summary and index have their own limits.")
+The summary and index have their own limits.")
 
 (defun %test-budget-left (value left)
   "Charge the strings and structure of a test result against LEFT.
@@ -1174,15 +1180,56 @@ the verdict, counts and index, with one handle to the report as built."
         small)
       report))
 
-(defun %test-detail-prefix (entries)
+(defun %compact-failure (failure)
+  "Shorten a failure for the wire, leaving its registered original untouched."
+  (let ((copy (copy-hash-table failure))
+        (values (gethash "values" failure)))
+    (dolist (field '("description" "form" "reason" "error_frame"))
+      (let ((text (gethash field failure)))
+        (when (stringp text)
+          (setf (gethash field copy) (%clip-failure-field text)))))
+    ;; Even a vector of short values can exceed the entire array budget.
+    (when (and values (minusp (%test-budget-left values *failure-field-max-chars*)))
+      (let ((count (min 5 (length values))))
+        (setf (gethash "values" copy)
+              (map 'vector #'%clip-failure-field (subseq values 0 count)))
+        (when (< count (length values))
+          (setf (gethash "values_omitted" copy) (- (length values) count)))))
+    ;; Preserve names and source locations unless the identity alone
+    ;; would still make the entry too large for the entire array.
+    (when (minusp (%test-budget-left copy *test-detail-budget*))
+      (let ((source (gethash "source" failure)))
+        (setf (gethash "test_name" copy) (%clip-failure-field (gethash "test_name" failure)))
+        (cond ((stringp source)
+               (setf (gethash "source" copy) (%clip-failure-field source)))
+              ((%failure-file failure)
+               (let ((place (copy-hash-table source)))
+                 (setf (gethash "file" place) (%clip-failure-field (%failure-file failure))
+                       (gethash "source" copy) place))))))
+    copy))
+
+(defun %compact-failure-prefix (entries)
+  "Retry from the first failure so a large early entry cannot crowd out
+later ones. Charge the compact entries against the same array budget."
+  (coerce (loop with left = *test-detail-budget*
+                for entry across entries
+                for shown = (%compact-failure entry)
+                do (setf left (%test-budget-left shown left))
+                until (minusp left)
+                collect shown)
+          'vector))
+
+(defun %test-detail-prefix (entries &key failures-p)
+  "Keep a complete array as is. Only shorten failure fields on overflow."
   (loop with left = *test-detail-budget*
         for entry across entries for i from 0
         do (setf left (%test-budget-left entry left))
-        when (minusp left) return (subseq entries 0 i)
+        when (minusp left)
+          return (if failures-p (%compact-failure-prefix entries) (subseq entries 0 i))
         finally (return entries)))
 
 (defun %add-test-details (report field entries)
-  (let* ((kept (%test-detail-prefix entries))
+  (let* ((kept (%test-detail-prefix entries :failures-p (equal field "failed_tests")))
          (omitted (- (length entries) (length kept))))
     (setf (gethash field report) kept)
     (when (plusp omitted)
@@ -1328,10 +1375,7 @@ Raw stdout/stderr are kept in structured fields only (not in content text)."
                       (length outside) (coerce shown-outside 'list)))
             (when (plusp (length failed-tests-vector))
               (multiple-value-setq (failures-index failures-index-rest)
-                (%write-failures s failed-tests-vector
-                                 :index-p (not (member framework-name
-                                                    '("load-error" "unresolved" "timeout")
-                                                    :test #'string=)))))
+                (%write-failures s failed-tests-vector :framework framework-name)))
             ;; A test system refused for a warning: the warning with its
             ;; place, written as load-system writes it.
             (let ((refusing (remove-if-not #'%fails-compile-p

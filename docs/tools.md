@@ -1975,14 +1975,20 @@ A few contrived values still get past these guards, such as a printer recursing 
 A field stops at 1,000,000 characters, saying `… [printing stopped at 1000000 characters]`. Rove is run with its `none` reporter, so it builds no summary of its own to print every failing value in (#418). Text the test framework renders itself while the test runs is printed with the settings the test thread has: Rove's default description, FiveAM's reason, and the report prove builds. Such text can still be cut by a `*print-length*` set in `repl-eval`, and with a circular value it can still not end (#415). The first 10 failures are written out with their details, each field (name, description, `Form:`, `Got:`, `Reason`/`Error`, `In:`) longer than 1000 characters cut at its middle -- its first and last 500 kept around `… [N of M chars cut; whole under its object-id] …` -- and a failure with a field cut carries `[object-id: …]` on its first line: that failure, whole. The failures are then grouped by test, in the order the tests first failed, and the first 30 tests are indexed, each with an object-id holding all its failures (the failure itself for a test with one, else a vector of them). Under `N more failures without details, from:` the text lists the indexed tests that have failures past the detailed ones, each with `(K failures in all)` when it has more than one and its `[object-id: …]`; the failures of tests past the index are counted as `... and N more failures from T more tests [object-id: …]`, a table from test name to its failures (a second test of one name keyed `name (file)`). A closing line says to `inspect-object` an id to read them whole. A test's failures come one after another, so consecutive failures of one name are one test whatever source each assertion names; a name met again later is another test when its failures name a different source file, since Rove names a test without its package. `inspect-object` lists 50 entries by default: pass `max_elements` to see more of a large table, and keep `max_depth` low, since every child it shows is registered and a deep look at hundreds of tests can push the run's own ids out of the registry. A run of 10 failures or fewer with nothing cut prints no ids, exactly as before. The ids are the worker's: like any `inspect-object` id they are refused as stale once the worker is replaced, and the oldest are dropped when the worker's object registry (1000 objects, shared with `repl-eval`) fills -- re-run the test to get them again.
 
 The failure index and detailed failures use at most 41 objects (30 tests, the rest,
-10 cut failures). A `LOAD FAILED`, `UNRESOLVED` or `TIMEOUT` report instead allows 4000
-characters per field before inserting the same middle marker, keeping the beginning of
-the condition and its final hint. A cut report has an object-id on its first failure.
+10 cut failures). The summary of a `LOAD FAILED` report allows 8,000 characters per
+field. If a field needs shortening, it keeps the first 2,000 and the last 6,000
+characters so the 4,000-character compiler output tail and recovery hint can fit
+together. `UNRESOLVED` and `TIMEOUT` keep the first and last 2,000 characters.
+A cut report has an object-id on its first failure.
 
-The top-level `failed_tests` and `passed_tests` arrays keep complete leading entries
-within separate 65,536-character budgets, charging for keys and structure before JSON
-escaping. Check `failed_tests_omitted` and `passed_tests_omitted` for the number left
-out, even when the first entry alone exceeds the budget. Use the failure ids above
+The top-level `failed_tests` and `passed_tests` arrays have separate 65,536-character
+budgets, charging for keys and structure before JSON escaping. Arrays that fit stay
+intact. If `failed_tests` overflows, the tool shortens long fields across the array
+and keeps as many entries as fit in their original order. Large `values` arrays show
+up to five values and count the rest in `values_omitted`. Test names and source
+locations stay intact unless a shortened entry still exceeds the entire budget.
+Check `failed_tests_omitted` and `passed_tests_omitted` for the number of entries left
+out. Use the failure ids above
 or `passed_tests_object_id` to inspect the rest. If the report still risks exceeding
 the worker line limit, the result keeps the verdict, counts and failure index without
 source paths. Use `report_object_id` for the report before this last reduction.

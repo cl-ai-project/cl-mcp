@@ -117,8 +117,9 @@ Returns:
   middle, then lists the tests the rest come from and counts those past the
   index.  Each listed test, the counted rest and any failure with a field cut
   carry [object-id: ...]: inspect-object it to read those failures whole (ids
-  are the worker's). A LOAD FAILED, UNRESOLVED or TIMEOUT reason keeps both
-  ends when cut at 4000 characters, with an object-id for the whole failure
+  are the worker's). LOAD FAILED keeps up to 8000 characters per field,
+  reserving 6000 at the end for compiler output and the hint. UNRESOLVED
+  and TIMEOUT keep 4000. A cut failure has an object-id for the whole entry
 - structuredContent (MCP 2025-06-18 and later): the report fields listed below,
   plus summary, the content text itself -- some clients (Claude Code) show
   structuredContent in its place.  It leaves out debug_output, which summary
@@ -182,8 +183,10 @@ To include debug prints in the visible summary, write to *test-debug-output*:
   writes one)
 - failures_index_rest (object, when more tests failed) -- failures, tests,
   object_id
-- failed_tests and passed_tests keep a prefix within a size budget. Check
-  failed_tests_omitted and passed_tests_omitted for omitted counts. Read full
+- failed_tests and passed_tests have separate size budgets. If failures
+  overflow, long fields are shortened first (values_omitted counts any
+  dropped assertion values). Check failed_tests_omitted and
+  passed_tests_omitted for the number of entries left out. Read full
   details via the failure ids or passed_tests_object_id. If the report still
   risks exceeding the worker limit, report_object_id holds the larger report
 - failed_tests (array of objects with fields:)
