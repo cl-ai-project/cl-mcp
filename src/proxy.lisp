@@ -438,6 +438,9 @@ told here, once."
         ((typep condition %cached-rpc-not-sent-sym%)
          (case (funcall %cached-rpc-not-sent-reason% condition)
            (:cancelled (%cancelled-before-run-result events))
+           (:too-large
+            (fail "The encoded request exceeds the worker's JSON line limit."
+                  :not-executed "It was not run. Send a smaller request."))
            (:busy
             (fail "The session's worker was still running another request of this session when this one's deadline to start ran out, so this one was not sent to it."
                   :not-executed))
