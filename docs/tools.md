@@ -61,7 +61,11 @@ twice:
 - `"not-executed"`: the request never reached a worker. It was cancelled
   first, no worker could be found or started, or the worker had stopped (for
   example after a request ahead of it timed out) before this one was sent. It
-  did not run, and sending it again is safe.
+  did not run, and sending it again is safe. The server also returns this
+  status if the encoded worker request exceeds 16,777,216 characters,
+  including the JSON-RPC envelope and escapes, excluding the newline.
+  It writes nothing to the worker and keeps the session's state. Send a
+  smaller request in this case.
 - `"execution-unknown"`: the request reached the worker and no answer came.
   It timed out, the worker died, or the request was cancelled while it ran.
   It may have run, partly or wholly. Nothing it changed was undone.

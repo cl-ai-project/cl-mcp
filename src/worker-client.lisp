@@ -145,9 +145,8 @@ indicate stream corruption and require marking the worker crashed."))
              (format stream "The request was not sent to worker ~A: ~(~A~)."
                      (ignore-errors (worker-id (rpc-not-sent-worker condition)))
                      (rpc-not-sent-reason condition))))
-  (:documentation "Signalled by WORKER-RPC when its BEFORE-SEND hook withheld
-the request.  Nothing reached the worker, whose stream and state are as they
-were: the request did not run."))
+  (:documentation "Signalled by WORKER-RPC when a request is withheld before
+writing, including when its encoded line is too large. The worker is untouched."))
 
 (define-condition rpc-answer-withdrawn (error)
   ((worker :initarg :worker :reader rpc-answer-withdrawn-worker))
@@ -542,8 +541,8 @@ either issue."
 ;;; Internal helpers — JSON-RPC
 ;;; ---------------------------------------------------------------------------
 
-(defun %send-json-rpc (stream id method params)
-  "Write a JSON-RPC 2.0 request to STREAM as a single line, through
+(defun %encode-json-rpc-request (id method params &optional worker)
+  "Prepare a single JSON-RPC request line, including the envelope, through
 ENCODE-JSON-LINE: a client's \\uDFFF decodes to a lone surrogate, yason writes
 it raw, and the UTF-8 write failing was taken for the worker crashing."
   (let ((req (make-hash-table :test 'equal)))
@@ -553,8 +552,30 @@ it raw, and the UTF-8 write failing was taken for the worker crashing."
     (when params
       (setf (gethash "params" req) params))
     (let ((json-line (encode-json-line req)))
-      (write-line json-line stream)
-      (force-output stream))))
+      ;; The worker's character reader counts the escaped line, excluding LF.
+      (when (> (length json-line) +max-json-line-bytes+)
+        (error 'rpc-not-sent :worker worker :reason :too-large))
+      json-line)))
+
+(defun %write-request-line (stream line)
+  (write-line line stream)
+  (force-output stream))
+
+(defun %prepare-request (worker id method params before-send)
+  ;; Hold the stream throughout. Check the final size before BEGIN-SEND
+  ;; marks this request executing, so a cancellation cannot stop the worker
+  ;; for a request withheld here.
+  (let ((line (%encode-json-rpc-request id method params worker)))
+    (when before-send
+      (let ((verdict (funcall before-send)))
+        (unless (eq :send verdict)
+          (error 'rpc-not-sent :worker worker :reason verdict))))
+    (setf (worker-request-counter worker) id)
+    line))
+
+(defun %send-json-rpc (stream id method params)
+  "Send a request outside the session lifecycle, e.g. worker authentication."
+  (%write-request-line stream (%encode-json-rpc-request id method params)))
 
 (defun %read-json-rpc-response (stream id timeout &key preserve-json-types)
   "Read a JSON-RPC 2.0 response from STREAM matching ID.
@@ -1288,21 +1309,16 @@ without marking the worker as crashed."
                             *retired-leaked-thread-reason*)
                            ((worker-last-crash-reason worker))
                            (t "already-dead"))))
-    ;; The last moment the request can be withheld: nothing has been sent,
-    ;; and with the stream held nothing else can be running on the worker.
-    ;; A refusal touches neither the stream nor the worker's state.
-    (when before-send
-      (let ((verdict (funcall before-send)))
-        (unless (eq :send verdict)
-          (error 'rpc-not-sent :worker worker :reason verdict))))
-    (let* ((id (incf (worker-request-counter worker)))
+    ;; A local refusal must not enter the protocol-error handler below.
+    (let* ((id (1+ (worker-request-counter worker)))
+           (line (%prepare-request worker id method params before-send))
            ;; An error the worker returned: an answer, published below like
            ;; a result, and only then re-signalled.
            (answered-error nil)
            (result
              (handler-case
                  (flet ((exchange ()
-                          (%send-json-rpc (worker-stream worker) id method params)
+                          (%write-request-line (worker-stream worker) line)
                           (%read-json-rpc-response (worker-stream worker) id nil
                                                    :preserve-json-types
                                                    preserve-json-types)))

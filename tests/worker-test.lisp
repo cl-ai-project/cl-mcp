@@ -1999,6 +1999,43 @@ exit 1")
                "printf 'Heap exhausted during garbage collection: %05000d' 0 >&2; exit 1")))
     (ok (search "SBCL reported heap exhaustion" text))))
 
+(deftest oversized-request-keeps-the-stream-and-the-next-answer
+  (cl-mcp/src/proxy::%ensure-cached-bindings)
+  (let* ((session "oversized-request")
+         (output (make-string-output-stream))
+         (stream (make-two-way-stream
+                  (make-string-input-stream
+                   (format nil "{\"id\":1,\"result\":{\"pong\":true}}~%"))
+                  output))
+         (worker (cl-mcp/src/worker-client:make-worker :id -46 :state :bound
+                                                       :session-id session :stream stream))
+         (cl-mcp/src/proxy::*current-session-id* session)
+         (cl-mcp/src/proxy::%cached-get-or-assign%
+           (lambda (id) (declare (ignore id)) worker))
+         (cl-mcp/src/proxy::%cached-worker-rpc% #'cl-mcp/src/worker-client:worker-rpc)
+         (params (make-hash-table :test 'equal)))
+    (declare (ignorable cl-mcp/src/proxy::%cached-get-or-assign%
+                        cl-mcp/src/proxy::%cached-worker-rpc%))
+    (unwind-protect
+         (progn
+           ;; Each NUL costs six characters on the wire. Only the envelope
+           ;; puts this request over the limit.
+           (setf (gethash "code" params)
+                 (make-string (floor cl-mcp/src/worker-client:+max-json-line-bytes+ 6)
+                              :initial-element (code-char 0)))
+           (let* ((reply (cl-mcp/src/proxy:proxy-to-worker 7 "worker/eval" params))
+                  (part (and (gethash "content" reply)
+                             (aref (gethash "content" reply) 0))))
+             (ok (gethash "isError" reply))
+             (ok (equal "not-executed" (gethash "execution_status" reply)))
+             (ok (and part (search "smaller" (gethash "text" part)))))
+           (ok (zerop (length (get-output-stream-string output))))
+           (ok (eq :bound (cl-mcp/src/worker-client:worker-state worker)))
+           (ok (gethash "pong" (cl-mcp/src/proxy:proxy-to-worker 8 "worker/ping" nil)))
+           (ok (search "worker/ping" (get-output-stream-string output))))
+      (close stream)
+      (cl-mcp/src/reset-events:discard-session-resets session))))
+
 (deftest worker-stderr-between-replies-survives-a-failed-send
   (let* ((session "stderr-between")
          (stream (make-two-way-stream
