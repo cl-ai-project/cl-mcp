@@ -818,13 +818,12 @@ implementations, falls back to condition-notify (wakes at least one)."
                      (let ((params (make-hash-table :test 'equal)))
                        (setf (gethash "path" params) (uiop:native-namestring *project-root*))
                        (worker-rpc worker "worker/set-project-root" params :timeout 5
-                                   :before-send
+                                   :before-encode
                                    (lambda ()
                                      (let ((latest (session-project-root session-id)))
                                        (when latest
                                          (setf (gethash "path" params)
-                                               (uiop:native-namestring latest))))
-                                     :send))))))
+                                               (uiop:native-namestring latest))))))))))
                (worker-rpc worker "worker/init-start" (%init-params config) :timeout 5)
                (loop with delay = 0.05
                      for status = (worker-rpc worker "worker/init-status" nil :timeout 5)
@@ -2135,12 +2134,11 @@ recorded root when it starts. Failures are logged."
                                (if (pathnamep root) (uiop:native-namestring root) root))))
                   (set-path path)
                   (worker-rpc worker "worker/set-project-root" params :timeout 5
-                              :before-send
+                              :before-encode
                               (when (dedicated-repl-id-p session-id)
                                 (lambda ()
                                   ;; Root writes can reach the stream in a different order.
-                                  (set-path (or (session-project-root session-id) path))
-                                  :send)))))))
+                                  (set-path (or (session-project-root session-id) path)))))))))
         (error (e)
           (log-event :warn "pool.send-root.failed"
                      "session" session-id

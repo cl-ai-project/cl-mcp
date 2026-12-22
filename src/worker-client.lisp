@@ -1261,7 +1261,7 @@ worker, which can take as long as that request's own deadline allows."
               (error 'rpc-not-sent :worker worker :reason :busy)))))))
 
 (defun worker-rpc (worker method params &key timeout preserve-json-types
-                                             before-send after-receive
+                                             before-encode before-send after-receive
                                              lock-timeout while-waiting)
   "Send a JSON-RPC request to WORKER and return the result hash-table.
 TIMEOUT, when non-NIL, is the maximum seconds to wait for a response.
@@ -1269,6 +1269,9 @@ PRESERVE-JSON-TYPES keeps false and null apart in the result (see
 %READ-JSON-RPC-RESPONSE); a caller relaying the result to a client needs
 that, and one reading it with Lisp truth tests must not ask for it.
 
+BEFORE-ENCODE can refresh PARAMS once the stream is held. The final encoded
+request is checked against the line limit before BEFORE-SEND runs. An
+oversized request signals RPC-NOT-SENT with reason :TOO-LARGE.
 BEFORE-SEND, when given, is called with the stream held, just before the
 request is sent: it returns :SEND to let it go, or a keyword saying why not,
 and RPC-NOT-SENT is signalled with that keyword -- the worker untouched.
@@ -1309,6 +1312,9 @@ without marking the worker as crashed."
                             *retired-leaked-thread-reason*)
                            ((worker-last-crash-reason worker))
                            (t "already-dead"))))
+    ;; A root setter may have waited behind a newer one. Refresh under
+    ;; the stream lock before freezing the parameters into a JSON line.
+    (when before-encode (funcall before-encode))
     ;; A local refusal must not enter the protocol-error handler below.
     (let* ((id (1+ (worker-request-counter worker)))
            (line (%prepare-request worker id method params before-send))
