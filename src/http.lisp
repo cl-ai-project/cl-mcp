@@ -7,7 +7,8 @@
   (:import-from #:cl-mcp/src/log #:log-event)
   (:import-from #:cl-mcp/src/protocol #:make-state #:process-json-message
                 #:protocol-version)
-  (:import-from #:cl-mcp/src/proxy #:*use-worker-pool*)
+  (:import-from #:cl-mcp/src/proxy #:*use-worker-pool* #:*worker-generation-check*)
+  (:import-from #:cl-mcp/src/worker-client #:worker-id)
   (:import-from #:cl-mcp/src/tools/registry #:set-enabled-tool-groups)
   (:import-from #:cl-mcp/src/pool
                 #:initialize-pool #:shutdown-pool #:release-session #:set-http-worker-idle
@@ -512,6 +513,14 @@ Encoded by ENCODE-JSON-LINE, as every line sent is."
                   (funcall function session)))
          (%release-session-request session))))))
 
+(defun %http-worker-generation-check (expected)
+  "Expose the selected worker generation and enforce EXPECTED when supplied.
+Worker ids are unique for the lifetime of the server owning this session."
+  (lambda (worker)
+    (let ((generation (write-to-string (worker-id worker) :base 10 :radix nil)))
+      (set-header :mcp-worker-generation generation)
+      (or (null expected) (equal generation expected)))))
+
 (defun handle-mcp-post ()
   "Handle POST requests to the MCP endpoint."
   (unless (%check-auth)
@@ -535,16 +544,19 @@ Encoded by ENCODE-JSON-LINE, as every line sent is."
         (%handle-mcp-post-initialize body)
         (%call-with-http-session
          (lambda (session)
-           (let ((response (process-json-message body (http-session-state session)
-                                                  :wire-input-p t
-                                                  :wire-scalar-source scalar-source)))
-             (cond
-               ((initialize-request-p body)
-                (json-response (or response (%http-error-json -32600 "Initialize requires an id"))
-                               :status 400))
-               (response (json-response response))
-               (t (setf (hunchentoot:return-code*) 202)
-                  ""))))))))
+           (let ((*worker-generation-check*
+                   (%http-worker-generation-check (get-header :mcp-expected-worker-generation))))
+             (let ((response (process-json-message body (http-session-state session)
+                                                   :wire-input-p t
+                                                   :wire-scalar-source scalar-source)))
+               (cond
+                 ((initialize-request-p body)
+                  (json-response
+                   (or response (%http-error-json -32600 "Initialize requires an id"))
+                   :status 400))
+                 (response (json-response response))
+                 (t (setf (hunchentoot:return-code*) 202)
+                    "")))))))))
 
 (defun %method-not-allowed (message)
   (set-header :allow "POST, DELETE, OPTIONS")
@@ -580,7 +592,8 @@ Encoded by ENCODE-JSON-LINE, as every line sent is."
   "Handle OPTIONS requests for CORS preflight."
   (set-header :access-control-allow-methods "GET, POST, DELETE, OPTIONS")
   (set-header :access-control-allow-headers
-              "Content-Type, Accept, Authorization, Mcp-Session-Id, MCP-Protocol-Version")
+              (concatenate 'string "Content-Type, Accept, Authorization, Mcp-Session-Id, "
+                           "MCP-Protocol-Version, Mcp-Expected-Worker-Generation"))
   (set-header :access-control-max-age "86400")
   (setf (hunchentoot:return-code*) 204)
   "")

@@ -185,6 +185,26 @@ told after the session is released, or after the server's pool shuts down.
 Object ids (`result_object_id`, `[object-id: ...]`) belong to the worker that
 issued them; see `inspect-object`.
 
+### Checking the worker after HTTP cancellation
+
+An HTTP client may discard a cancelled response that contained the only
+reset notice. To protect a later call that depends on existing Lisp state,
+save the `Mcp-Worker-Generation` response header from a successful proxied
+call. Keep it separately for each session and each `agent_id`. Treat the
+value as opaque. It identifies the worker selected for that call.
+
+Send the saved value on the next state-dependent HTTP tool call, for example
+`Mcp-Expected-Worker-Generation: 12`. If the selected worker has changed,
+the proxy returns a tool error with `execution_status` set to `not-executed`
+and the new generation in the response header. Restore the state you need
+before using that generation. The server never retries the original request.
+Omitting the header retains the usual one-time reset behavior. This check
+applies only to calls routed through the worker pool.
+
+Cancelling a queued call leaves the worker intact and the call reports
+`not-executed`. Cancelling a running call stops its worker. Its reply reports
+`execution-unknown` because effects may already have occurred.
+
 ## Dedicated REPLs for subagents
 
 With the worker pool enabled, the harness can pass its own stable `agent_id`

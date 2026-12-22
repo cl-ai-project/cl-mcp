@@ -46,6 +46,7 @@
   (:export #:proxy-to-worker
            #:with-proxy-dispatch
            #:*use-worker-pool*
+           #:*worker-generation-check*
            #:*proxy-rpc-timeout*
            #:verify-proxy-bindings
            #:%invalidate-proxy-cache
@@ -55,6 +56,10 @@
            #:reset-notice))
 
 (in-package #:cl-mcp/src/proxy)
+
+(defvar *worker-generation-check* nil
+  "Optional transport callback on the worker selected for this RPC.
+Return false to refuse a request written against a different image.")
 
 (defvar *use-worker-pool* t
   "When non-nil, delegate eval/introspect operations to worker processes.
@@ -535,7 +540,11 @@ sent, because it was written against state the session no longer has."
       (return-from %run-proxied-request
         (%cancelled-before-run-result (claim-session-resets session-id) t)))
     (note-request-worker record worker)
-    (let ((events (claim-session-resets session-id)))
+    ;; Check the exact object we will send to. Looking it up again by
+    ;; session could report a replacement's generation for an old answer.
+    (let ((matches (or (null *worker-generation-check*)
+                       (funcall *worker-generation-check* worker)))
+          (events (claim-session-resets session-id)))
       (when events
         (log-event :info "proxy.reset-notification"
                    "session" session-id "method" method
@@ -543,7 +552,12 @@ sent, because it was written against state the session no longer has."
                                      (mapcar #'reset-event-worker-id events)))
         (return-from %run-proxied-request
           (%proxy-error-result nil :not-executed :events events
-                              :worker-in-place t))))
+                              :worker-in-place t)))
+      (unless matches
+        (return-from %run-proxied-request
+          (%proxy-error-result
+           "Worker generation changed. Check the new image before retrying."
+           :not-executed))))
     (log-event :debug "proxy.forward" "session" session-id "method" method)
     (let ((effective-timeout (%effective-rpc-timeout (%clamp-timeout-param params))))
       (handler-case

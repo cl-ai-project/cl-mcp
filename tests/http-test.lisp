@@ -1016,6 +1016,82 @@ Host header's value, which is 127.0.0.1:PORT otherwise."
             (setf cl-mcp/src/proxy:*use-worker-pool* previous-pool)
             (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))))
 
+(deftest http-generation-guards-state-after-discarded-cancellation
+  (if (not (and (http-port-available-p) (spawn-available-p)))
+      (ok t "HTTP or SBCL launcher unavailable")
+      (let ((previous-pool cl-mcp/src/proxy:*use-worker-pool*)
+            (session nil) (running nil) (queued nil))
+        (unwind-protect
+             (multiple-value-bind (acceptor port)
+                 (start-http-server :host "127.0.0.1" :port 0 :token nil :worker-pool t)
+               (declare (ignore acceptor))
+               (labels ((post (message &optional expected)
+                          (send-http-request
+                           port "POST" "/mcp" :body (encode-json-line message)
+                           :headers (append
+                                     '(("Content-Type" . "application/json"))
+                                     (when session (list (cons "Mcp-Session-Id" session)))
+                                     (when expected
+                                       (list (cons "Mcp-Expected-Worker-Generation" expected))))))
+                        (call (id code &optional expected)
+                          (multiple-value-bind (status headers body)
+                              (post (make-ht "jsonrpc" "2.0" "id" id "method" "tools/call"
+                                             "params" (make-ht "name" "repl-eval"
+                                                               "arguments" (make-ht "code" code)))
+                                    expected)
+                            (assert (= status 200))
+                            (values (gethash "result" (parse body))
+                                    (%header-value headers "Mcp-Worker-Generation"))))
+                        (await (id phase)
+                          (cl-mcp/src/utils/deadline:wait-until
+                           (lambda ()
+                             (let ((record (find-request session id)))
+                               (and record (eq phase (request-phase record)))))
+                           :timeout 10))
+                        (cancel (id)
+                          (post (make-ht "jsonrpc" "2.0" "method" "notifications/cancelled"
+                                         "params" (make-ht "requestId" id)))))
+                 (setf session
+                       (%header-value
+                        (nth-value 1 (post (make-ht "jsonrpc" "2.0" "id" 1
+                                                   "method" "initialize" "params" (make-ht))))
+                        "Mcp-Session-Id"))
+                 (multiple-value-bind (first generation)
+                     (call 2 "(defparameter *audit-counter* 41)")
+                   (ok (not (gethash "isError" first)))
+                   (ok (and generation (plusp (length generation))))
+                   (let ((worker (find-session-worker session)))
+                     (setf running (bt:make-thread
+                                    (lambda () (call 3 "(sleep 60)" generation))))
+                     (ok (await 3 :executing))
+                     (setf queued (bt:make-thread
+                                   (lambda () (call 4 "(incf *audit-counter*)" generation))))
+                     (ok (await 4 :waiting-to-send))
+                     (ok (= 202 (cancel 4)))
+                     (let ((answer (bt:join-thread queued)))
+                       (ok (equal "not-executed" (gethash "execution_status" answer))))
+                     (ok (eq worker (find-session-worker session)))
+                     (ok (await 3 :executing))
+                     (ok (= 202 (cancel 3)))
+                     (let ((answer (bt:join-thread running)))
+                       (ok (equal "execution-unknown" (gethash "execution_status" answer)))))
+                   ;; Only use the generation from before either cancellation.
+                   (multiple-value-bind (refused replacement)
+                       (call 5 "(defparameter *unexpected-side-effect* t)" generation)
+                     (ok (and replacement (not (equal generation replacement))))
+                     (ok (equal "not-executed" (gethash "execution_status" refused)))
+                     (ok (search "generation" (encode-json-line refused)))
+                     (let* ((answer (call 6 "(or (boundp '*unexpected-side-effect*)
+                                                (boundp '*audit-counter*))" replacement))
+                            (text (gethash "text" (aref (gethash "content" answer) 0))))
+                       (ok (not (gethash "isError" answer)))
+                       (ok (equal "nil" text) "no replay, side effect or repeated reset"))))))
+          (stop-http-server)
+          (dolist (thread (list queued running))
+            (when (and thread (bt:thread-alive-p thread))
+              (ignore-errors (bt:destroy-thread thread))))
+          (setf cl-mcp/src/proxy:*use-worker-pool* previous-pool)))))
+
 (deftest idle-http-worker-expires-without-ending-the-session
   (if (not (spawn-available-p))
       (ok t "no worker launcher")
