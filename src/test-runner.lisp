@@ -50,13 +50,11 @@ text goes with it as summary (the verdict headline, the advice under it, the ASD
 fallback's stdout tail), debug_output, which the summary holds verbatim, is left
 out, and stdout and stderr, which the text leaves out, are cut to their ends
 (%CLIP-OUTPUT-FOR-STRUCTURED).  failed_tests, one entry per failed assertion
-with every field whole, is left out, whatever the verdict, so a reader never
+up to the wire budget, is left out, whatever the verdict, so a reader never
 mistakes its absence for no failures: failures_index stands for it, one bounded
 entry per failing test whose object_id holds its failures for inspect-object,
-and a load, resolution or timeout failure, which has no index, is written whole
-in summary.  passed_tests, a name per passing test, is left to the count in
-passed.
-The result's own fields keep everything."
+and a load, resolution or timeout failure, which has no index, appears in
+summary. The count in passed stands for passed_tests."
   (let ((report (gethash "result" reply)))
     (when (and version (string>= version "2025-06-18") (hash-table-p report)
                (nth-value 1 (gethash "passed" report)))
@@ -97,7 +95,7 @@ dropped first and made again by the load, so a deftest deleted from one of
 those files stops running, and a file the load leaves alone keeps its tests --
 one another system shares, or one sharing a package with a reloaded file.
 Rove and FiveAM resolve every selected name before running any test. An unknown
-name returns UNRESOLVED with the available names in its package. Both require
+name returns UNRESOLVED with up to 20 names from its package. Both require
 selections to come from the system or its dependencies. FiveAM checks discovered
 suites, children and test dependencies too, before starting any test.
 Local dependencies with separate primary names are checked for same-second
@@ -119,15 +117,21 @@ Returns:
   middle, then lists the tests the rest come from and counts those past the
   index.  Each listed test, the counted rest and any failure with a field cut
   carry [object-id: ...]: inspect-object it to read those failures whole (ids
-  are the worker's; re-run to get fresh ones).  A LOAD FAILED, UNRESOLVED or
-  TIMEOUT reason is never cut
+  are the worker's). LOAD FAILED keeps up to 8000 characters per field,
+  reserving 6000 at the end for compiler output and the hint. UNRESOLVED
+  and TIMEOUT keep 4000. A cut failure has an object-id for the whole entry
 - structuredContent (MCP 2025-06-18 and later): the report fields listed below,
   plus summary, the content text itself -- some clients (Claude Code) show
   structuredContent in its place.  It leaves out debug_output, which summary
   holds, and its stdout and stderr keep only their last 4000 characters, headed
   by a line counting the rest.  It leaves out failed_tests, whatever
   the verdict, and passed_tests: failures_index stands for the first (a load,
-  resolution or timeout report, which has none, is whole in summary)
+  resolution or timeout report, which has none, appears in summary)
+- skipped_tests, unreached_tests, suites_outside_root, warning_records and
+  available_tests (names on failed lookup) show up to 20 entries each. Long
+  fields keep both ends. When shortened, <field>_omitted counts hidden entries
+  and <field>_object_id gives inspect-object the complete list. The verdict
+  and counts refer to the entire run
 - verdict (string) -- the headline as a value: pass, fail, load-failed,
   unresolved, timeout, no-tests-ran, result-unknown (the ASDF fallback, which
   counts nothing: read the stdout tail at the end of the summary), all-skipped,
@@ -140,8 +144,8 @@ Returns:
 - pending (integer) -- tests that only skipped, so checked nothing (Rove: a
   test whose only results are (skip ...), however deep in testing blocks)
 - skipped_tests (array, Rove, present when any test skipped) -- test_name and
-  reasons of every test that skipped anything, including one that passed on
-  what it did check; also listed under 'Skipped' in the summary text.  When
+  up to five reasons per test (reasons_omitted counts the rest), including
+  tests that passed the rest. Also listed under 'Skipped' in the summary. When
   every test only skipped, the summary says ALL SKIPPED, not PASS
 - unreached_tests (array, whole-system runs, present when any) -- for Rove,
   loaded tests under a package-inferred test system that did not run. Register
@@ -179,6 +183,12 @@ To include debug prints in the visible summary, write to *test-debug-output*:
   writes one)
 - failures_index_rest (object, when more tests failed) -- failures, tests,
   object_id
+- failed_tests and passed_tests have separate size budgets. If failures
+  overflow, long fields are shortened first (values_omitted counts any
+  dropped assertion values). Check failed_tests_omitted and
+  passed_tests_omitted for the number of entries left out. Read full
+  details via the failure ids or passed_tests_object_id. If the report still
+  risks exceeding the worker limit, report_object_id holds the larger report
 - failed_tests (array of objects with fields:)
   - test_name (string) — name of the failing test
   - description (string) — assertion description (Rove) or the test's docstring (FiveAM)

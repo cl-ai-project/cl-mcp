@@ -91,12 +91,15 @@ will load.  Called after the system's .asd has been read again.")
   (let ((available (loop for test being the hash-keys of registered
                          when (eq package (symbol-package test))
                            collect (symbol-name test))))
+    (setf available (sort available #'string<))
     (error 'test-resolution-error
+           :available (and available (coerce available 'vector))
            :detail (format nil "Test ~A::~A not found in the ~A registry."
                            (package-name package) name framework)
            :hint (format nil "The system was already reloaded. ~
                               ~:[No registered tests in ~A.~;Available in ~A: ~{~A~^, ~}.~]"
-                         available (package-name package) (sort available #'string<)))))
+                         available (package-name package)
+                         (subseq available 0 (min 20 (length available)))))))
 
 (defun %coerce-test-symbol (test-name framework registered)
   "Resolve a qualified TEST-NAME against FRAMEWORK's REGISTERED names."
