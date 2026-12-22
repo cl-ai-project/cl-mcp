@@ -692,7 +692,7 @@ loopback interface." (or host "(none)"))))
         (let ((origin (get-header :origin)))
           (when (and origin (%loopback-origin-p origin))
             (set-header :access-control-allow-origin origin)))
-        (set-header :access-control-expose-headers "Mcp-Session-Id")
+        (set-header :access-control-expose-headers "Mcp-Session-Id, Mcp-Worker-Generation")
         (multiple-value-bind (status message) (%request-refusal)
           (if status
               (progn

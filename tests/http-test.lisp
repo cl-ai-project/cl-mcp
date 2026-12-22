@@ -917,8 +917,9 @@ Host header's value, which is 127.0.0.1:PORT otherwise."
                    (ok (every (lambda (item) (hash-table-p (gethash "result" item))) answers)))))
              (multiple-value-bind (status headers) (request "OPTIONS")
                (ok (= 204 status))
-               (ok (search "MCP-Protocol-Version" (%header-value headers "Access-Control-Allow-Headers")
-                           :test #'char-equal)))
+               (let ((allowed (%header-value headers "Access-Control-Allow-Headers")))
+                 (ok (search "MCP-Protocol-Version" allowed :test #'char-equal))
+                 (ok (search "Mcp-Expected-Worker-Generation" allowed :test #'char-equal))))
              (multiple-value-bind (status headers) (request "PUT")
                (ok (= 405 status))
                (ok (%header-value headers "Allow")))
@@ -1029,17 +1030,26 @@ Host header's value, which is 127.0.0.1:PORT otherwise."
                           (send-http-request
                            port "POST" "/mcp" :body (encode-json-line message)
                            :headers (append
-                                     '(("Content-Type" . "application/json"))
+                                     '(("Content-Type" . "application/json")
+                                       ("Origin" . "http://localhost:8080"))
                                      (when session (list (cons "Mcp-Session-Id" session)))
                                      (when expected
                                        (list (cons "Mcp-Expected-Worker-Generation" expected))))))
                         (call (id code &optional expected)
-                          (multiple-value-bind (status headers body)
-                              (post (make-ht "jsonrpc" "2.0" "id" id "method" "tools/call"
-                                             "params" (make-ht "name" "repl-eval"
-                                                               "arguments" (make-ht "code" code)))
-                                    expected)
-                            (assert (= status 200))
+                          (multiple-value-list
+                           (post (make-ht "jsonrpc" "2.0" "id" id "method" "tools/call"
+                                          "params" (make-ht "name" "repl-eval"
+                                                            "arguments" (make-ht "code" code)))
+                                 expected)))
+                        (reply (response)
+                          ;; Run assertions on the test thread, including for concurrent calls.
+                          (destructuring-bind (status headers body) response
+                            (ok (= status 200))
+                            (ok (equal "http://localhost:8080"
+                                       (%header-value headers "Access-Control-Allow-Origin")))
+                            (ok (search "Mcp-Worker-Generation"
+                                        (%header-value headers "Access-Control-Expose-Headers")
+                                        :test #'char-equal))
                             (values (gethash "result" (parse body))
                                     (%header-value headers "Mcp-Worker-Generation"))))
                         (await (id phase)
@@ -1057,7 +1067,7 @@ Host header's value, which is 127.0.0.1:PORT otherwise."
                                                    "method" "initialize" "params" (make-ht))))
                         "Mcp-Session-Id"))
                  (multiple-value-bind (first generation)
-                     (call 2 "(defparameter *audit-counter* 41)")
+                     (reply (call 2 "(defparameter *audit-counter* 41)"))
                    (ok (not (gethash "isError" first)))
                    (ok (and generation (plusp (length generation))))
                    (let ((worker (find-session-worker session)))
@@ -1068,21 +1078,21 @@ Host header's value, which is 127.0.0.1:PORT otherwise."
                                    (lambda () (call 4 "(incf *audit-counter*)" generation))))
                      (ok (await 4 :waiting-to-send))
                      (ok (= 202 (cancel 4)))
-                     (let ((answer (bt:join-thread queued)))
+                     (let ((answer (reply (bt:join-thread queued))))
                        (ok (equal "not-executed" (gethash "execution_status" answer))))
                      (ok (eq worker (find-session-worker session)))
                      (ok (await 3 :executing))
                      (ok (= 202 (cancel 3)))
-                     (let ((answer (bt:join-thread running)))
+                     (let ((answer (reply (bt:join-thread running))))
                        (ok (equal "execution-unknown" (gethash "execution_status" answer)))))
                    ;; Only use the generation from before either cancellation.
                    (multiple-value-bind (refused replacement)
-                       (call 5 "(defparameter *unexpected-side-effect* t)" generation)
+                       (reply (call 5 "(defparameter *replayed* t)" generation))
                      (ok (and replacement (not (equal generation replacement))))
                      (ok (equal "not-executed" (gethash "execution_status" refused)))
                      (ok (search "generation" (encode-json-line refused)))
-                     (let* ((answer (call 6 "(or (boundp '*unexpected-side-effect*)
-                                                (boundp '*audit-counter*))" replacement))
+                     (let* ((probe "(or (boundp '*replayed*) (boundp '*audit-counter*))")
+                            (answer (reply (call 6 probe replacement)))
                             (text (gethash "text" (aref (gethash "content" answer) 0))))
                        (ok (not (gethash "isError" answer)))
                        (ok (equal "nil" text) "no replay, side effect or repeated reset"))))))
