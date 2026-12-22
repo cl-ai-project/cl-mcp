@@ -18,6 +18,7 @@
   (:import-from #:cl-mcp/src/project-root #:*project-root*)
   (:import-from #:cl-mcp/src/log #:log-event #:*log-stream* #:*log-lock*)
   (:import-from #:usocket)
+  (:import-from #:cl-ppcre #:scan #:regex-replace-all)
   (:import-from #:cl-mcp/src/utils/random #:generate-random-hex-string)
   (:import-from #:cl-mcp/src/utils/nesting #:json-too-deep-p #:+max-json-nesting+)
   (:import-from #:cl-mcp/src/wire/framing
@@ -27,7 +28,7 @@
                 #:*retired-leaked-thread-reason*
                 #:+leaked-thread-exit-code+)
   (:import-from #:cl-mcp/src/reset-events
-                #:record-termination #:termination-cause)
+                #:record-termination #:termination-cause #:amend-pending-crash-diagnostic)
   (:export #:worker
            #:make-worker
            #:spawn-worker
@@ -50,6 +51,8 @@
            #:kill-worker
            #:worker-crashed
            #:worker-crashed-reason
+           #:worker-crash-stderr
+           #:take-monitor-stderr
            #:worker-spawn-failed
            #:+max-json-line-bytes+
            #:%read-line-limited
@@ -166,7 +169,9 @@ and the cancellation stands."))
 The pool lock protects INIT-STATE and INIT-ERROR. INIT-STATE is NIL until the
 per-worker hook starts, then :INITIALIZING until it reaches :RUNNING or :FAILED.
 INIT-ERROR holds the failure message in :FAILED state and is NIL otherwise.
-DIAGNOSTIC-LOCK synchronizes the stderr drain with crash reporting.
+DIAGNOSTIC-LOCK protects DIAGNOSTIC, STARTUP-STDERR and STDERR-LINES.
+STARTUP-STDERR holds the start of a failure until authentication succeeds.
+STDERR-OWNER identifies the session whose worker produced STDERR-LINES.
 DIAGNOSTIC holds the latest recognized runtime failure keyword or NIL."
   (id nil)
   (state :dead :type keyword)
@@ -185,7 +190,10 @@ DIAGNOSTIC holds the latest recognized runtime failure keyword or NIL."
   (init-error nil)
   (request-counter 0 :type integer)
   (stderr-thread nil)
-  ;; The drain publishes only a classification. Never keep arbitrary stderr in a reset.
+  ;; Only the classification enters the reset ledger. The tail stays on this worker.
+  (startup-stderr nil)
+  (stderr-lines nil)
+  (stderr-owner nil)
   (diagnostic-lock (make-lock "worker-diagnostic"))
   (diagnostic nil :type (member nil :heap-exhausted :control-stack-exhausted))
   ;; Count of threads the worker last reported a deadline could not stop.
@@ -446,11 +454,13 @@ Uses ros-run when running under Roswell, bare sbcl otherwise."
         (let ((ros-path (%find-ros-path)))
           (sb-ext:run-program ros-path
                               (%build-ros-args)
+                              :external-format '(:utf-8 :replacement #\Replacement_Character)
                               :output :stream :error :stream :wait nil
                               :search t :environment env))
         (let ((sbcl-path (%find-sbcl-path)))
           (sb-ext:run-program sbcl-path
                               (%build-sbcl-args)
+                              :external-format '(:utf-8 :replacement #\Replacement_Character)
                               :output :stream :error :stream :wait nil
                               :search t :environment env)))))
 
@@ -631,7 +641,7 @@ the end of the stack finds the guard page recorded in the wrong state."
 
 (defun %observe-stderr-line (worker line remaining)
   "Return the number of subsequent lines for which WORKER's diagnostic stays current.
-Only constant tags can cross the client boundary. A runtime backtrace can exceed
+Only constant tags enter the reset ledger. A runtime backtrace can exceed
 a hundred lines, so its frames do not age the diagnostic."
   (let* ((text (string-trim '(#\Space #\Tab #\Return) line))
          (tag (%runtime-failure-tag text)))
@@ -648,176 +658,220 @@ a hundred lines, so its frames do not age the diagnostic."
            (setf (worker-diagnostic worker) nil)))
        (1- remaining)))))
 
-(defun %start-stderr-drain (worker)
-  "Start a daemon thread that reads the worker's stderr line by line
-and forwards each line to the parent's *log-stream*.
-Without this, the child's log output accumulates in an unread OS pipe
-buffer.  Once that buffer fills (typically 64 KB on Linux), the child
-blocks on every write to stderr, causing worker RPC calls to hang.
-Stores the thread in the worker's stderr-thread slot so kill-worker
-can clean it up."
-  (let ((process (worker-process-info worker)) (wid (worker-id worker)))
-    (when process
-      (let ((err (sb-ext:process-error process)))
-        (when err
-          (setf (worker-stderr-thread worker)
-                  (bordeaux-threads:make-thread
-                   (lambda ()
-                     (unwind-protect
-                         (ignore-errors
-                          (loop with remaining = 0
-                                for line = (read-line err nil nil)
-                                while line
-                                do (setf remaining
-                                         (handler-case (%observe-stderr-line worker line remaining)
-                                           (error () remaining)))
-                                   (ignore-errors
-                                    (bt:with-lock-held (*log-lock*)
-                                      (write-string line *log-stream*)
-                                      (terpri *log-stream*))
-                                    (finish-output *log-stream*))))
-                       (ignore-errors (close err))))
-                   :name (format nil "worker-stderr-~A" wid))))))))
+(defconstant +stderr-max-chars+ 4096
+  "Bound both the line under construction and the excerpt returned to a caller.")
+
+(defun %read-stderr-line (stream)
+  "Drain one line including a final unterminated line. Retain a bounded
+prefix with lookahead so a credential crossing the display limit can be masked."
+  (loop with buffer = (make-array 128 :element-type 'character :adjustable t :fill-pointer 0)
+        with overflow = nil
+        for ch = (read-char stream nil nil)
+        do (cond
+             ((or (null ch) (char= ch #\Newline))
+              (return (values (when (or ch (plusp (length buffer))) buffer) overflow)))
+             ((< (length buffer) (+ +stderr-max-chars+ 128)) (vector-push-extend ch buffer))
+             (t (setf overflow t)))))
+
+(defparameter *stderr-credential-pattern*
+  (cl-ppcre:create-scanner
+   (concatenate 'string
+                "(?is)((?:authorization|cookie|password|passwd|secret|token|credential|"
+                "(?:api|private|access)[-_ ]?key)(?:[-_][a-z0-9]+)*"
+                "(?:\\\\*[\"'])?\\s*[:=]\\s*).*"))
+  "Match a credential key even when its closing quote is JSON-escaped.
+Spaces, commas and semicolons can all be part of a value. Mask to the end.")
+
+(defun %redact-stderr-line (line secret &optional overflow)
+  "Mask credential values before either logging or retaining the diagnostic.
+SECRET is the worker's generated hex string, never an arbitrary pattern."
+  (let ((text (if (and secret (search secret line))
+                  (regex-replace-all secret line "[redacted]")
+                  line)))
+    (setf text (regex-replace-all *stderr-credential-pattern* text "\\1[redacted]"))
+    (setf text (regex-replace-all
+                "(?i)(bearer\\s+)[^\\s,;\"']+"
+                text "\\1[redacted]"))
+    (setf text (regex-replace-all "://[^ /]*@" text "://[redacted]@"))
+    ;; An earlier mask can pull the end of the lookahead buffer into view.
+    ;; At that cut only, a recognizable token may have fewer than 12 characters.
+    (regex-replace-all
+     (concatenate 'string
+                  "(?i)\\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA)"
+                  (if overflow "(?:[a-z0-9_-]{12,}|[a-z0-9_-]*$)" "[a-z0-9_-]{12,}"))
+     text "[redacted]")))
+
+(defun %redact-fatal-stderr (line secret)
+  "Mask the decoded error of a complete worker.fatal record without cutting
+the JSON object short. Return NIL to use the raw line filter on other input."
+  (when (and (search "worker.fatal" line) (not (json-too-deep-p line)))
+    (ignore-errors
+      (let* ((record (decode-json-text line :preserve-json-types t))
+             (message (and (hash-table-p record) (gethash "error" record))))
+        (when (and (stringp message) (equal "worker.fatal" (gethash "event" record)))
+          ;; Never forward unfiltered fields alongside the cleaned message.
+          (setf (gethash "error" record) "")
+          (let ((envelope (encode-json-line record)))
+            (when (equal envelope (%redact-stderr-line envelope secret))
+              (setf (gethash "error" record) (%redact-stderr-line message secret))
+              (encode-json-line record))))))))
+
+(defun %bounded-stderr-line (line secret overflow)
+  "Redact first so truncation cannot publish a prefix of the worker secret."
+  ;; Shortening an earlier value could expose the cut end of the read buffer.
+  ;; Drop any unfinished secret there before applying length-changing masks.
+  (when (and overflow secret)
+    (loop for n downfrom (1- (length secret)) to 1
+          for start = (- (length line) n)
+          when (string= line secret :start1 start :end2 n)
+            do (setf line (subseq line 0 start)) (return)))
+  (let ((text (or (and (not overflow) (%redact-fatal-stderr line secret))
+                  (%redact-stderr-line line secret overflow)))
+        (marker " [truncated]"))
+    (if (or overflow (> (max (length line) (length text)) +stderr-max-chars+))
+        (concatenate 'string
+                     (subseq text 0 (min (length text) (- +stderr-max-chars+ (length marker))))
+                     marker)
+        text)))
+
+(defun %remember-startup-line (buffer text)
+  "Keep the start of a failure instead of the end of its backtrace.
+A condition or fatal log entry takes precedence over earlier build output.
+The reader has already redacted credentials."
+  (let ((fatal (and (char= #\{ (char text 0))
+                    (scan "\"event\"\\s*:\\s*\"worker\\.fatal\"" text))))
+    (when (or fatal (uiop:string-prefix-p "Unhandled " text))
+      (setf (fill-pointer buffer) 0))
+    (unless (or (and (char= #\{ (char text 0)) (not fatal))
+                (scan "[\\x00-\\x08\\x0a-\\x1f]|^[0-9]+: " text)
+                (scan "^(?:\\++\\s*)?(?:export\\s+)?[A-Za-z_][A-Za-z_0-9]*=" text))
+      (when (plusp (length buffer))
+        (vector-push #\Newline buffer))
+      (loop for ch across text while (vector-push ch buffer)))))
+
+(defun %remember-stderr-line (worker line)
+  "Keep the startup cause or the session worker's twenty most recent plain diagnostics."
+  (let ((text (string-trim '(#\Space #\Tab #\Return) line)))
+    (unless (zerop (length text))
+      (with-lock-held ((worker-diagnostic-lock worker))
+        (cond
+          ((worker-startup-stderr worker)
+           (%remember-startup-line (worker-startup-stderr worker) text))
+          ((or (%runtime-backtrace-frame-p text) (%runtime-failure-tag text)
+               (scan "[{}=\"\\x00-\\x1f]|0[xX][0-9a-fA-F]+" text)))
+          (t
+           (unless (equal (worker-session-id worker) (worker-stderr-owner worker))
+             (setf (worker-stderr-owner worker) (worker-session-id worker)
+                   (worker-stderr-lines worker) nil))
+           (push (copy-seq text) (worker-stderr-lines worker))
+           (let ((last (nthcdr 19 (worker-stderr-lines worker))))
+             (when last (setf (cdr last) nil)))))))))
+
+(defun %stderr-excerpt (worker)
+  "Select the newest complete lines that fit. Caller holds the diagnostic lock."
+  (loop with left = +stderr-max-chars+
+        with lines = nil
+        for line in (worker-stderr-lines worker)
+        while (<= (length line) left)
+        do (push line lines)
+           (decf left (1+ (length line)))
+        finally (return (when lines (format nil "~{~A~^~%~}" lines)))))
+
+(defun worker-crash-stderr (worker session-id)
+  "Return this crashed worker's diagnostics only to its owning session."
+  (when (and (stringp session-id) (eq :crashed (termination-cause worker)))
+    (with-lock-held ((worker-diagnostic-lock worker))
+      (when (and (equal session-id (worker-stderr-owner worker))
+                 (equal session-id (worker-session-id worker)))
+        (%stderr-excerpt worker)))))
+
+(defun %drain-worker-stderr (worker stream &optional secret)
+  "Consume STREAM from process creation through exit, even if logging fails."
+  (unwind-protect
+       (loop with remaining = 0
+             do (multiple-value-bind (line overflow) (%read-stderr-line stream)
+                  (unless line (return))
+                  (setf remaining (handler-case (%observe-stderr-line worker line remaining)
+                                    (error () remaining)))
+                  (ignore-errors
+                    (let ((text (%bounded-stderr-line line secret overflow)))
+                      (%remember-stderr-line worker text)
+                      (with-lock-held (*log-lock*)
+                        (write-line text *log-stream*)
+                        (finish-output *log-stream*))))))
+    (ignore-errors (close stream))))
+
+(defun %start-stderr-drain (worker &optional secret)
+  "Give stderr a single reader before waiting for the child's stdout handshake."
+  (let* ((process (worker-process-info worker))
+         (stream (and process (sb-ext:process-error process))))
+    (when stream
+      (setf (worker-stderr-thread worker)
+            (bt:make-thread (lambda ()
+                              (ignore-errors (%drain-worker-stderr worker stream secret)))
+                            :name (format nil "worker-stderr-~A" (worker-id worker)))))))
 
 (defun %generate-worker-secret ()
   "Generate a random shared secret for worker TCP authentication."
   (generate-random-hex-string 32))
 
-(defparameter *spawn-failure-stderr-timeout* 2
-  "Seconds to wait while draining a failed worker's stderr before
-giving up.  The child is typically already dead (it closed stdout),
-so EOF arrives quickly; this bound only matters when the child is
-still alive but stuck pre-handshake.")
-
-(defparameter *spawn-failure-stderr-max-chars* 4096
-  "Cap on captured stderr bytes included in spawn-failure messages.
-Prevents a chatty child from blowing up log lines.")
-
-(defun %drain-stderr-for-failure (process)
-  "Read whatever the child has written to stderr without blocking
-indefinitely.  Returns a string (possibly empty).  Used only on
-the spawn-failure path; the normal-success path starts a long-running
-drain thread instead via %START-STDERR-DRAIN.
-
-Bounded by *SPAWN-FAILURE-STDERR-TIMEOUT* (wall clock) and
-*SPAWN-FAILURE-STDERR-MAX-CHARS* (output size)."
-  (let ((err (and process (ignore-errors (sb-ext:process-error process)))))
-    (unless (and err (open-stream-p err))
-      (return-from %drain-stderr-for-failure ""))
-    (let ((buf (make-array 1024 :element-type 'character
-                                :adjustable t :fill-pointer 0)))
-      (handler-case
-          (sb-ext:with-timeout *spawn-failure-stderr-timeout*
-            (loop for ch = (read-char err nil nil)
-                  while ch
-                  do (vector-push-extend ch buf)
-                  when (>= (length buf) *spawn-failure-stderr-max-chars*)
-                  do (return)))
-        (sb-ext:timeout () nil)
-        (error () nil))
-      (coerce buf 'simple-string))))
-
-(defun %trim-stderr-for-message (raw)
-  "Trim and shorten a stderr capture for inclusion in an error message.
-Strips trailing whitespace and truncates with an ellipsis if the
-content was capped at *SPAWN-FAILURE-STDERR-MAX-CHARS*."
-  (let ((trimmed (string-right-trim '(#\Newline #\Return #\Space #\Tab) raw))
-        (truncated-p (>= (length raw) *spawn-failure-stderr-max-chars*)))
-    (if truncated-p
-        (concatenate 'string trimmed " [...truncated]")
-        trimmed)))
+(defun %start-worker (worker secret)
+  "Start WORKER, attach its streams and authenticate before making it available."
+  (let ((id (worker-id worker)))
+    (log-event :info "worker.spawning" "id" id)
+    ;; Publish the process handle to the cleanup path before accepting cancellation.
+    (sb-sys:without-interrupts
+      (setf (worker-process-info worker) (%launch-worker-process secret id)))
+    (%start-stderr-drain worker secret)
+    (let ((process (worker-process-info worker)))
+      (multiple-value-bind (tcp-port swank-port pid)
+          (%read-handshake process *worker-startup-timeout*)
+        (log-event :info "worker.handshake.received" "id" id "tcp_port" tcp-port
+                   "swank_port" (or swank-port "none") "pid" pid)
+        (ignore-errors (close (sb-ext:process-output process)))
+        (setf (worker-tcp-port worker) tcp-port
+              (worker-swank-port worker) swank-port
+              (worker-pid worker) pid
+              (worker-socket worker) (%connect-to-worker "127.0.0.1" tcp-port)
+              (worker-stream worker) (usocket:socket-stream (worker-socket worker)))
+        (let ((params (make-hash-table :test 'equal))
+              (stream (worker-stream worker)))
+          (setf (gethash "secret" params) secret)
+          (%send-json-rpc stream 0 "worker/authenticate" params)
+          (let ((response (%read-json-rpc-response stream 0 10)))
+            (unless (and (hash-table-p response) (gethash "authenticated" response))
+              (error 'worker-spawn-failed :message "Worker authentication failed"))))
+        (with-lock-held ((worker-diagnostic-lock worker))
+          (setf (worker-startup-stderr worker) nil))
+        (log-event :info "worker.spawned" "id" id "tcp_port" tcp-port "pid" pid)
+        (setf (worker-state worker) :standby)
+        worker))))
 
 (defun spawn-worker ()
-  "Launch a worker child process and return a WORKER struct.
-The worker is launched via Roswell, reads its JSON handshake to
-discover tcp_port/swank_port/pid, connects to its TCP port,
-authenticates with a shared secret, and returns the worker in
-:standby state.
-
-Signals WORKER-SPAWN-FAILED if the process cannot be started,
-the handshake fails, or authentication is rejected.  On failure
-the child's stderr is drained (bounded) and appended to the error
-message so callers can see what actually went wrong in the child."
-  (let ((id (%next-worker-id))
-        (secret (%generate-worker-secret))
-        (process nil)
-        (socket nil))
+  "Return an authenticated standby worker or signal WORKER-SPAWN-FAILED.
+On any unsuccessful exit, stop the child and its reader before using the
+bounded diagnostic excerpt. No other thread ever reads the pipe."
+  (let ((worker (make-worker :id (%next-worker-id)
+                             :startup-stderr (make-array +stderr-max-chars+
+                                                         :element-type 'character
+                                                         :fill-pointer 0)))
+        (ready nil))
     (handler-case
-        (progn
-          (log-event :info "worker.spawning" "id" id)
-          (setf process (%launch-worker-process secret id))
-          (multiple-value-bind (tcp-port swank-port pid)
-              (%read-handshake process *worker-startup-timeout*)
-            (log-event :info "worker.handshake.received"
-                       "id" id
-                       "tcp_port" tcp-port
-                       "swank_port" (or swank-port "none")
-                       "pid" pid)
-            ;; Close stdout pipe - no longer needed after handshake.
-            ;; Frees up an FD that would otherwise be held open for
-            ;; the entire worker lifetime.
-            (ignore-errors
-              (close (sb-ext:process-output process)))
-            (setf socket (%connect-to-worker "127.0.0.1" tcp-port))
-            ;; Authenticate with shared secret
-            (let ((auth-stream (usocket:socket-stream socket)))
-              (%send-json-rpc auth-stream 0 "worker/authenticate"
-                              (let ((ht (make-hash-table :test 'equal)))
-                                (setf (gethash "secret" ht) secret)
-                                ht))
-              (let ((auth-resp (%read-json-rpc-response auth-stream 0 10)))
-                (unless (and (hash-table-p auth-resp)
-                             (gethash "authenticated" auth-resp))
-                  (error 'worker-spawn-failed
-                         :message "Worker authentication failed"))))
-            (let ((worker (make-worker
-                           :id id
-                           :state :standby
-                           :process-info process
-                           :stream (usocket:socket-stream socket)
-                           :socket socket
-                           :tcp-port tcp-port
-                           :swank-port swank-port
-                           :pid pid)))
-              (%start-stderr-drain worker)
-              (log-event :info "worker.spawned"
-                         "id" id
-                         "tcp_port" tcp-port
-                         "pid" pid)
-              worker)))
+        (unwind-protect
+             (setf ready (%start-worker worker (%generate-worker-secret)))
+          (unless ready (kill-worker worker)))
       (error (e)
-        ;; Drain stderr BEFORE killing the process so we can report what
-        ;; the child actually printed (e.g. SBCL backtrace from a failed
-        ;; (asdf:load-system ...) eval).  Without this, callers only see
-        ;; the generic "Worker closed stdout before handshake".
-        (let* ((raw-stderr (%drain-stderr-for-failure process))
-               (child-stderr (%trim-stderr-for-message raw-stderr))
-               ;; Use the raw message (not princ-to-string) when E is
-               ;; already a worker-spawn-failed so we don't double-prefix
-               ;; "Failed to spawn worker: " when re-signaling below.
-               (base-message (if (typep e 'worker-spawn-failed)
-                                 (worker-spawn-failed-message e)
-                                 (princ-to-string e))))
-          (when socket
-            (ignore-errors (usocket:socket-close socket)))
-          (when process
-            (ignore-errors
-              (when (sb-ext:process-alive-p process)
-                (sb-ext:process-kill process 15)
-                (sleep 0.5)
-                (when (sb-ext:process-alive-p process)
-                  (sb-ext:process-kill process 9)))
-              (sb-ext:process-close process)))
-          (apply #'log-event :warn "worker.spawn.failed"
-                 "id" id
-                 "error" base-message
-                 (when (plusp (length child-stderr))
-                   (list "child_stderr" child-stderr)))
-          (let ((enriched (if (plusp (length child-stderr))
-                              (format nil "~A; child stderr: ~A"
-                                      base-message child-stderr)
-                              base-message)))
-            (error 'worker-spawn-failed :message enriched)))))))
+        (let ((message (if (typep e 'worker-spawn-failed)
+                           (worker-spawn-failed-message e)
+                           (princ-to-string e)))
+              (excerpt (with-lock-held ((worker-diagnostic-lock worker))
+                         (let ((buffer (worker-startup-stderr worker)))
+                           (when (and buffer (plusp (length buffer)))
+                             (copy-seq buffer))))))
+          ;; The reader has already forwarded the child's diagnostics once.
+          (log-event :warn "worker.spawn.failed" "id" (worker-id worker) "error" message)
+          (error 'worker-spawn-failed
+                 :message (format nil "~A~@[; child stderr: ~A~]" message excerpt)))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Public API — RPC
@@ -831,6 +885,38 @@ message so callers can see what actually went wrong in the child."
         ((equal reason "timeout") :timeout)
         (t :crashed)))
 
+(defvar *monitor-stderr* (make-hash-table :test 'eq :weakness :key)
+  "Bounded excerpts for crashes detected by the monitor or an RPC. Keyed by the
+exact reset event so releasing a session also retires its diagnostics, even
+when the session id is reused. Neither the worker nor its output enters the notice.")
+
+(defvar *monitor-stderr-lock* (make-lock "worker-monitor-stderr")
+  "Publish a crash diagnosis together with its event, before a claimant can read it.")
+
+(defun take-monitor-stderr (events session-id)
+  "Take the latest available crash excerpt for this session's claimed EVENTS."
+  (with-lock-held (*monitor-stderr-lock*)
+    (let ((latest nil))
+      (dolist (event events latest)
+        (when (and (equal session-id (cl-mcp/src/reset-events:reset-event-session-id event))
+                   (eq :delivered (cl-mcp/src/reset-events:reset-event-status event)))
+          (let ((text (gethash event *monitor-stderr*)))
+            (when text
+              (setf latest text)
+              (remhash event *monitor-stderr*))))))))
+
+(defun %refresh-monitor-stderr (worker)
+  "Attach late stderr to a pending crash after the reader has finished.
+Keep raw text out of the ledger and never republish a claimed excerpt."
+  (when (eq :crashed (termination-cause worker))
+    (with-lock-held (*monitor-stderr-lock*)
+      (let* ((tag (with-lock-held ((worker-diagnostic-lock worker))
+                    (worker-diagnostic worker)))
+             (event (amend-pending-crash-diagnostic worker tag)))
+        (when event
+          (let ((text (worker-crash-stderr worker (worker-session-id worker))))
+            (when text (setf (gethash event *monitor-stderr*) text))))))))
+
 (defun record-worker-termination (worker cause &key reason (owed nil owed-p))
   "Record in the reset ledger (src/reset-events.lisp) that WORKER ended for
 CAUSE, with its session and exit details, and return the event.  The first
@@ -839,16 +925,27 @@ records it before signalling the process.
 
 OWED defaults to whether WORKER is still bound to a session: only a bound
 worker held a session's state, and only its end is owed to anyone."
-  (record-termination worker cause
-                      :worker-id (worker-id worker)
-                      :session-id (worker-session-id worker)
-                      :owed (if owed-p owed (eq :bound (worker-state worker)))
-                      :reason reason
-                      :diagnostic (when (eq cause :crashed)
-                                    (with-lock-held ((worker-diagnostic-lock worker))
-                                      (worker-diagnostic worker)))
-                      :exit-status (worker-last-exit-status worker)
-                      :exit-code (worker-last-exit-code worker)))
+  (let ((bound (if owed-p owed (eq :bound (worker-state worker))))
+        (session (worker-session-id worker)))
+    (flet ((record-end ()
+             (record-termination worker cause
+                                 :worker-id (worker-id worker)
+                                 :session-id session :owed bound :reason reason
+                                 :diagnostic (when (eq cause :crashed)
+                                               (with-lock-held ((worker-diagnostic-lock worker))
+                                                 (worker-diagnostic worker)))
+                                 :exit-status (worker-last-exit-status worker)
+                                 :exit-code (worker-last-exit-code worker))))
+      (if (and bound session (eq cause :crashed))
+          ;; A pool RPC (root synchronization or init) can observe the same
+          ;; transport errors as a tool RPC, but has no tool response of its
+          ;; own. Save the excerpt with the event for whichever call claims it.
+          (with-lock-held (*monitor-stderr-lock*)
+            (multiple-value-bind (event new-p) (record-end)
+              (let ((text (and new-p (worker-crash-stderr worker session))))
+                (when text (setf (gethash event *monitor-stderr*) text)))
+              (values event new-p)))
+          (record-end)))))
 
 (defun %await-process-exit (process seconds)
   "Wait up to SECONDS for PROCESS to stop running.  Return true once it has;
@@ -896,16 +993,16 @@ SHUTDOWN-POOL waits for."
       (ignore-errors (sb-ext:process-close process)))))
 
 (defun %await-crash-diagnostic (worker reason)
-  "Allow one second for exit and stderr on unexpected EOF or a dead process.
-An intentional stop is recorded before signalling the child. Skip the wait in
-that case, and stop waiting if a decision arrives while the stream lock is held."
+  "Allow one second for exit and stderr on EOF, stream error or a dead process.
+An intentional stop ends the wait. A crash recorded by the health monitor
+can still have unread stderr when the RPC notices the broken connection."
   (let ((process (worker-process-info worker))
         (drain (worker-stderr-thread worker)))
     (when (and process drain (eq :crashed (%termination-cause-of-reason reason))
-               (or (equal reason "eof")
+               (or (member reason '("eof" "stream-error") :test #'equal)
                    (not (ignore-errors (sb-ext:process-alive-p process)))))
       (loop with deadline = (+ (get-internal-real-time) internal-time-units-per-second)
-            until (or (termination-cause worker)
+            until (or (not (member (termination-cause worker) '(nil :crashed)))
                       (and (not (bt:thread-alive-p drain))
                            (not (ignore-errors (sb-ext:process-alive-p process))))
                       (>= (get-internal-real-time) deadline))
@@ -918,6 +1015,10 @@ Process reaping (waitpid) is deferred to a background thread to
 avoid blocking the caller, which typically holds stream-lock.
 Returns nothing."
   (%await-crash-diagnostic worker reason)
+  ;; The monitor may already have recorded this death. Attach the final
+  ;; diagnosis before the RPC replaces its process-died reason and claims
+  ;; the reset. Recording the same termination again leaves it unchanged.
+  (%refresh-monitor-stderr worker)
   ;; The reset ledger copies the status, even when process information is
   ;; unavailable. Record both status and reason before publishing the death.
   (let ((process (worker-process-info worker))
@@ -1254,6 +1355,10 @@ without marking the worker as crashed."
                                        (format nil "protocol-error: ~A" e))
                  (error 'worker-crashed :worker worker
                         :reason (format nil "protocol-error: ~A" e))))))
+      ;; Retire diagnostics on a reply, including an RPC error. Between replies
+      ;; the worker may die while idle, before our next write detects the loss.
+      (with-lock-held ((worker-diagnostic-lock worker))
+        (setf (worker-stderr-lines worker) nil))
       ;; The worker answered.  Whether that answer is published is the
       ;; caller's to decide, with the stream still held, and outside the
       ;; HANDLER-CASE above, which would take a refusal for a protocol
@@ -1357,6 +1462,7 @@ Robust against already-dead processes."
           (when (bt:thread-alive-p th)
             (ignore-errors (bt:destroy-thread th)))
           (setf (worker-stderr-thread worker) nil)))
+      (%refresh-monitor-stderr worker)
       (ignore-errors (sb-ext:process-close process)))
     (log-event :info "worker.killed"
                "id" (worker-id worker)

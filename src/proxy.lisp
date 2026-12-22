@@ -128,6 +128,7 @@ null an inline call would never have sent."
     ("CL-MCP/SRC/WORKER-CLIENT" . "WORKER-RPC")
     ("CL-MCP/SRC/WORKER-CLIENT" . "WORKER-CRASHED")
     ("CL-MCP/SRC/WORKER-CLIENT" . "WORKER-CRASHED-REASON")
+    ("CL-MCP/SRC/WORKER-CLIENT" . "TAKE-MONITOR-STDERR")
     ("CL-MCP/SRC/WORKER-CLIENT" . "RPC-NOT-SENT")
     ("CL-MCP/SRC/WORKER-CLIENT" . "RPC-NOT-SENT-REASON")
     ("CL-MCP/SRC/WORKER-CLIENT" . "RPC-ANSWER-WITHDRAWN")
@@ -369,6 +370,16 @@ request that may have run must not be sent again blindly."
               (format nil "~A ~A" (gethash "text" item) sentence))))
     result))
 
+(defun %with-worker-stderr (result tail)
+  "Keep worker diagnostics separate from the reset notice and retry guidance."
+  (when tail
+    (setf (gethash "content" result)
+          (concatenate 'vector (gethash "content" result)
+                       (text-content
+                        (format nil "Recent worker stderr (may include delayed output):~%~A"
+                                tail)))))
+  result)
+
 (defun %proxy-error-result (text outcome &key events note worker-in-place)
   "Return an error result saying TEXT and then telling EVENTS, when there are
 any (RESET-NOTICE, with WORKER-IN-PLACE), marked with OUTCOME as its
@@ -380,6 +391,12 @@ sentence.  With TEXT NIL, the notice is the whole message."
          (message (format nil "~@[~A~]~:[~; ~]~@[~A~]"
                           text (and text notice) notice))
          (result (make-ht "content" (text-content message) "isError" t)))
+    ;; A crash during the call and one reported by the pool share a single
+    ;; delivery path. Only the response claiming the reset gets its excerpt.
+    (when (and events *current-session-id*)
+      (%with-worker-stderr
+       result (uiop:symbol-call :cl-mcp/src/worker-client :take-monitor-stderr
+                                events *current-session-id*)))
     (if (eq outcome :completed)
         (progn (setf (gethash "execution_status" result) "completed")
                result)
@@ -460,8 +477,7 @@ told here, once."
               (fail "Worker RPC timed out: the worker did not answer within its deadline, so the proxy stopped waiting for it and is stopping it."
                     :execution-unknown))
              (event
-              (fail (format nil "The worker running this request ~A."
-                            (describe-end))
+              (fail (format nil "The worker running this request ~A." (describe-end))
                     :execution-unknown))
              (t
               (fail (format nil "The worker running this request stopped unexpectedly~@[ (~A)~]."

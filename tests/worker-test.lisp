@@ -1609,6 +1609,76 @@ before its death is recorded."
       (cl-mcp/src/worker-client:kill-worker worker)
       (cl-mcp/src/reset-events:discard-session-resets session))))
 
+(deftest monitor-refresh-keeps-recorded-exhaustion
+  (loop for (line phrase reason)
+          in '(("Control stack exhausted, fault: 0x1" "control stack exhaustion" "process-died")
+               ("Heap exhausted, game over." "heap exhaustion" "stream-error"))
+        do (let* ((session "monitor-expiring-tag")
+                  (worker (cl-mcp/src/worker-client:make-worker
+                           :id -48 :state :bound :session-id session
+                           :last-crash-reason reason))
+                  (remaining (cl-mcp/src/worker-client::%observe-stderr-line worker line 0)))
+             (unwind-protect
+                  (progn
+                    (cl-mcp/src/worker-client:record-worker-termination
+                     worker :crashed :reason reason)
+                    ;; Noise ages the reader's tag out after the death was recorded.
+                    (loop repeat 21
+                          do (setf remaining (cl-mcp/src/worker-client::%observe-stderr-line
+                                              worker "debugger noise" remaining)))
+                    (ok (null (cl-mcp/src/worker-client::worker-diagnostic worker)))
+                    (cl-mcp/src/worker-client::%remember-stderr-line worker "late marker")
+                    (cl-mcp/src/worker-client::%refresh-monitor-stderr worker)
+                    (let ((events (cl-mcp/src/reset-events:claim-session-resets session)))
+                      (ok (search phrase (cl-mcp/src/proxy:reset-notice events)))
+                      (ok (equal "late marker"
+                                 (cl-mcp/src/worker-client:take-monitor-stderr events session)))))
+               (cl-mcp/src/reset-events:discard-session-resets session)))))
+
+(defclass monitor-first-input (sb-gray:fundamental-character-input-stream)
+  ((worker :initarg :worker)
+   (stream-error-p :initarg :stream-error-p)))
+
+(defmethod sb-gray:stream-read-char ((stream monitor-first-input))
+  ;; The request is on the wire. The monitor observes process exit before
+  ;; the RPC learns of the broken connection or the reader drains stderr.
+  (with-slots (worker stream-error-p) stream
+    (sb-ext:process-wait (cl-mcp/src/worker-client:worker-process-info worker))
+    (setf (cl-mcp/src/worker-client::worker-last-crash-reason worker) "process-died")
+    (cl-mcp/src/worker-client:record-worker-termination worker :crashed :reason "process-died")
+    (setf (cl-mcp/src/worker-client:worker-state worker) :crashed)
+    (%start-quiet-drain worker)
+    (if stream-error-p (error 'stream-error :stream stream) :eof)))
+
+(deftest worker-rpc-drains-stderr-after-monitor-records-crash
+  (cl-mcp/src/proxy::%ensure-cached-bindings)
+  (dolist (stream-error-p '(nil t))
+    (let* ((script "(sleep 0.25; echo 'Heap exhausted, game over.' >&2; printf final-line >&2) &
+exit 1")
+           (worker (%make-process-worker -49 script))
+           (session (cl-mcp/src/worker-client:worker-session-id worker))
+           (sent (make-string-output-stream))
+           (input (make-instance 'monitor-first-input
+                                 :worker worker :stream-error-p stream-error-p))
+           (cl-mcp/src/proxy::*current-session-id* session)
+           (cl-mcp/src/proxy::%cached-get-or-assign%
+             (lambda (id) (declare (ignore id)) worker)))
+      (declare (ignorable cl-mcp/src/proxy::%cached-get-or-assign%))
+      (unwind-protect
+           (progn
+             (setf (cl-mcp/src/worker-client::worker-stream worker)
+                   (make-two-way-stream input sent))
+             (let* ((reply (cl-mcp/src/proxy:proxy-to-worker "monitor-first" "worker/ping" nil))
+                    (items (gethash "content" reply)))
+               (ok (search "worker/ping" (get-output-stream-string sent)))
+               (ok (equal "execution-unknown" (gethash "execution_status" reply)))
+               (ok (search "SBCL reported heap exhaustion" (gethash "text" (aref items 0))))
+               (ok (and (= 2 (length items))
+                        (search "final-line" (gethash "text" (aref items 1)))))
+               (ok (null (cl-mcp/src/reset-events:claim-session-resets session)))))
+        (cl-mcp/src/worker-client:kill-worker worker)
+        (cl-mcp/src/reset-events:discard-session-resets session)))))
+
 (deftest worker-crash-diagnostic-after-eof
   (let ((text (%observe-worker-eof
                "sleep 0.2; echo 'Heap exhausted, game over.' >&2; exit 1")))
@@ -1635,12 +1705,407 @@ before its death is recorded."
         (cl-mcp/src/reset-events:discard-session-resets session)))))
 
 (deftest worker-planned-stops-skip-diagnostic-wait
-  (dolist (cause '(:cancelled :killed :released :shutdown))
+  (dolist (cause (remove :crashed cl-mcp/src/reset-events:*termination-causes*))
     (multiple-value-bind (text seconds)
         (%observe-worker-eof "echo 'Heap exhausted, game over.' >&2; exec sleep 10" cause)
       (ok (< seconds 0.8) (format nil "~S took ~F seconds" cause seconds))
       (ok (not (search "heap exhaustion" text)))
       (ok (not (search "stopped unexpectedly" text))))))
+
+(defun %call-with-worker-launcher (script thunk)
+  "Run THUNK with SCRIPT in front of the real worker and capture its log."
+  (let* ((*project-root* (asdf:system-source-directory :cl-mcp))
+         (path (format nil "tests/tmp/worker-launch-~D-~D.sh" (sb-posix:getpid) (random 999999)))
+         (file (namestring (merge-pathnames path *project-root*)))
+         (program (if (cl-mcp/src/worker-client::%roswell-p)
+                      (cl-mcp/src/worker-client::%find-ros-path)
+                      (cl-mcp/src/worker-client::%find-sbcl-path)))
+         (log (make-string-output-stream))
+         (cl-mcp/src/log:*log-stream* log)
+         (bt:*default-special-bindings*
+           (acons 'cl-mcp/src/log:*log-stream* (list 'quote log) bt:*default-special-bindings*))
+         (cl-mcp/src/worker-client::*cached-ros-path* file)
+         (cl-mcp/src/worker-client::*cached-sbcl-path* file))
+    (unwind-protect
+         (progn
+           (fs-write-file path (format nil "#!/bin/sh~%~A~%exec ~A \"$@\"~%"
+                                       script (uiop:escape-sh-token program)))
+           (sb-posix:chmod file #o700)
+           (funcall thunk)
+           (get-output-stream-string log))
+      (ignore-errors (delete-file file)))))
+
+(deftest worker-drains-stderr-before-handshake
+  ;; More than a pipeful must pass before the launcher can even exec SBCL.
+  (let ((output
+          (%call-with-worker-launcher
+           "i=0
+while [ $i -lt 2048 ]; do
+  printf '%0127d\\n' $i >&2
+  i=$((i+1))
+done
+echo pre-handshake-marker >&2"
+           (lambda ()
+             (let* ((worker (cl-mcp/src/worker-client:spawn-worker))
+                    (params (make-hash-table :test 'equal))
+                    (reader (cl-mcp/src/worker-client::worker-stderr-thread worker)))
+               (unwind-protect
+                    (progn
+                      (ok (null (cl-mcp/src/worker-client::worker-startup-stderr worker)))
+                      (setf (gethash "code" params) "(+ 20 22)")
+                      (let ((reply (cl-mcp/src/worker-client:worker-rpc
+                                    worker "worker/eval" params :timeout 10)))
+                        (ok (search "42" (gethash "text" (aref (gethash "content" reply) 0))))))
+                 (cl-mcp/src/worker-client:kill-worker worker))
+               (ok (not (bt:thread-alive-p reader))))))))
+    (ok (= 1 (%occurrences "pre-handshake-marker" output)))))
+
+(deftest worker-crash-returns-only-the-owning-call-stderr
+  (%call-with-worker-launcher
+   "echo startup-only >&2"
+   (lambda ()
+     (cl-mcp/src/proxy::%ensure-cached-bindings)
+     (let* ((session "worker-stderr-test")
+            (worker (cl-mcp/src/worker-client:spawn-worker))
+            (params (make-hash-table :test 'equal))
+            (cl-mcp/src/proxy::*current-session-id* session)
+            (cl-mcp/src/proxy::%cached-get-or-assign%
+              (lambda (id) (declare (ignore id)) worker)))
+       (declare (ignorable cl-mcp/src/proxy::%cached-get-or-assign%))
+       (unwind-protect
+            (progn
+              (setf (cl-mcp/src/worker-client:worker-session-id worker) session
+                    (cl-mcp/src/worker-client:worker-state worker) :bound
+                    (gethash "code" params)
+                    "(let ((s (sb-sys:make-fd-stream 2 :output t :auto-close nil)))
+                       (write-line \"old-marker\" s)
+                       (dotimes (i 30) (format s \"diagnostic line ~D~%\" i))
+                       (write-line \"Authorization: Bearer secret-value\" s)
+                       (write-line \"API_KEY=bad-value\" s)
+                       (write-line \"Component \\\"runtime-only\\\" not found\" s)
+                       (write-line (uiop:getenv \"MCP_WORKER_SECRET\") s)
+                       (write-string \"GX10-REPRO-WORKER-STDERR-20261019-RohTgWI5\" s)
+                       (finish-output s)
+                       (sb-ext:exit :code 73 :abort t))")
+              (let* ((reply (cl-mcp/src/proxy:proxy-to-worker "stderr" "worker/eval" params))
+                     (content (gethash "content" reply))
+                     (text (gethash "text" (aref content 0)))
+                     (tail (and (= 2 (length content)) (gethash "text" (aref content 1)))))
+                (ok (gethash "isError" reply))
+                (ok (equal "execution-unknown" (gethash "execution_status" reply)))
+                (ok (search "exit code 73" text) text)
+                (ok (search "load-system" text))
+                (ok (not (search "GX10" text)))
+                (ok (and tail (search "GX10-REPRO-WORKER-STDERR-20261019-RohTgWI5" tail)))
+                (ok (and tail (search "diagnostic line 29" tail)))
+                (when tail
+                  (ok (< (length tail) 4200))
+                  (dolist (excluded '("startup-only" "old-marker" "secret-value" "bad-value"
+                                      "runtime-only"))
+                    (ok (not (search excluded tail))))
+                  (ok (not (cl-ppcre:scan "[a-fA-F0-9]{64}" tail)))))
+              (ok (null (cl-mcp/src/worker-client:worker-crash-stderr worker "other-session")))
+              ;; A direct crash must consume the saved excerpt as well.
+              (let ((event (cl-mcp/src/reset-events:worker-termination worker)))
+                (ok (null (cl-mcp/src/worker-client:take-monitor-stderr (list event) session))))
+              (ok (null (cl-mcp/src/reset-events:claim-session-resets session))))
+         (cl-mcp/src/worker-client:kill-worker worker)
+         (cl-mcp/src/reset-events:discard-session-resets session))))))
+
+(deftest failed-worker-startup-drains-once
+  (dolist (mode '(:exit :timeout :cancel))
+    (let ((cl-mcp/src/worker-client::*worker-startup-timeout* (if (eq mode :cancel) 5 1))
+          (before (bt:all-threads)))
+      (let ((output
+              (%call-with-worker-launcher
+               (format nil "echo startup-diagnostic $$ >&2~%echo API_KEY=bad-value >&2~%~A"
+                       (if (eq mode :exit) "exit 1" "exec sleep 10"))
+               (lambda ()
+                 (if (eq mode :cancel)
+                     (let ((timer (sb-ext:make-timer (lambda () (throw 'cancel :cancelled))
+                                                     :thread (bt:current-thread))))
+                       (ok (eq :cancelled
+                               (catch 'cancel
+                                 (unwind-protect
+                                      (progn
+                                        (sb-ext:schedule-timer timer 1)
+                                        (cl-mcp/src/worker-client:spawn-worker))
+                                   (sb-ext:unschedule-timer timer))))))
+                     (let ((message
+                             (handler-case (cl-mcp/src/worker-client:spawn-worker)
+                               (worker-spawn-failed (c) (princ-to-string c)))))
+                       (ok (search "startup-diagnostic" message))
+                       (ok (not (search "bad-value" message)))
+                       (ok (search (if (eq mode :timeout) "timed out" "closed stdout")
+                                   message))))))))
+        (ok (= 1 (%occurrences "startup-diagnostic" output)))
+        (ok (not (search "bad-value" output)))
+        (let* ((marker "startup-diagnostic ")
+               (pos (search marker output))
+               (pid (and pos (parse-integer output :start (+ pos (length marker))
+                                                   :junk-allowed t))))
+          (ok (and pid (handler-case (progn (sb-posix:kill pid 0) nil)
+                         (sb-posix:syscall-error (e)
+                           (= sb-posix:esrch (sb-posix:syscall-errno e)))))))
+        (ok (not (find-if (lambda (thread)
+                            (uiop:string-prefix-p "worker-stderr-" (or (bt:thread-name thread) "")))
+                          (set-difference (bt:all-threads) before))))))))
+
+(deftest worker-stderr-excerpt-skips-oversize-lines-and-credentials
+  (let* ((worker (cl-mcp/src/worker-client:make-worker))
+         (log (make-string-output-stream))
+         (cl-mcp/src/log:*log-stream* log)
+         (input (format nil "~5000@A~%~A~%~A~%~A~%~A~%~A~%last line"
+                        "oversize-fragment"
+                        "Authorization: Bearer example" "password: example"
+                        "https://user:example@host" "sk-example12345678901234567890"
+                        (make-string 4096 :initial-element #\!))))
+    (cl-mcp/src/worker-client::%drain-worker-stderr worker (make-string-input-stream input))
+    (ok (equal "last line" (cl-mcp/src/worker-client::%stderr-excerpt worker)))
+    (let ((output (get-output-stream-string log)))
+      (ok (not (search "oversize-fragment" output)))
+      (ok (not (search "example" output)))
+      (ok (= 1 (%occurrences "last line" output))))))
+
+(defun %failed-startup-message (script)
+  "Return the startup error and the captured server log for SCRIPT."
+  (let* ((message nil)
+         (log (%call-with-worker-launcher
+               script
+               (lambda ()
+                 (handler-case
+                     (cl-mcp/src/worker-client:kill-worker (cl-mcp/src/worker-client:spawn-worker))
+                   (worker-spawn-failed (c)
+                     (setf message (cl-mcp/src/worker-client::worker-spawn-failed-message c))))))))
+    (values (or message (error "Expected worker startup to fail")) log)))
+
+(deftest worker-startup-reports-missing-asdf-component
+  (let* ((name (format nil "cl-mcp-missing-startup-~D" (random #xffffffff)))
+         (message
+           (%failed-startup-message
+            (format nil "exec ~A --noinform --no-sysinit --no-userinit --non-interactive ~
+                         --eval '(require :asdf)' --eval '(asdf:load-system ~S)'"
+                    (uiop:escape-sh-token (uiop:native-namestring sb-ext:*runtime-pathname*))
+                    name))))
+    (ok (search "MISSING-COMPONENT" message :test #'char-equal) message)
+    (ok (search (format nil "Component ~S not found" name) message :test #'char-equal)
+        message)))
+
+(deftest worker-startup-keeps-the-cause-through-noisy-output
+  (dolist (cause '("Unhandled CONDITION in thread #<THREAD {123}>:
+Component \"missing\" not found"
+                   "{\"event\":\"worker.fatal\",\"error\":\"missing definition\"}"))
+    (let* ((noise "i=0; while [ $i -lt 100 ]; do
+  echo \"frame $i of a long backtrace filling the diagnostic buffer\" >&2
+  i=$((i+1))
+done")
+           (message
+             (%failed-startup-message
+              (format nil "~A~%printf '%s\\n' ~A >&2~%echo 'API_KEY=bad-value' >&2~%~A~%exit 1"
+                      noise (uiop:escape-sh-token cause) noise)))
+           (prefix "child stderr: ")
+           (start (search prefix message)))
+      (ok (search cause message))
+      (ok (not (search "bad-value" message)))
+      (ok (and start (<= (- (length message) start (length prefix)) 4096))))))
+
+(deftest worker-fatal-hides-json-escaped-credentials
+  (dolist (error-text '("bad {\"password\":\"hidden value\"}"
+                        "bad {\"secret_key\":\"hidden; still hidden\"}"
+                        "bad {\"Authorization\":\"Basic hidden\"}"))
+    (let ((line (format nil "{\"event\":\"worker.fatal\",\"error\":~S}" error-text)))
+      ;; A truncated record cannot be decoded. The raw filter still sees
+      ;; the escaped quote between the field name and the colon.
+      (let ((cut (cl-mcp/src/worker-client::%bounded-stderr-line
+                  (subseq line 0 (- (length line) 2)) nil t)))
+        (ok (search "[redacted]" cut))
+        (ok (not (search "hidden" cut))))
+      (multiple-value-bind (message log)
+          (%failed-startup-message
+           (format nil "printf '%s\\n' ~A >&2~%exit 1" (uiop:escape-sh-token line)))
+        (let* ((start (position #\{ message))
+               (obj (and start (ignore-errors
+                                 (cl-mcp/src/utils/sanitize:decode-json-text
+                                  (subseq message start))))))
+          (ok (and obj (equal "worker.fatal" (gethash "event" obj))))
+          (ok (and obj (search "[redacted]" (gethash "error" obj)))))
+        (dolist (text (list message log))
+          (ok (search "worker.fatal" text))
+          (ok (search "bad" text))
+          (ok (search "[redacted]" text))
+          (ok (not (search "hidden" text))))))))
+
+(deftest worker-stderr-hides-unquoted-credential-tails
+  (multiple-value-bind (message log)
+      (%failed-startup-message
+       "echo 'password: correct horse battery' >&2
+echo 'DB_PASSWORD=abc;def,ghi' >&2
+echo 'missing dependency' >&2
+exit 1")
+    (dolist (text (list message log))
+      (ok (search "password: [redacted]" text))
+      (ok (search "missing dependency" text))
+      (ok (not (search "horse" text)))
+      (ok (not (search "battery" text)))
+      (ok (not (search ";def" text)))
+      (ok (not (search ",ghi" text))))
+    (ok (search "DB_PASSWORD=[redacted]" log))))
+
+(deftest worker-startup-redacts-compound-credential-names
+  (multiple-value-bind (message log)
+      (%failed-startup-message
+       "echo 'SECRET_KEY=hidden-plain' >&2
+echo 'export SECRET_KEY=hidden-export' >&2
+echo '+ SECRET_KEY=hidden-trace' >&2
+echo 'secret_key: hidden-yaml' >&2
+echo 'config: {\"service_token_value\":\"hidden json\"}' >&2
+echo 'Component cl-tokenizer missing' >&2
+exit 1")
+    (dolist (text (list message log))
+      (ok (search "Component cl-tokenizer missing" text))
+      (ok (not (search "hidden" text))))
+    (ok (not (search "SECRET_KEY=" message)))
+    (ok (search "secret_key: [redacted]" message))
+    (ok (search "SECRET_KEY=[redacted]" log))))
+
+(deftest worker-stderr-redacts-values-and-keeps-component-names
+  (let* ((name "Component \"cl-tokenizer\" not found")
+         (path "/qlot/dists/0123456789abcdef0123456789abcdef01234567/password-manager")
+         (script (format nil "echo '~A' >&2~%echo '~A' >&2~%~
+                              echo \"startup prefix $MCP_WORKER_SECRET suffix\" >&2~%~
+                              echo 'auth failed: Authorization: Bearer hidden-bearer' >&2~%~
+                              echo 'bad setting token=hidden-token' >&2~%~
+                              echo 'bad input {\"password\":\"hidden value\"}' >&2~%exit 1"
+                         name path)))
+    (multiple-value-bind (message output) (%failed-startup-message script)
+      (dolist (text (list message output))
+        (dolist (expected (list name path "startup prefix [redacted] suffix" "auth failed:"
+                                "bad setting" "bad input"))
+          (ok (search expected text) expected))
+        (ok (not (search "hidden" text)))))))
+
+(deftest worker-stderr-long-fatal-keeps-prefix-without-splitting-a-secret
+  (multiple-value-bind (message log)
+      (%failed-startup-message
+       "printf '{\"event\":\"worker.fatal\",\"error\":\"compile failed: ' >&2
+printf '%04020d' 0 >&2
+printf '%s end\"}\\n' \"$MCP_WORKER_SECRET\" >&2
+exit 1")
+    (dolist (text (list message log))
+      (ok (search "compile failed:" text))
+      (ok (search "[truncated]" text))
+      (ok (not (cl-ppcre:scan "0{4020}[a-f0-9]+" text)))))
+  (let ((text (%observe-worker-eof
+               "printf 'Heap exhausted during garbage collection: %05000d' 0 >&2; exit 1")))
+    (ok (search "SBCL reported heap exhaustion" text))))
+
+(deftest worker-stderr-between-replies-survives-a-failed-send
+  (let* ((session "stderr-between")
+         (stream (make-two-way-stream
+                  (make-string-input-stream (format nil "{\"id\":1,\"result\":{}}~%"))
+                  (make-string-output-stream)))
+         (worker (cl-mcp/src/worker-client:make-worker :id -41 :state :bound
+                                                       :session-id session :stream stream)))
+    (unwind-protect
+         (progn
+           (cl-mcp/src/worker-client::%remember-stderr-line worker "completed request")
+           (cl-mcp/src/worker-client:worker-rpc worker "worker/ping" nil)
+           (cl-mcp/src/worker-client::%remember-stderr-line worker "idle failure")
+           (handler-case (cl-mcp/src/worker-client:worker-rpc worker "worker/ping" nil)
+             (cl-mcp/src/worker-client:worker-crashed () nil))
+           (ok (equal "idle failure"
+                      (cl-mcp/src/worker-client:worker-crash-stderr worker session)))
+           (ok (null (cl-mcp/src/worker-client:worker-crash-stderr worker "someone-else"))))
+      (close stream)
+      (cl-mcp/src/reset-events:discard-session-resets session))))
+
+(deftest worker-stderr-between-replies-survives-monitor-replacement
+  (cl-mcp/src/proxy::%ensure-cached-bindings)
+  (let* ((session "stderr-monitor")
+         (worker (cl-mcp/src/worker-client:make-worker :id -42 :state :bound :session-id session))
+         (replacement (cl-mcp/src/worker-client:make-worker :id -43 :state :bound
+                                                            :session-id session))
+         (cl-mcp/src/proxy::*current-session-id* session)
+         (cl-mcp/src/proxy::%cached-get-or-assign%
+           (lambda (id) (declare (ignore id)) replacement)))
+    (declare (ignorable cl-mcp/src/proxy::%cached-get-or-assign%))
+    (unwind-protect
+         (progn
+           (cl-mcp/src/worker-client::%remember-stderr-line worker "idle process failure")
+           (cl-mcp/src/worker-client:record-worker-termination worker :crashed
+                                                               :reason "process-died")
+           (let* ((reply (cl-mcp/src/proxy:proxy-to-worker "idle" "worker/ping" nil))
+                  (content (gethash "content" reply)))
+             (ok (equal "not-executed" (gethash "execution_status" reply)))
+             (ok (not (search "idle process failure" (gethash "text" (aref content 0)))))
+             (ok (and (= 2 (length content))
+                      (search "idle process failure" (gethash "text" (aref content 1))))))
+           (ok (null (cl-mcp/src/reset-events:claim-session-resets session))))
+      (cl-mcp/src/reset-events:discard-session-resets session))))
+
+(deftest worker-stream-error-waits-for-final-unterminated-line
+  (let* ((worker (%make-process-worker -44 "printf 'final diagnostic' >&2; sleep 0.2; exit 1"))
+         (session (cl-mcp/src/worker-client:worker-session-id worker)))
+    (unwind-protect
+         (progn
+           (%start-quiet-drain worker)
+           (cl-mcp/src/worker-client::%mark-worker-crashed worker "stream-error")
+           (ok (equal "final diagnostic"
+                      (cl-mcp/src/worker-client:worker-crash-stderr worker session)))
+           (let ((events (cl-mcp/src/reset-events:claim-session-resets session)))
+             (ok (equal "final diagnostic"
+                        (cl-mcp/src/worker-client:take-monitor-stderr events session)))
+             (ok (null (cl-mcp/src/worker-client:take-monitor-stderr events session)))))
+      (cl-mcp/src/worker-client:kill-worker worker)
+      (cl-mcp/src/reset-events:discard-session-resets session))))
+
+(deftest worker-stderr-masking-cannot-pull-a-split-secret-into-view
+  (let* ((key (make-string 64 :initial-element #\f))
+         (worker (cl-mcp/src/worker-client:make-worker))
+         (log (make-string-output-stream))
+         (cl-mcp/src/log:*log-stream* log)
+         (line (format nil "diagnosis: Bearer ~A ~A~A"
+                       (make-string 300 :initial-element #\x)
+                       (make-string 3880 :initial-element #\z) key)))
+    (cl-mcp/src/worker-client::%drain-worker-stderr worker (make-string-input-stream line) key)
+    (let ((text (get-output-stream-string log)))
+      (ok (search "diagnosis" text))
+      (ok (search "[truncated]" text))
+      (ok (not (search "ffff" text)))))
+  ;; The first mask shortens the line enough to expose the end of the
+  ;; lookahead buffer. Only a few token characters fit in that buffer.
+  (let* ((worker (cl-mcp/src/worker-client:make-worker :session-id "cut"))
+         (log (make-string-output-stream))
+         (cl-mcp/src/log:*log-stream* log)
+         (start (format nil "diagnosis: Bearer ~A " (make-string 300 :initial-element #\x)))
+         (line (format nil "~A~A ghp_abcdef0123456789"
+                       start (make-string (- 4224 (length start) 10) :initial-element #\z))))
+    (cl-mcp/src/worker-client::%drain-worker-stderr worker (make-string-input-stream line))
+    (dolist (text (list (get-output-stream-string log)
+                        (cl-mcp/src/worker-client::%stderr-excerpt worker)))
+      (ok (search "diagnosis" text))
+      (ok (search "[truncated]" text))
+      (ok (not (search "ghp_" text))))))
+
+(deftest monitor-stderr-is-scoped-to-the-claimed-event
+  (let ((session "reused-stderr-session"))
+    (flet ((crash (id marker)
+             (let ((worker (cl-mcp/src/worker-client:make-worker :id id :state :bound
+                                                                  :session-id session)))
+               (cl-mcp/src/worker-client::%remember-stderr-line worker marker)
+               (cl-mcp/src/worker-client:record-worker-termination worker :crashed
+                                                                   :reason "process-died"))))
+      (unwind-protect
+           (progn
+             (crash -46 "discarded")
+             (let ((discarded (cl-mcp/src/reset-events:discard-session-resets session)))
+               (crash -47 "new")
+               (let ((claimed (cl-mcp/src/reset-events:claim-session-resets session)))
+                 (ok (null (cl-mcp/src/worker-client:take-monitor-stderr discarded session)))
+                 (ok (null (cl-mcp/src/worker-client:take-monitor-stderr claimed "different")))
+                 (ok (equal "new" (cl-mcp/src/worker-client:take-monitor-stderr claimed session)))
+                 (ok (null (cl-mcp/src/worker-client:take-monitor-stderr claimed session))))))
+        (cl-mcp/src/reset-events:discard-session-resets session)))))
 
 (deftest spawn-worker-includes-child-stderr-in-error
   (testing "spawn-worker surfaces child stderr in WORKER-SPAWN-FAILED message"

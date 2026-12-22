@@ -1406,6 +1406,63 @@ in the cleanup form regardless of success or failure."
 ;;; Health monitor test (Issue #3, Critical)
 ;;; ---------------------------------------------------------------------------
 
+(deftest monitor-keeps-idle-stderr-until-the-session-sees-the-reset
+  ;; Simulate a dead worker whose pipe only reaches EOF after process exit.
+  (let ((*current-session-id* "monitor-stderr"))
+    (with-pool ()
+      (let* ((script "exec 3<&0
+(read ready <&3; echo 'Heap exhausted, game over.' >&2; printf idle-marker >&2) & exit 1")
+             (process (sb-ext:run-program "/bin/sh" (list "-c" script)
+                                          :wait nil :input :stream :output nil :error :stream))
+             (sent (make-string-output-stream))
+             (worker (cl-mcp/src/worker-client:make-worker
+                      :id -45 :state :bound :session-id *current-session-id*
+                      :process-info process
+                      :stream (make-two-way-stream (make-string-input-stream "") sent)))
+             (params (%make-eval-params "(+ 1 1)")))
+        (unwind-protect
+             (progn
+               (cl-mcp/src/worker-client::%start-stderr-drain worker)
+               (sb-ext:process-wait process)
+               (bt:with-lock-held (cl-mcp/src/pool::*pool-lock*)
+                 (push worker cl-mcp/src/pool::*all-workers*)
+                 (setf (gethash *current-session-id* cl-mcp/src/pool::*affinity-map*) worker))
+               ;; Re-scan while the dead child still has a writer on its pipe.
+               (let* ((threads nil)
+                      (cl-mcp/src/pool::*start-pool-thread-function*
+                        (lambda (thunk name)
+                          (let ((thread (bt:make-thread thunk :name name)))
+                            (push thread threads)
+                            thread))))
+                 (declare (ignorable cl-mcp/src/pool::*start-pool-thread-function*))
+                 (loop repeat 5 do (cl-mcp/src/pool::%check-worker-health))
+                 (ok (= 1 (length threads)))
+                 ;; The reset and replacement reservation must be visible before
+                 ;; the last diagnostic is available. Only then release the writer.
+                 (ok (wait-until
+                      (lambda ()
+                        (bt:with-lock-held (cl-mcp/src/pool::*pool-lock*)
+                          (and (eq :crashed (cl-mcp/src/reset-events:termination-cause worker))
+                               (typep (gethash *current-session-id* cl-mcp/src/pool::*affinity-map*)
+                                      'cl-mcp/src/pool::worker-placeholder))))
+                      :timeout 0.5))
+                 (write-line "ready" (sb-ext:process-input process))
+                 (finish-output (sb-ext:process-input process))
+                 (let* ((reply (proxy-to-worker 1 "worker/eval" params))
+                        (content (gethash "content" reply)))
+                   (ok (equal "" (get-output-stream-string sent)))
+                   (ok (equal "not-executed" (gethash "execution_status" reply)))
+                   (ok (search "SBCL reported heap exhaustion" (gethash "text" (aref content 0))))
+                   (ok (and (= 2 (length content))
+                            (search "idle-marker" (gethash "text" (aref content 1))))))
+                 (dolist (thread threads)
+                   (sb-thread:join-thread thread :timeout 10 :default nil)
+                   (ok (not (bt:thread-alive-p thread)))))
+               (let ((reply (proxy-to-worker 2 "worker/eval" params)))
+                 (ok (not (gethash "isError" reply)))
+                 (ok (not (search "idle-marker" (encode-json-line reply))))))
+          (kill-worker worker))))))
+
 (deftest health-monitor-detects-crashed-worker
   (testing "health monitor detects SIGKILL'd worker and recovers"
     (unless (spawn-available-p)
@@ -1630,6 +1687,35 @@ both detect the same crash"
 ;;; Recovery after a failed project-root sync
 ;;; ---------------------------------------------------------------------------
 
+(deftest pool-init-crash-reports-stderr-once
+  (unless (spawn-available-p)
+    (skip "ros not available"))
+  (let ((*current-session-id* "init-crash-stderr"))
+    (with-pool ()
+      (let ((worker (get-or-assign-worker *current-session-id*))
+            (hook "(let ((s (sb-sys:make-fd-stream 2 :output t :auto-close nil)))
+                      (write-line \"password: correct horse battery\" s)
+                      (write-string \"hook diagnostic\" s)
+                      (finish-output s)
+                      (sb-ext:exit :code 73 :abort t))"))
+        ;; Run the pool's init RPCs synchronously so they detect the exit
+        ;; before the next tool call acquires the replacement.
+        (cl-mcp/src/pool::%initialize-assigned-worker
+         worker *current-session-id* (list :system "asdf" :eval hook) nil)
+        (ok (eq :crashed (worker-state worker)))
+        (ok (member (worker-last-crash-reason worker) '("eof" "stream-error") :test #'equal))
+        (let* ((reply (proxy-to-worker 1 "worker/eval" (%make-eval-params "42")))
+               (items (gethash "content" reply))
+               (tail (and (= 2 (length items)) (gethash "text" (aref items 1)))))
+          (ok (equal "not-executed" (gethash "execution_status" reply)))
+          (ok (not (search "hook diagnostic" (gethash "text" (aref items 0)))))
+          (ok (and tail (search "hook diagnostic" tail)))
+          (ok (and tail (search "password: [redacted]" tail)))
+          (ok (not (search "horse" (encode-json-line reply)))))
+        (let ((next (proxy-to-worker 2 "worker/eval" (%make-eval-params "42"))))
+          (ok (not (gethash "isError" next)))
+          (ok (not (search "hook diagnostic" (encode-json-line next)))))))))
+
 (deftest send-root-corruption-does-not-return-broken-worker
   (testing "get-or-assign-worker does not return a worker corrupted by
 send-root-to-session-worker failure"
@@ -1851,66 +1937,140 @@ send-root-to-session-worker failure"
 ;;; Concurrent recovery cap test (Major #3)
 ;;; ---------------------------------------------------------------------------
 
+(deftest monitor-retries-after-failed-recovery-start
+  (let* ((worker (cl-mcp/src/worker-client:make-worker :id 79 :state :standby))
+         (cl-mcp/src/pool::*pool-running* t)
+         (cl-mcp/src/pool::*all-workers* (list worker))
+         (cl-mcp/src/pool::*recovery-threads* nil)
+         (cl-mcp/src/pool::*worker-alive-function* (constantly nil))
+         (attempts 0)
+         (cl-mcp/src/pool::*start-pool-thread-function*
+           (lambda (thunk name)
+             (declare (ignore name))
+             (when (= 1 (incf attempts)) (error "Injected thread start failure"))
+             thunk)))
+    (declare (ignorable cl-mcp/src/pool::*all-workers* cl-mcp/src/pool::*worker-alive-function*
+                        cl-mcp/src/pool::*start-pool-thread-function*))
+    (handler-case (cl-mcp/src/pool::%check-worker-health) (error () nil))
+    (ok (null cl-mcp/src/pool::*recovery-threads*))
+    (cl-mcp/src/pool::%check-worker-health)
+    (ok (= 2 attempts))
+    ;; A shutdown may overtake queued work. Its cleanup must still release the slot.
+    (setf cl-mcp/src/pool::*pool-running* nil)
+    (dolist (task (copy-list cl-mcp/src/pool::*recovery-threads*)) (funcall task))
+    (ok (null cl-mcp/src/pool::*recovery-threads*))
+    ;; Reusing this fixture must permit another scan. If the owner removes
+    ;; the worker before the queued callback runs, cleanup belongs to it.
+    (setf cl-mcp/src/pool::*pool-running* t)
+    (cl-mcp/src/pool::%check-worker-health)
+    (ok (= 3 attempts))
+    (setf cl-mcp/src/pool::*all-workers* nil)
+    (dolist (task (copy-list cl-mcp/src/pool::*recovery-threads*)) (funcall task))
+    (ok (eq :standby (worker-state worker)))
+    (ok (null cl-mcp/src/pool::*recovery-threads*))))
+
+(deftest queued-recovery-surfaces-the-first-spawn-failure
+  (let ((*current-session-id* "queued-failure"))
+    (with-pool ()
+      (let* ((worker (cl-mcp/src/worker-client:make-worker
+                      :id -47 :state :bound :session-id *current-session-id*))
+             (attempts 0)
+             (placeholder nil)
+             (tasks nil)
+             (cl-mcp/src/pool::*spawn-worker-function*
+               (lambda ()
+                 (bt:with-lock-held (cl-mcp/src/pool::*pool-lock*)
+                   (setf placeholder
+                         (gethash *current-session-id* cl-mcp/src/pool::*affinity-map*)))
+                 (error 'cl-mcp/src/worker-client:worker-spawn-failed
+                        :message (format nil "replacement-attempt-~D" (incf attempts)))))
+             (cl-mcp/src/pool::*start-pool-thread-function*
+               (lambda (thunk name) (declare (ignore name)) (push thunk tasks) thunk)))
+        (declare (ignorable cl-mcp/src/pool::*spawn-worker-function*
+                            cl-mcp/src/pool::*start-pool-thread-function*))
+        (bt:with-lock-held (cl-mcp/src/pool::*pool-lock*)
+          (push worker cl-mcp/src/pool::*all-workers*)
+          (setf (gethash *current-session-id* cl-mcp/src/pool::*affinity-map*) worker))
+        (cl-mcp/src/worker-client::%remember-stderr-line worker "prior failure")
+        (cl-mcp/src/pool::%check-worker-health)
+        (unwind-protect
+             (let* ((reply (proxy-to-worker 1 "worker/eval" (%make-eval-params "42")))
+                    (text (encode-json-line reply)))
+               (ok (equal "not-executed" (gethash "execution_status" reply)))
+               (ok (search "Worker -47" text))
+               (ok (search "prior failure" text))
+               (ok (search "replacement-attempt-1" text)))
+          (loop while tasks do (funcall (pop tasks))))
+        (ok (= 1 attempts))
+        ;; A concurrent caller already waiting on that spawn sees its cause too.
+        (let ((message (handler-case (cl-mcp/src/pool::%wait-for-placeholder placeholder)
+                         (error (e) (princ-to-string e)))))
+          (ok (search "replacement-attempt-1" message)))
+        ;; Only a later request may try again. The reset was already delivered.
+        (let ((text (encode-json-line (proxy-to-worker 2 "worker/eval" (%make-eval-params "42")))))
+          (ok (= 2 attempts))
+          (ok (search "replacement-attempt-2" text))
+          (ok (not (search "prior failure" text)))
+          (ok (not (search "Worker -47" text))))))))
+
+(deftest acquire-can-finish-a-queued-recovery
+  ;; No background work runs until after the call. The caller can make
+  ;; progress without sending to a worker the monitor already found dead.
+  (let ((*current-session-id* "queued-recovery"))
+    (with-pool ()
+      (let* ((sent (make-string-output-stream))
+             (worker (cl-mcp/src/worker-client:make-worker
+                      :id -46 :state :bound :session-id *current-session-id*
+                      :stream (make-two-way-stream (make-string-input-stream "") sent)))
+             (tasks nil)
+             (cl-mcp/src/pool::*start-pool-thread-function*
+               (lambda (thunk name) (declare (ignore name)) (push thunk tasks) thunk)))
+        (declare (ignorable cl-mcp/src/pool::*start-pool-thread-function*))
+        (bt:with-lock-held (cl-mcp/src/pool::*pool-lock*)
+          (push worker cl-mcp/src/pool::*all-workers*)
+          (setf (gethash *current-session-id* cl-mcp/src/pool::*affinity-map*) worker))
+        (cl-mcp/src/pool::%check-worker-health)
+        (unwind-protect
+             (let ((reply (proxy-to-worker 1 "worker/eval" (%make-eval-params "42"))))
+               (ok (equal "" (get-output-stream-string sent)))
+               (ok (equal "not-executed" (gethash "execution_status" reply)))
+               (ok (search "Worker -46" (encode-json-line reply))))
+          (loop while tasks do (funcall (pop tasks))))
+        (let ((next (proxy-to-worker 2 "worker/eval" (%make-eval-params "42"))))
+          (ok (not (gethash "isError" next))))))))
+
 (deftest concurrent-recovery-respects-cap
-  (testing "health monitor defers recovery when cap is reached"
-    (unless (spawn-available-p)
-      (skip "ros not available"))
-    ;; Set max concurrent recoveries to 1 so the 2nd crash is deferred
-    (let ((cl-mcp/src/pool::*max-concurrent-recoveries* 1))
-      (with-pool ()
-        ;; Assign two workers to different sessions
-        (let ((w1 (get-or-assign-worker "cap-session-1"))
-              (w2 (get-or-assign-worker "cap-session-2")))
-          (ok w1 "worker 1 assigned")
-          (ok w2 "worker 2 assigned")
-          ;; Kill both workers
-          (sb-posix:kill (worker-pid w1) sb-posix:sigkill)
-          (sb-posix:kill (worker-pid w2) sb-posix:sigkill)
-          (sleep 0.5)
-          ;; Manually simulate health monitor crash detection:
-          ;; First recovery should proceed (active-count = 0 < 1)
-          (let ((recovery-started 0)
-                (recovery-deferred 0))
-            (dolist (w (list w1 w2))
-              (let ((active-count
-                      (bordeaux-threads:with-lock-held
-                          (cl-mcp/src/pool::*pool-lock*)
-                        (length cl-mcp/src/pool::*recovery-threads*))))
-                (if (>= active-count
-                        cl-mcp/src/pool::*max-concurrent-recoveries*)
-                    (incf recovery-deferred)
-                    ;; Simulate recovery thread creation (same as health monitor)
-                    (let ((thread nil))
-                      (bordeaux-threads:with-lock-held
-                          (cl-mcp/src/pool::*pool-lock*)
-                        (setf thread
-                              (bordeaux-threads:make-thread
-                               (lambda ()
-                                 (unwind-protect
-                                     (handler-case
-                                         (cl-mcp/src/pool::%handle-worker-crash w)
-                                       (error (e)
-                                         (declare (ignore e))
-                                         nil))
-                                   (bordeaux-threads:with-lock-held
-                                       (cl-mcp/src/pool::*pool-lock*)
-                                     (setf cl-mcp/src/pool::*recovery-threads*
-                                           (remove thread
-                                                  cl-mcp/src/pool::*recovery-threads*)))))
-                               :name "test-recovery"))
-                        (push thread cl-mcp/src/pool::*recovery-threads*))
-                      (incf recovery-started)))))
-            ;; First should start, second should be deferred
-            (ok (= recovery-started 1)
-                (format nil "exactly 1 recovery started (got ~D)"
-                        recovery-started))
-            (ok (= recovery-deferred 1)
-                (format nil "exactly 1 recovery deferred (got ~D)"
-                        recovery-deferred))
-            ;; Wait for the recovery thread to finish
-            (wait-until (lambda ()
-                          (notany #'bordeaux-threads:thread-alive-p
-                                  (bordeaux-threads:with-lock-held
-                                      (cl-mcp/src/pool::*pool-lock*)
-                                    (copy-list cl-mcp/src/pool::*recovery-threads*))))
-                        :timeout 30)))))))
+  ;; Queue real monitor work without running it yet. A worker can remain
+  ;; :BOUND for several scans while its recovery waits for stderr.
+  (with-pool ()
+    (let* ((a (cl-mcp/src/worker-client:make-worker :id 71 :state :bound :session-id "cap-a"))
+           (b (cl-mcp/src/worker-client:make-worker :id 72 :state :bound :session-id "cap-b"))
+           (c (cl-mcp/src/worker-client:make-worker :id 73 :state :standby))
+           (cl-mcp/src/pool::*max-concurrent-recoveries* 2)
+           (cl-mcp/src/pool::*all-workers* (list a))
+           (cl-mcp/src/pool::*recovery-threads* nil)
+           (cl-mcp/src/pool::*worker-alive-function* (constantly nil))
+           (started nil)
+           (ended nil)
+           (cl-mcp/src/pool::*start-pool-thread-function*
+             (lambda (thunk name) (push name started) thunk))
+           (cl-mcp/src/pool::*kill-worker-function*
+             (lambda (worker) (push (worker-id worker) ended) (kill-worker worker))))
+      (declare (ignorable cl-mcp/src/pool::*worker-alive-function*
+                          cl-mcp/src/pool::*start-pool-thread-function*
+                          cl-mcp/src/pool::*kill-worker-function*
+                          cl-mcp/src/pool::*max-concurrent-recoveries*))
+      (loop repeat 5 do (cl-mcp/src/pool::%check-worker-health))
+      (ok (equal '("pool-recover-71") started))
+      (setf cl-mcp/src/pool::*all-workers* (list a b c))
+      (cl-mcp/src/pool::%check-worker-health)
+      (ok (equal '("pool-recover-72" "pool-recover-71") started))
+      (ok (= 2 (length cl-mcp/src/pool::*recovery-threads*)))
+      ;; Run the queued recoveries. The third worker may now take a slot.
+      (dolist (task (copy-list cl-mcp/src/pool::*recovery-threads*)) (funcall task))
+      (ok (null cl-mcp/src/pool::*recovery-threads*))
+      (cl-mcp/src/pool::%check-worker-health)
+      (ok (equal "pool-recover-73" (first started)))
+      (dolist (task (copy-list cl-mcp/src/pool::*recovery-threads*)) (funcall task))
+      (ok (equal '(71 72 73) (sort ended #'<)))
+      (ok (null cl-mcp/src/pool::*recovery-threads*)))))

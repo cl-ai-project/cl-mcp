@@ -35,6 +35,7 @@
            #:*termination-causes*
            #:record-termination
            #:amend-termination-exit
+           #:amend-pending-crash-diagnostic
            #:worker-termination
            #:termination-cause
            #:pending-session-resets
@@ -157,6 +158,18 @@ when WORKER has none."
         (setf (reset-event-exit-status event) exit-status
               (reset-event-exit-code event) exit-code))
       event)))
+
+(defun amend-pending-crash-diagnostic (worker diagnostic)
+  "Update a pending crash with a known failure tag after stderr drains.
+An expired reader tag cannot erase the diagnosis recorded at death. Return
+the pending event even without a new tag so late stderr can still be attached."
+  (with-lock-held (*reset-events-lock*)
+    (let ((event (gethash worker *terminations*)))
+      (when (and event (eq :pending (reset-event-status event))
+                 (eq :crashed (reset-event-cause event)))
+        (when diagnostic
+          (setf (reset-event-diagnostic event) diagnostic))
+        event))))
 
 (defun worker-termination (worker)
   "Return WORKER's event, or NIL while it has not ended."

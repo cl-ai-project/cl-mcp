@@ -12,7 +12,8 @@
                 #:deftest #:testing #:ok)
   (:import-from #:cl-mcp/src/proxy
                 #:verify-proxy-bindings)
-  (:import-from #:cl-mcp/src/reset-events))
+  (:import-from #:cl-mcp/src/reset-events)
+  (:import-from #:cl-mcp/src/pool))
 
 (in-package #:cl-mcp/tests/proxy-test)
 
@@ -24,8 +25,6 @@
 
 (deftest verify-proxy-bindings-passes-when-symbols-exist
  (testing "verify-proxy-bindings returns T when worker pool packages are loaded"
-  ;; The umbrella test system pulls in the worker-client and pool packages,
-  ;; so the bindings table should resolve cleanly.
   (ok (eq t (verify-proxy-bindings)))))
 
 (deftest verify-proxy-bindings-detects-missing-symbol
