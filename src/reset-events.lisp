@@ -160,13 +160,15 @@ when WORKER has none."
       event)))
 
 (defun amend-pending-crash-diagnostic (worker diagnostic)
-  "Refresh the fixed failure tag after stderr drains. Return the event only
-while the crash is still owed, so a delivered or discarded reset stays final."
+  "Update a pending crash with a known failure tag after stderr drains.
+An expired reader tag cannot erase the diagnosis recorded at death. Return
+the pending event even without a new tag so late stderr can still be attached."
   (with-lock-held (*reset-events-lock*)
     (let ((event (gethash worker *terminations*)))
       (when (and event (eq :pending (reset-event-status event))
                  (eq :crashed (reset-event-cause event)))
-        (setf (reset-event-diagnostic event) diagnostic)
+        (when diagnostic
+          (setf (reset-event-diagnostic event) diagnostic))
         event))))
 
 (defun worker-termination (worker)

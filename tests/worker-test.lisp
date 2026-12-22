@@ -1609,6 +1609,75 @@ before its death is recorded."
       (cl-mcp/src/worker-client:kill-worker worker)
       (cl-mcp/src/reset-events:discard-session-resets session))))
 
+(deftest monitor-refresh-keeps-recorded-exhaustion
+  (loop for (line phrase) in '(("Control stack exhausted, fault: 0x1" "control stack exhaustion")
+                               ("Heap exhausted, game over." "heap exhaustion"))
+        do (let* ((session "monitor-expiring-tag")
+                  (worker (cl-mcp/src/worker-client:make-worker
+                           :id -48 :state :bound :session-id session
+                           :last-crash-reason "process-died"))
+                  (remaining (cl-mcp/src/worker-client::%observe-stderr-line worker line 0)))
+             (unwind-protect
+                  (progn
+                    (cl-mcp/src/worker-client:record-worker-termination
+                     worker :crashed :reason "process-died")
+                    ;; Noise ages the reader's tag out after the death was recorded.
+                    (loop repeat 21
+                          do (setf remaining (cl-mcp/src/worker-client::%observe-stderr-line
+                                              worker "debugger noise" remaining)))
+                    (ok (null (cl-mcp/src/worker-client::worker-diagnostic worker)))
+                    (cl-mcp/src/worker-client::%remember-stderr-line worker "late marker")
+                    (cl-mcp/src/worker-client::%refresh-monitor-stderr worker)
+                    (let ((events (cl-mcp/src/reset-events:claim-session-resets session)))
+                      (ok (search phrase (cl-mcp/src/proxy:reset-notice events)))
+                      (ok (equal "late marker"
+                                 (cl-mcp/src/worker-client:take-monitor-stderr events session)))))
+               (cl-mcp/src/reset-events:discard-session-resets session)))))
+
+(defclass monitor-first-input (sb-gray:fundamental-character-input-stream)
+  ((worker :initarg :worker)
+   (stream-error-p :initarg :stream-error-p)))
+
+(defmethod sb-gray:stream-read-char ((stream monitor-first-input))
+  ;; The request is on the wire. The monitor observes process exit before
+  ;; the RPC learns of the broken connection or the reader drains stderr.
+  (with-slots (worker stream-error-p) stream
+    (sb-ext:process-wait (cl-mcp/src/worker-client:worker-process-info worker))
+    (setf (cl-mcp/src/worker-client::worker-last-crash-reason worker) "process-died")
+    (cl-mcp/src/worker-client:record-worker-termination worker :crashed :reason "process-died")
+    (setf (cl-mcp/src/worker-client:worker-state worker) :crashed)
+    (%start-quiet-drain worker)
+    (if stream-error-p (error 'stream-error :stream stream) :eof)))
+
+(deftest worker-rpc-drains-stderr-after-monitor-records-crash
+  (cl-mcp/src/proxy::%ensure-cached-bindings)
+  (dolist (stream-error-p '(nil t))
+    (let* ((script "(sleep 0.25; echo 'Heap exhausted, game over.' >&2; printf final-line >&2) &
+exit 1")
+           (worker (%make-process-worker -49 script))
+           (session (cl-mcp/src/worker-client:worker-session-id worker))
+           (sent (make-string-output-stream))
+           (input (make-instance 'monitor-first-input
+                                 :worker worker :stream-error-p stream-error-p))
+           (cl-mcp/src/proxy::*current-session-id* session)
+           (cl-mcp/src/proxy::%cached-get-or-assign%
+             (lambda (id) (declare (ignore id)) worker)))
+      (declare (ignorable cl-mcp/src/proxy::%cached-get-or-assign%))
+      (unwind-protect
+           (progn
+             (setf (cl-mcp/src/worker-client::worker-stream worker)
+                   (make-two-way-stream input sent))
+             (let* ((reply (cl-mcp/src/proxy:proxy-to-worker "monitor-first" "worker/ping" nil))
+                    (items (gethash "content" reply)))
+               (ok (search "worker/ping" (get-output-stream-string sent)))
+               (ok (equal "execution-unknown" (gethash "execution_status" reply)))
+               (ok (search "SBCL reported heap exhaustion" (gethash "text" (aref items 0))))
+               (ok (and (= 2 (length items))
+                        (search "final-line" (gethash "text" (aref items 1)))))
+               (ok (null (cl-mcp/src/reset-events:claim-session-resets session)))))
+        (cl-mcp/src/worker-client:kill-worker worker)
+        (cl-mcp/src/reset-events:discard-session-resets session)))))
+
 (deftest worker-crash-diagnostic-after-eof
   (let ((text (%observe-worker-eof
                "sleep 0.2; echo 'Heap exhausted, game over.' >&2; exit 1")))
@@ -1635,7 +1704,7 @@ before its death is recorded."
         (cl-mcp/src/reset-events:discard-session-resets session)))))
 
 (deftest worker-planned-stops-skip-diagnostic-wait
-  (dolist (cause '(:cancelled :killed :released :shutdown))
+  (dolist (cause (remove :crashed cl-mcp/src/reset-events:*termination-causes*))
     (multiple-value-bind (text seconds)
         (%observe-worker-eof "echo 'Heap exhausted, game over.' >&2; exec sleep 10" cause)
       (ok (< seconds 0.8) (format nil "~S took ~F seconds" cause seconds))

@@ -979,15 +979,15 @@ SHUTDOWN-POOL waits for."
 
 (defun %await-crash-diagnostic (worker reason)
   "Allow one second for exit and stderr on EOF, stream error or a dead process.
-An intentional stop is recorded before signalling the child. Skip the wait in
-that case, and stop waiting if a decision arrives while the stream lock is held."
+An intentional stop ends the wait. A crash recorded by the health monitor
+can still have unread stderr when the RPC notices the broken connection."
   (let ((process (worker-process-info worker))
         (drain (worker-stderr-thread worker)))
     (when (and process drain (eq :crashed (%termination-cause-of-reason reason))
                (or (member reason '("eof" "stream-error") :test #'equal)
                    (not (ignore-errors (sb-ext:process-alive-p process)))))
       (loop with deadline = (+ (get-internal-real-time) internal-time-units-per-second)
-            until (or (termination-cause worker)
+            until (or (not (member (termination-cause worker) '(nil :crashed)))
                       (and (not (bt:thread-alive-p drain))
                            (not (ignore-errors (sb-ext:process-alive-p process))))
                       (>= (get-internal-real-time) deadline))
@@ -1000,6 +1000,10 @@ Process reaping (waitpid) is deferred to a background thread to
 avoid blocking the caller, which typically holds stream-lock.
 Returns nothing."
   (%await-crash-diagnostic worker reason)
+  ;; The monitor may already have recorded this death. Attach the final
+  ;; diagnosis before the RPC replaces its process-died reason and claims
+  ;; the reset. Recording the same termination again leaves it unchanged.
+  (%refresh-monitor-stderr worker)
   ;; The reset ledger copies the status, even when process information is
   ;; unavailable. Record both status and reason before publishing the death.
   (let ((process (worker-process-info worker))
