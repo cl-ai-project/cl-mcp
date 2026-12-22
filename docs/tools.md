@@ -84,7 +84,9 @@ room.
 
 The health monitor releases an HTTP session's default worker after 15 minutes
 without requests (`CL_MCP_HTTP_WORKER_IDLE_SECONDS`, set to `0` to disable).
-The timer starts when the last HTTP request finishes. The session and its
+The timer starts when the last HTTP request finishes. The worker that owns
+the singleton init hook's application is exempt so the application can keep
+serving its own clients. Other workers still expire. The session and its
 project root survive until session expiry. The next worker call reports the
 loss once with `not-executed`. Dedicated REPLs have their own idle timeout.
 If the pool is full, end unused sessions or raise `CL_MCP_MAX_POOL_SIZE`
@@ -110,7 +112,9 @@ environment. This request was not run; send it again if you still need it.
 After three crashes in five minutes, the circuit breaker refuses one worker
 request with `not-executed` and clears the crash history. This applies whether
 a request or the health monitor detected the crash. The next request can
-acquire a fresh worker. The server never replays a request.
+acquire a fresh worker. `pool-kill-worker` clears the history and any pending
+refusal even if the monitor has already removed the worker. The server never
+replays a request.
 
 If the worker reports an SBCL runtime failure just before it crashes, the
 notice may also say `SBCL reported heap exhaustion` or
@@ -191,7 +195,10 @@ An HTTP client may discard a cancelled response that contained the only
 reset notice. To protect a later call that depends on existing Lisp state,
 save the `Mcp-Worker-Generation` response header from a successful proxied
 call. Keep it separately for each session and each `agent_id`. Treat the
-value as opaque. It identifies the worker selected for that call.
+value as opaque. It identifies the first worker selected for the HTTP request.
+If a tool makes several worker calls, later calls cannot switch to a different
+image. For example, `clos-describe` can return the original report with
+verification unavailable, and the header still identifies the report's source.
 
 Send the saved value on the next state-dependent HTTP tool call, for example
 `Mcp-Expected-Worker-Generation: 12`. If the selected worker has changed,

@@ -514,12 +514,16 @@ Encoded by ENCODE-JSON-LINE, as every line sent is."
          (%release-session-request session))))))
 
 (defun %http-worker-generation-check (expected)
-  "Expose the selected worker generation and enforce EXPECTED when supplied.
-Worker ids are unique for the lifetime of the server owning this session."
-  (lambda (worker)
-    (let ((generation (write-to-string (worker-id worker) :base 10 :radix nil)))
-      (set-header :mcp-worker-generation generation)
-      (or (null expected) (equal generation expected)))))
+  "Keep the first worker generation for the entire request and enforce EXPECTED.
+A later verification RPC must not relabel a report produced by the first worker."
+  (let ((selected nil))
+    (lambda (worker)
+      (let ((generation (write-to-string (worker-id worker) :base 10 :radix nil)))
+        (unless selected
+          (setf selected generation)
+          (set-header :mcp-worker-generation selected))
+        (and (equal selected generation)
+             (or (null expected) (equal generation expected)))))))
 
 (defun handle-mcp-post ()
   "Handle POST requests to the MCP endpoint."

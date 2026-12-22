@@ -19,6 +19,8 @@
                 #:http-session-last-access
                 #:http-session-active-requests
                 #:http-session-active-requests-lock)
+  (:import-from #:hunchentoot)
+  (:import-from #:cl-mcp/src/worker-client #:make-worker)
   (:import-from #:usocket)
   (:import-from #:flexi-streams)
   (:import-from #:bordeaux-threads)
@@ -1016,6 +1018,17 @@ Host header's value, which is 127.0.0.1:PORT otherwise."
             (stop-http-server)
             (setf cl-mcp/src/proxy:*use-worker-pool* previous-pool)
             (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))))
+
+(deftest http-generation-stays-with-the-worker-that-produced-the-report
+  ;; CLOS-DESCRIBE may return its first report even when the verification RPC fails.
+  (dolist (expected '(nil "1"))
+    (let ((hunchentoot:*reply* (make-instance 'hunchentoot:reply))
+          (check (cl-mcp/src/http::%http-worker-generation-check expected))
+          (original (make-worker :id 1)))
+      (ok (funcall check original))
+      (ok (funcall check original) "same-worker verification is allowed")
+      (ok (not (funcall check (make-worker :id 2))) "verification cannot cross images")
+      (ok (equal "1" (hunchentoot:header-out :mcp-worker-generation))))))
 
 (deftest http-generation-guards-state-after-discarded-cancellation
   (if (not (and (http-port-available-p) (spawn-available-p)))

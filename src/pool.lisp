@@ -1430,7 +1430,10 @@ monitor, separated so the ownership contracts can run it at a chosen point."
                      (cond
                        ((null worker)
                         (remhash session-id *worker-idle-deadlines*))
+                       ;; A singleton app may still serve its own clients while
+                       ;; its MCP session is idle. Only the owner is exempt.
                        ((and (<= deadline now) (typep worker 'worker)
+                             (not (eq worker (cdr *runtime-owner*)))
                              (case (worker-state worker)
                                (:bound (%worker-alive-p worker))
                                ((:crashed :dead) t)))
@@ -1438,8 +1441,6 @@ monitor, separated so the ownership contracts can run it at a chosen point."
                           (record-worker-termination
                            worker :idle-expired
                            :reason (unless (dedicated-repl-id-p session-id) "http")))
-                        (when (and *runtime-owner* (eq worker (cdr *runtime-owner*)))
-                          (setf *runtime-owner* nil))
                         (setf (worker-state worker) :released
                               *all-workers* (remove worker *all-workers*))
                         (remhash session-id *affinity-map*)
@@ -1995,8 +1996,8 @@ Unlike RELEASE-SESSION, the session remains active — the next tool
 call that requires a worker will get a fresh one via
 GET-OR-ASSIGN-WORKER.
 
-Clears the session's crash history so the intentional kill does not
-count toward the circuit breaker.
+Clears the session's crash history and any pending circuit breaker
+refusal, including when the monitor already removed its last worker.
 
 Returns :KILLED if a worker was found and killed, :NO-WORKER if no
 worker was bound, :PLACEHOLDER if a spawn was in progress (cancelled).
@@ -2010,6 +2011,8 @@ taken for a crash, and is told the worker was killed."
         (kill-result :no-worker)
         (told '()))
     (bt:with-lock-held (*pool-lock*)
+      (claim-breaker-trip session-id)
+      (remhash session-id *crash-history*)
       (let ((entry (gethash session-id *affinity-map*)))
         (cond
           ((and entry (typep entry 'worker))
@@ -2019,15 +2022,13 @@ taken for a crash, and is told the worker was killed."
            (record-worker-termination worker-to-kill :killed)
            (setf (worker-state worker-to-kill) :released)
            (remhash session-id *affinity-map*)
-           (remhash session-id *crash-history*)
            (setf *all-workers* (remove worker-to-kill *all-workers*))
            (when (and *runtime-owner* (eq (cdr *runtime-owner*) worker-to-kill))
              (setf *runtime-owner* nil)))
           ((and entry (typep entry 'worker-placeholder))
            (setf (worker-placeholder-cancelled entry) t
                  kill-result :placeholder)
-           (remhash session-id *affinity-map*)
-           (remhash session-id *crash-history*)))
+           (remhash session-id *affinity-map*)))
         ;; pool-kill-worker is the documented re-arm for a quarantined runtime.
         ;; It must fire even when the crashed owner worker was already reaped
         ;; from the affinity map (so kill found :no-worker).  disabled=t implies
