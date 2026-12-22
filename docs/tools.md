@@ -308,7 +308,9 @@ Evaluate one or more forms and return the last value as a text item.
 Input schema (JSON):
 - `code` (string, required): one or more s‑expressions
 - `package` (string, optional): package to evaluate in (default `CL-USER`)
-- `print_level` (integer|null): binds `*print-level*`
+- `print_level` (integer|null) limits result nesting to 64 levels by default.
+  Larger values are capped at 64. Deeper values print as `#` and the underlying
+  object remains available for inspection.
 - `print_length` (integer|null): binds `*print-length*`
 - `timeout_seconds` (number, default `300`): abort evaluation after this many seconds; must be
   positive

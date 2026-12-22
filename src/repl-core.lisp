@@ -384,7 +384,9 @@ ERROR-CONTEXT is a plist with structured error info when an error occurs, NIL ot
     ;; to a dead package would let the printer signal straight out of
     ;; REPL-EVAL.  Fall back to the caller's package in that case.
     (let ((*package* (if (%live-package-p eval-package) eval-package *package*))
-          (*print-level* print-level)
+          ;; A character budget alone cannot bound recursion in the
+          ;; printer's first pass over a deeply nested return value.
+          (*print-level* (min 64 (or print-level 64)))
           (*print-length* print-length)
           (*print-readably* nil)
           (*print-case* :downcase)

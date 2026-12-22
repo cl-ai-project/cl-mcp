@@ -390,6 +390,29 @@
                                  "cl-mcp/tests/debugger-boundary-run-tests-fixture::" test)
             "framework" "rove" "timeout_seconds" 5)))
 
+(deftest repeated-stack-exhaustion-keeps-the-same-worker
+  (with-boundary-worker (worker "repeated-stack-exhaustion")
+    (%worker-eval "(defparameter *boundary-state* 73)")
+    (let ((pid (worker-pid worker))
+          (recursive "(labels ((r (n) (1+ (r n)))) (r 1))"))
+      (dotimes (i 4)
+        (if (evenp i)
+            (ok (search "Control stack exhausted" (%worker-text (%worker-eval recursive))
+                        :test #'char-equal))
+            (%assert-success
+             (format nil "(handler-case ~A (storage-condition () :caught))" recursive)
+             ":caught")))
+      (let ((text (%worker-text
+                   (%worker-eval "(let ((x nil)) (dotimes (i 200000 x) (setf x (list x))))"))))
+        (ok (search "(#" text) "the printer observes its depth limit")
+        (ok (not (search "unprintable" text)))
+        (ok (not (search "Control stack" text))))
+      (loop repeat 3
+            for answer = (%worker-run-fixture "control-stack-exhaustion")
+            do (ok (eql 1 (gethash "passed" answer)))
+               (ok (eql 0 (gethash "failed" answer))))
+      (%assert-survival worker pid))))
+
 (deftest pooled-run-tests-distinguishes-assertion-failure-from-debugger-escape
   (with-boundary-worker (worker "debugger-boundary-run-tests")
     (%worker-eval "(defparameter *boundary-state* 73)")
