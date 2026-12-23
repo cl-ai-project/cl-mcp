@@ -22,6 +22,7 @@
                 #:%transitive-dependency-names)
   (:import-from #:cl-mcp/src/test-runner/result
                 #:%make-capture-stream
+                #:%test-id
                 #:%test-name-package
                 #:*test-debug-output*
                 #:make-failure-detail
@@ -29,7 +30,6 @@
                 #:make-test-result
                 #:test-resolution-error)
   (:import-from #:cl-mcp/src/test-runner/protocol
-                #:%qualified-test-name
                 #:%selected-test-symbols
                 #:backend-forget-after-asd-reload
                 #:backend-registered-tests
@@ -191,8 +191,8 @@ report is built from the results by %PRINTED."
        (%ensure-rove-none-reporter)
        ,@body)))
 
-(defun run-rove-selected-tests (test-symbols)
-  "Run Rove TEST-SYMBOLS and return structured results.
+(defun run-rove-selected-tests (test-symbols &optional packages)
+  "Run Rove TEST-SYMBOLS from PACKAGES and return structured results.
 Wraps rove:run-tests with error handling for Rove bugs (e.g., direct assertions
 without testing wrappers crash Rove's internals with NO-APPLICABLE-METHOD)."
   (log-event :info "test.runner" "framework" "rove" "selected_tests"
@@ -221,6 +221,8 @@ without testing wrappers crash Rove's internals with NO-APPLICABLE-METHOD)."
         (log-event :error "test.runner" "message"
                    "rove:run-tests crashed" "error" rove-error)))
     (let* ((end-time (get-internal-real-time))
+           ;; Rove pushes each completed test onto STATS-RESULTS in turn.
+           (owners (reverse packages))
            (duration-ms
             (round
              (* 1000
@@ -233,11 +235,10 @@ without testing wrappers crash Rove's internals with NO-APPLICABLE-METHOD)."
           (let ((ht (make-test-result
                      :passed 0 :failed (length test-symbols)
                      :failed-tests
-                     (mapcar (lambda (sym)
-                               (make-failure-detail
-                                :test-name sym
-                                :reason (format nil "Test runner crashed: ~A" rove-error)))
-                             test-symbols)
+                     (loop for sym in test-symbols
+                             collect (make-failure-detail
+                                      :test-name sym :package (pop packages)
+                                      :reason (format nil "Test runner crashed: ~A" rove-error)))
                      :framework :rove :duration duration-ms)))
             (when (plusp (length stdout)) (setf (gethash "stdout" ht) stdout))
             (when (plusp (length stderr)) (setf (gethash "stderr" ht) stderr))
@@ -248,13 +249,13 @@ without testing wrappers crash Rove's internals with NO-APPLICABLE-METHOD)."
           ;; the whole-system run in RUN-ROVE-TESTS counts them
           ;; (%ROVE-COUNT-TESTS).
           (multiple-value-bind (passed failed pending)
-              (%rove-count-tests results observations)
+              (%rove-count-tests results observations :packages owners)
             (let ((ht (make-test-result
                        :passed passed :failed failed :pending pending
                        :observations observations
                        :failed-tests
                        (when (plusp failed)
-                         (%rove-extract-selected-failures results))
+                         (%rove-extract-selected-failures results owners))
                        :framework :rove :duration duration-ms)))
               (when (plusp (length stdout)) (setf (gethash "stdout" ht) stdout))
               (when (plusp (length stderr)) (setf (gethash "stderr" ht) stderr))
@@ -477,11 +478,10 @@ child itself. A warm worker may still hold suites from unrelated or removed file
                  (files nil))
             (when suite
               (dolist (name (uiop:symbol-call :rove/core/suite/package :suite-tests suite))
-                (unless (gethash name ran)
+                (unless (gethash (cons package name) ran)
                   (unless files (setf files (%reloaded-files (list child))))
-                  (when (and (symbol-package name)
-                             (member (%rove-test-source name) files :test #'equal))
-                    (push (%qualified-test-name name) missing))))))))
+                  (when (member (nth-value 1 (%rove-suite-test suite name)) files :test #'equal)
+                    (push (%test-id name package) missing))))))))
       (sort missing #'string<))))
 
 (defun %note-unreached-rove-tests (report system-name pkgs-var ran)
@@ -494,6 +494,17 @@ child itself. A warm worker may still hold suites from unrelated or removed file
       (log-event :warn "test.runner.rove-unreached-check-failed"
                  "system" system-name "error_type" (princ-to-string (type-of condition)))))
   report)
+
+(defun %rove-result-packages (suites)
+  "Map each suite's name object to its package. Rove records that same string
+on the result. Its text is lowercased and loses the package's original case."
+  (let ((packages (make-hash-table :test 'eq)))
+    (maphash (lambda (package suite)
+               (setf (gethash (uiop:symbol-call :rove/core/suite/package :suite-name suite)
+                              packages)
+                     package))
+             suites)
+    packages))
 
 (defun run-rove-tests (system-name)
   "Run tests using Rove and return structured results.
@@ -558,41 +569,40 @@ detects test sub-systems from ASDF dependencies and runs each individually."
                                                    :reason (format nil "Test runner crashed: ~A"
                                                                    rove-error))))
           (let ((suite-results (symbol-value last-report-sym))
-                (ran (make-hash-table :test 'eq))
+                (ran (make-hash-table :test 'equal))
                 (passed 0)
                 (failed 0)
                 (pending 0)
                 (observations (make-test-observations))
                 (failure-details nil))
             (labels
-                ((%extract-suites (suites)
-                   "Extract counts and failure details from SUITES into
-the surrounding counters, observations and failure details."
-                   (dolist (suite-result suites)
-                     ;; Each package's results are its tests, counted as a
-                     ;; selected run counts them (%ROVE-COUNT-TESTS).
-                     (dolist
-                         (pkg-result (append (funcall passed-tests-fn suite-result)
-                                             (funcall failed-tests-fn suite-result)))
-                       (let ((tests (append (funcall passed-tests-fn pkg-result)
-                                            (funcall failed-tests-fn pkg-result)
-                                            (funcall pending-tests-fn pkg-result))))
-                         (dolist (node tests)
-                           (setf (gethash (%safe-test-name test-name-fn node) ran) t))
-                         (multiple-value-bind (p f s) (%rove-count-tests tests observations)
-                           (incf passed p)
-                           (incf failed f)
-                           (incf pending s))))
-                     (dolist
-                         (pkg-result
-                          (append (funcall passed-tests-fn suite-result)
-                                  (funcall failed-tests-fn suite-result)))
-                       (dolist
-                           (test-fail (funcall failed-tests-fn pkg-result))
-                         (let ((name (%safe-test-name test-name-fn test-fail)))
-                           (dolist (detail (%rove-extract-assertions
-                                            test-fail (%test-name-package name) name))
-                             (push detail failure-details))))))))
+                ((%extract-package (node package)
+                   (let ((failures (funcall failed-tests-fn node)))
+                     (let ((tests (append (funcall passed-tests-fn node)
+                                          failures (funcall pending-tests-fn node))))
+                       (dolist (test tests)
+                         (let ((name (%safe-test-name test-name-fn test)))
+                           (setf (gethash (cons package name) ran) t)))
+                       (multiple-value-bind (p f s)
+                           (%rove-count-tests tests observations :package package)
+                         (incf passed p)
+                         (incf failed f)
+                         (incf pending s)))
+                     (dolist (test failures)
+                       (let* ((name (%safe-test-name test-name-fn test))
+                              (owner (or package (%test-name-package name))))
+                         (dolist (detail (%rove-extract-assertions test owner name))
+                           (push detail failure-details))))))
+                 (%extract-suites (suites)
+                   (let ((packages (%rove-result-packages (symbol-value pkgs-var))))
+                     (dolist (suite suites)
+                       (dolist (node (append (funcall passed-tests-fn suite)
+                                             (funcall failed-tests-fn suite)))
+                         (let* ((label (%safe-test-name test-name-fn node))
+                                (package (or (gethash label packages)
+                                             (and (stringp label)
+                                                  (find-package (string-upcase label))))))
+                           (%extract-package node package)))))))
               (%extract-suites suite-results)
               ;; Fallback: aggregate test systems (e.g., with a custom
               ;; :perform test-op that calls rove:run on sub-packages)
@@ -651,24 +661,35 @@ the surrounding counters, observations and failure details."
              system-name pkgs-var ran))))))
 
 (defun %select-rove-tests (system-name test tests)
-  "Resolve a Rove selection within SYSTEM-NAME and its ASDF dependencies."
-  (let* ((names (%selected-test-symbols test tests :rove))
-         (systems (cons system-name (%transitive-dependency-names system-name :max-systems nil)))
-         (files (%reloaded-files systems)))
-    (dolist (name names names)
-      (let ((file (%rove-test-source name)))
-        (unless (member file files :test #'equal)
-          (error 'test-resolution-error
-                 :system-name system-name
-                 :detail (format nil "Test ~A has no source in ASDF system ~A."
-                                 (%qualified-test-name name) system-name)
-                 :hint "Select a test defined by the requested system or its dependencies."))))))
+  "Return runnable keys and their defining packages for the entire selection.
+Use the same per-suite registration as a whole run. Rove's global GET-TEST
+only holds the last body registered on an imported symbol."
+  (multiple-value-bind (names packages) (%selected-test-symbols test tests :rove)
+    (let* ((systems (cons system-name
+                          (%transitive-dependency-names system-name :max-systems nil)))
+           (files (%reloaded-files systems)))
+      (loop for name in names
+            for package in packages
+            for suite = (uiop:symbol-call :rove/core/suite/package :find-suite package)
+            for member-p = (and suite
+                                (member name (uiop:symbol-call :rove/core/suite/package
+                                                              :suite-tests suite)))
+            for (key file) = (multiple-value-list (%rove-suite-test (and member-p suite) name))
+            unless (member file files :test #'equal)
+              do (error 'test-resolution-error
+                        :system-name system-name
+                        :detail (format nil "Test ~A has no source in ASDF system ~A."
+                                        (%test-id name package) system-name)
+                        :hint "Select a test defined by the requested system or its dependencies.")
+            collect key into keys
+            collect (and member-p package) into owners
+            finally (return (values keys owners))))))
 
 (defmethod backend-run-system ((framework (eql :rove)) system-name)
   (run-rove-tests system-name))
 
 (defmethod backend-run-selected ((framework (eql :rove)) system-name test tests)
-  (run-rove-selected-tests (%select-rove-tests system-name test tests)))
+  (multiple-value-call #'run-rove-selected-tests (%select-rove-tests system-name test tests)))
 
 (defmethod backend-registered-tests ((framework (eql :rove)))
   (or (%registered-rove-tests) (make-hash-table :test 'eq)))

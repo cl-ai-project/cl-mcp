@@ -2143,8 +2143,10 @@ Notes:
   removed component no longer run merely because they share a package with current tests.
   A sibling system that still uses the component keeps its registrations.
   When two packages in separate files use the same symbol as a test name, a
-  whole run executes each package's test body. Keep suites in separate files
-  because Rove's file index can identify only one package per file.
+  whole run executes each package's test body. The defining suite's package
+  qualifies each `test_id`, including for imported symbols. Pass that ID to
+  `test` or `tests` to select the corresponding body. Keep suites in separate
+  files because Rove's file index can identify only one package per file.
 - If the implementation and tests have separate primary names, such as `app` and
   `app-tests`, the runner also checks local dependencies for edits within the same
   second as compilation. It leaves external and vendored caches alone. To explicitly

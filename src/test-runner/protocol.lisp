@@ -109,7 +109,7 @@ will load.  Called after the system's .asd has been read again.")
   (flet ((look-up (package)
            (multiple-value-bind (symbol status) (find-symbol name package)
              (when (and status (gethash symbol registered))
-               (return-from %resolve-registered-test symbol)))))
+               (return-from %resolve-registered-test (values symbol package))))))
     (look-up package)
     ;; FiveAM also accepts the same name registered in its own package.
     (when (eq framework :fiveam)
@@ -159,7 +159,9 @@ will load.  Called after the system's .asd has been read again.")
             :detail (format nil "Test name must be a string or symbol: ~S" test-name)))))
 
 (defun %selected-test-symbols (test tests framework)
-  "Resolve the complete TEST or TESTS selection before running any of its tests."
+  "Resolve TEST or TESTS completely before running any tests. Return the symbols
+and, as a second value, their requested packages. An imported symbol alone
+does not identify which Rove suite was selected."
   (let ((items (cond
                  (test (list test))
                  ((vectorp tests) (coerce tests 'list))
@@ -169,7 +171,11 @@ will load.  Called after the system's .asd has been read again.")
         (registered (%registered-test-names framework)))
     (when (null items)
       (error 'test-resolution-error :detail "tests must contain at least one test name"))
-    (mapcar (lambda (name) (%coerce-test-symbol name framework registered)) items)))
+    (loop for item in items
+          for (name package) = (multiple-value-list (%coerce-test-symbol item framework registered))
+          collect name into names
+          collect package into packages
+          finally (return (values names packages)))))
 
 (defun %qualified-test-name (symbol)
   "Return SYMBOL written PACKAGE::NAME, or :NAME for a keyword."

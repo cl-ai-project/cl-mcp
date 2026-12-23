@@ -3729,6 +3729,56 @@ SUBTEST and, when FAILING, one wrong assertion -- then call THUNK with its name.
                     (ok (and entry (gethash "source" entry)
                              (search file (gethash "file" (gethash "source" entry))))))))))))
 
+(deftest rove-identifies-an-imported-test-by-its-suite
+  (%call-with-sibling-rove-fixture
+   (lambda (dir shared)
+     (declare (ignore shared))
+     (%write-fixture-file
+      dir "clmcp-sib.asd"
+      "(asdf:defsystem \"clmcp-sib\" :class :package-inferred-system
+  :depends-on (\"rove\" \"clmcp-sib/tests/a\" \"clmcp-sib-other\"))")
+     (%write-fixture-file
+      dir "tests/a.lisp"
+      "(defpackage #:clmcp-sib/tests/a (:use #:cl #:rove) (:export #:round-trip #:empty-body))
+(in-package #:clmcp-sib/tests/a)
+(deftest round-trip (ok (= 1 2) \"first body\") (skip \"first skip\"))
+(deftest unrelated (ok (= 2 3) \"unrelated\"))
+(deftest empty-body (values))")
+     (%write-fixture-file
+      dir "other.lisp"
+      "(defpackage #:clmcp-sib-other (:use #:cl #:rove)
+  (:import-from #:clmcp-sib/tests/a #:round-trip #:empty-body))
+(in-package #:clmcp-sib-other)
+(deftest round-trip (testing \"nested\" (ok (= 4 5) \"second body\")) (skip \"second skip\"))
+(deftest empty-body (values))")
+     (let ((first "CLMCP-SIB/TESTS/A::ROUND-TRIP")
+           (second "CLMCP-SIB-OTHER::ROUND-TRIP"))
+       (dolist (tests (list nil (list second first)))
+         (let* ((raw (run-tests "clmcp-sib" :tests tests))
+                (report (build-run-tests-response raw))
+                (index (gethash "failures_index" report)))
+           (ok (eql (if tests 2 3) (gethash "failed" report)) (%summary-text raw))
+           (ok (= (if tests 2 3) (length index)))
+           (unless tests
+             (ok (equal '("CLMCP-SIB-OTHER::EMPTY-BODY" "CLMCP-SIB/TESTS/A::EMPTY-BODY")
+                        (sort (coerce (gethash "empty_tests" report) 'list) #'string<))))
+           (flet ((by-id (id field)
+                    (find id (gethash field report) :test #'equal
+                          :key (lambda (entry) (gethash "test_id" entry)))))
+             (loop for id in (list first second)
+                   for file in '("a.lisp" "other.lisp")
+                   for body in '("first body" "second body")
+                   for reason in '("first skip" "second skip")
+                   for entry = (by-id id "failures_index")
+                   for detail = (by-id id "failed_tests")
+                   for skip = (by-id id "skipped_tests")
+                   do (ok (and entry (eql 1 (gethash "failures" entry))
+                               (equal file (file-namestring
+                                            (gethash "file" (gethash "source" entry))))) id)
+                      (ok (and detail (equal body (gethash "description" detail))) id)
+                      (ok (and skip (find reason (gethash "reasons" skip) :test #'equal))
+                          id)))))))))
+
 (deftest fiveam-index-separates-test-packages-without-a-source
   (%call-with-fiveam-fixture
    "clmcp-fiveam-index"

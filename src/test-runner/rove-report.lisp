@@ -238,9 +238,10 @@ failed assertion with a placeholder form, even if no check was reached."
       (walk node))
     (values checks (nreverse reasons) failed-p)))
 
-(defun %rove-count-tests (entries observations)
+(defun %rove-count-tests (entries observations &key package packages)
   "Count outcomes once per top-level test and add its checks to OBSERVATIONS.
-A test that only skipped is pending even though Rove marks it passed."
+PACKAGE identifies a whole suite, or PACKAGES gives the suite of each selected
+entry in result order. A test with only skips is pending even if Rove passed it."
   (let ((test-class (%rove-result-symbol "TEST"))
         (test-name (fdefinition (%rove-result-symbol "TEST-NAME")))
         (passed 0) (failed 0) (pending 0))
@@ -248,31 +249,26 @@ A test that only skipped is pending even though Rove marks it passed."
       (multiple-value-bind (checks reasons failed-p) (%rove-tally entry)
         (ecase (record-test-observations
                 observations (%safe-test-name test-name entry) checks reasons failed-p
-                :entries (if (typep entry test-class) 1 0))
+                :entries (if (typep entry test-class) 1 0)
+                :package (or package (pop packages)))
           (:passed (incf passed))
           (:failed (incf failed))
           (:pending (incf pending)))))
     (values passed failed pending)))
 
-(defun %rove-extract-selected-failures (results)
-  "Extract failure details from selected test RESULTS returned by rove:run-tests.
-Handles test nodes (with TEST-NAME) containing (testing ...) blocks.
-Also includes defensive handling for bare FAILED-ASSERTION objects in case
-a future Rove version returns them directly instead of crashing."
+(defun %rove-extract-selected-failures (results &optional packages)
+  "Extract failures from selected RESULTS and their PACKAGES in result order.
+Handle nested TESTING blocks and bare assertions without a test name."
   (let* ((pkg (find-package :rove/core/result))
          (test-name-fn (fdefinition (find-symbol "TEST-NAME" pkg)))
-         (failed-assertion-class (find-symbol "FAILED-ASSERTION" pkg))
-         (failure-details nil))
-    (dolist (test-result results)
-      (if (typep test-result failed-assertion-class)
-          ;; A direct assertion has no test name, so its form prints in the
-          ;; runner's package.
-          (let ((detail (%rove-failure-detail test-result nil)))
-            (setf (gethash "test_name" detail) (princ-to-string test-result))
-            (push detail failure-details))
-          ;; Test node — recurse via %rove-extract-assertions
-          (let ((name (funcall test-name-fn test-result)))
-            (dolist (assertion (%rove-extract-assertions test-result
-                                                        (%test-name-package name) name))
-              (push assertion failure-details)))))
-    (nreverse failure-details)))
+         (failed-assertion-class (find-symbol "FAILED-ASSERTION" pkg)))
+    (loop for node in results
+          for package = (pop packages)
+          if (typep node failed-assertion-class)
+            collect (let ((detail (%rove-failure-detail node nil)))
+                      (setf (gethash "test_name" detail) (princ-to-string node))
+                      detail)
+          else
+            append (let* ((name (funcall test-name-fn node))
+                          (owner (or package (%test-name-package name))))
+                     (%rove-extract-assertions node owner name)))))
