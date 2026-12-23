@@ -7,7 +7,8 @@
   (:import-from #:cl-mcp/src/object-registry
                 #:inspectable-p
                 #:register-object
-                #:lookup-object)
+                #:lookup-inspection-root
+                #:+max-registry-size+)
   (:import-from #:cl-mcp/src/code-refs-core
                 #:qualified-symbol-name)
   (:import-from #:cl-mcp/src/utils/printing
@@ -18,7 +19,8 @@
                 #:make-ht)
   (:export #:inspect-object-by-id
            #:generate-result-preview
-           #:format-inspect-elements))
+           #:format-inspect-elements
+           #:inspection-continuation-text))
 
 (in-package #:cl-mcp/src/inspect-core)
 
@@ -54,170 +56,143 @@ range, or anything that is not a number, string, character or symbol."
            node))
         (t (repr printed (%type-name object)))))))
 
-(defun %ensure-object-id (object seen-table)
-  "Return OBJECT's ID from SEEN-TABLE, registering it if needed."
-  (or (gethash object seen-table)
-      (let ((id (register-object object)))
-        (setf (gethash object seen-table) id)
-        id)))
+(defstruct (inspection (:constructor %make-inspection (max-depth max-elements offset)))
+  "State shared by every branch of one result preview or explicit inspection."
+  max-depth
+  max-elements
+  offset
+  (seen (make-hash-table :test #'eq))
+  (active (make-hash-table :test #'eq))
+  (id-limit-p nil))
 
-(defun %make-object-ref (object seen-table &key circular-p)
-  "Return a reference hash-table for OBJECT.
-When CIRCULAR-P is true, returns a circular reference marker."
-  (let ((id (%ensure-object-id object seen-table)))
-    (if circular-p
-        (make-ht "kind" "circular-ref"
-                 "ref_id" id
-                 "summary" (format nil "<circular to #~A>" id))
-        (make-ht "kind" "object-ref"
-                 "id" id
-                 "summary" (safe-prin1 object)
-                 "type" (%type-name object)))))
+;; DEFSTRUCT has no per-slot docstring syntax. Document the readers.
+(setf (documentation 'inspection-max-depth 'function)
+      "Depth at which a new child becomes an object reference."
+      (documentation 'inspection-max-elements 'function)
+      "Maximum number of elements or entries per collection."
+      (documentation 'inspection-offset 'function)
+      "Number of rows to skip in the root, before registering any children."
+      (documentation 'inspection-seen 'function)
+      "Map of distinct objects to handles in this traversal, including the root."
+      (documentation 'inspection-active 'function)
+      "Objects on the current path, for distinguishing cycles from shared references."
+      (documentation 'inspection-id-limit-p 'function)
+      "True once a new object would exceed this response's id budget.")
 
-(defun %value-repr (object seen-table active-table depth max-depth max-elements)
-  "Return representation of OBJECT, registering if inspectable.
-Returns either a primitive value representation, an object-ref, or a circular-ref.
+(defun %value-repr (object view depth)
+  "Describe a child. Only distinct inspectable objects spend an id.
+The root is already in SEEN. At capacity, a primitive, cycle or shared
+reference still fits. The first missing id ends the page at this row."
+  (unless (inspectable-p object)
+    (return-from %value-repr (%primitive-value-repr object)))
+  (let* ((seen (inspection-seen view))
+         (known (gethash object seen))
+         (child-depth (1+ depth)))
+    (cond
+      ((gethash object (inspection-active view))
+       (make-ht "kind" "circular-ref" "ref_id" known
+                "summary" (format nil "<circular to #~A>" known)))
+      ((and (not known) (>= (hash-table-count seen) +max-registry-size+))
+       (setf (inspection-id-limit-p view) t)
+       nil)
+      (t
+       (let ((id (or known (setf (gethash object seen) (register-object object)))))
+         (if (or known (>= child-depth (inspection-max-depth view)))
+             (make-ht "kind" "object-ref" "id" id
+                      "summary" (safe-prin1 object) "type" (%type-name object))
+             (%inspect-object-impl object view child-depth)))))))
 
-An expanded result carries its \"id\" just as an object-ref does.  Without it,
-raising MAX-DEPTH removed the very handles it was raised to reach: at depth 1 a
-slot came back as an object-ref and showed [object-id: N], while at depth 2 the
-same slot was expanded in place and showed none, so the deeper view was the one
-you could not drill into."
-  (if (inspectable-p object)
-      (let ((child-depth (1+ depth)))
-        (cond
-          ;; Object appears on the active path: true cycle.
-          ((gethash object active-table)
-           (%make-object-ref object seen-table :circular-p t))
-          ;; Respect depth boundary by returning a reference.
-          ((>= child-depth max-depth)
-           (%make-object-ref object seen-table))
-          ;; Already seen elsewhere: shared reference, not a cycle.
-          ((gethash object seen-table)
-           (%make-object-ref object seen-table))
-          ;; First time and depth allows expansion.
-          (t
-           (let ((id (%ensure-object-id object seen-table))
-                 (expanded (%inspect-object-impl object seen-table active-table
-                                                 child-depth max-depth
-                                                 max-elements)))
-             (when (hash-table-p expanded)
-               (setf (gethash "id" expanded) id))
-             expanded))))
-      (%primitive-value-repr object)))
+(defun %collect-rows (object view depth meta visit)
+  "Call VISIT with the starting index and a function to accept each row.
+Stop each enclosing collection at the first incomplete row. Reopen that
+row at depth one so even a single very large subtree makes progress."
+  (let* ((offset (if (zerop depth) (inspection-offset view) 0))
+         (index offset)
+         (end (+ offset (inspection-max-elements view)))
+         (rows nil))
+    (when (plusp offset)
+      (setf (gethash "offset" meta) offset))
+    (block collect
+      (funcall visit offset
+               (lambda (row)
+                 (when (inspection-id-limit-p view)
+                   (setf (gethash "truncated" meta) t
+                         (gethash "continuation" meta)
+                         (make-ht "id" (gethash object (inspection-seen view))
+                                  "offset" index "max_depth" 1
+                                  "max_elements" (max 1 (- end index))))
+                   (return-from collect))
+                 (push row rows)
+                 (incf index))))
+    (nreverse rows)))
 
 ;;; Type-specific inspection functions
 
-(defun %inspect-cons
-       (object seen-table active-table depth max-depth max-elements)
-  "Inspect a cons/list.  Detects circular CDR chains to prevent infinite loops."
-  (let ((elements nil)
-        (count 0)
-        (truncated nil)
-        (current object)
-        (cdr-seen (make-hash-table :test #'eq)))
-    (setf (gethash object cdr-seen) t)
-    (loop while (consp current)
-          do (if (>= count max-elements)
-                 (progn (setf truncated t) (return))
-                 (progn
-                  (push
-                   (%value-repr (car current) seen-table active-table depth
-                                max-depth max-elements)
-                   elements)
-                  (incf count)
-                  (setf current (cdr current))
-                  (when (and (consp current) (gethash current cdr-seen))
-                    (setf truncated t)
-                    (return))
-                  (when (consp current)
-                    (setf (gethash current cdr-seen) t)))))
-    (when (and current (not truncated))
-      (push
-       (make-ht "kind" "dotted-tail" "value"
-                (%value-repr current seen-table active-table depth max-depth
-                             max-elements))
-       elements))
-    (let ((ht
-           (make-ht "kind" "list" "summary" (safe-prin1 object) "elements"
-                    (nreverse elements))))
-      (setf (gethash "meta" ht)
-              (make-ht "length"
-                       (if truncated
-                           (format nil ">~A" max-elements)
-                           count)
-                       "truncated" truncated "max_elements" max-elements))
-      ht)))
+(defun %inspect-cons (object view depth)
+  "Inspect a list, including a dotted tail. Stop at a repeated CDR."
+  (let* ((limit (inspection-max-elements view))
+         (meta (make-ht "max_elements" limit "truncated" nil))
+         (seen (make-hash-table :test #'eq))
+         (count 0))
+    (flet ((visit (offset emit)
+             (loop with current = object
+                   while (consp current)
+                   do (when (or (>= count (+ offset limit)) (gethash current seen))
+                        (setf (gethash "truncated" meta) t)
+                        (return))
+                      (setf (gethash current seen) t)
+                      (when (>= count offset)
+                        (funcall emit (%value-repr (car current) view depth)))
+                      (incf count)
+                      (setf current (cdr current))
+                   finally
+                      (when (and current (>= count offset))
+                        (funcall emit (make-ht "kind" "dotted-tail"
+                                               "value" (%value-repr current view depth)))))))
+      (let ((elements (%collect-rows object view depth meta #'visit)))
+        (setf (gethash "length" meta)
+              (if (gethash "truncated" meta) (format nil ">~D" count) count))
+        (make-ht "kind" "list" "summary" (safe-prin1 object)
+                 "elements" elements "meta" meta)))))
 
-(defun %inspect-vector (object seen-table active-table depth max-depth max-elements)
-  "Inspect a vector."
-  (let* ((len (length object))
-         (limit (min len max-elements))
-         (elements (loop for i from 0 below limit
-                         collect (%value-repr (aref object i) seen-table active-table
-                                              depth max-depth max-elements)))
-         (truncated (> len max-elements)))
-    (let ((ht (make-ht "kind" "array"
-                       "summary" (safe-prin1 object)
-                       "element_type" (let ((et (array-element-type object)))
-                                        (if (eq et t) "T" (prin1-to-string et)))
-                       "dimensions" (list len)
-                       "elements" elements)))
-      (setf (gethash "meta" ht)
-            (make-ht "total_elements" len
-                     "truncated" truncated
-                     "max_elements" max-elements))
-      ht)))
+(defun %inspect-array (object view depth)
+  "Inspect an array in row-major order, respecting a vector's fill pointer."
+  (let* ((vector-p (vectorp object))
+         (total (if vector-p (length object) (array-total-size object)))
+         (limit (inspection-max-elements view))
+         (meta (make-ht "total_elements" total "max_elements" limit)))
+    (flet ((visit (offset emit)
+             (let ((end (min total (+ offset limit))))
+               (setf (gethash "truncated" meta) (< end total))
+               (loop for i from offset below end
+                     do (funcall emit (%value-repr (row-major-aref object i) view depth))))))
+      (make-ht "kind" "array" "summary" (safe-prin1 object)
+               "element_type" (let ((type (array-element-type object)))
+                                (if (eq type t) "T" (prin1-to-string type)))
+               "dimensions" (if vector-p (list total) (array-dimensions object))
+               "elements" (%collect-rows object view depth meta #'visit)
+               "meta" meta))))
 
-(defun %inspect-array (object seen-table active-table depth max-depth max-elements)
-  "Inspect a multi-dimensional array."
-  (let* ((dims (array-dimensions object))
-         (total (array-total-size object))
-         (limit (min total max-elements))
-         (elements (loop for i from 0 below limit
-                         collect (%value-repr (row-major-aref object i)
-                                              seen-table active-table
-                                              depth max-depth max-elements)))
-         (truncated (> total max-elements)))
-    (let ((ht (make-ht "kind" "array"
-                       "summary" (safe-prin1 object)
-                       "element_type" (let ((et (array-element-type object)))
-                                        (if (eq et t) "T" (prin1-to-string et)))
-                       "dimensions" dims
-                       "elements" elements)))
-      (setf (gethash "meta" ht)
-            (make-ht "total_elements" total
-                     "truncated" truncated
-                     "max_elements" max-elements))
-      ht)))
-
-(defun %inspect-hash-table (object seen-table active-table depth max-depth max-elements)
-  "Inspect a hash-table."
-  (let ((entries '())
-        (count 0)
-        (truncated nil)
-        (total (hash-table-count object)))
-    (block collect
-      (maphash (lambda (k v)
-                 (when (>= count max-elements)
-                   (setf truncated t)
-                   (return-from collect))
-                 (push (make-ht "key" (%value-repr k seen-table active-table
-                                                    depth max-depth max-elements)
-                                "value" (%value-repr v seen-table active-table
-                                                      depth max-depth max-elements))
-                       entries)
-                 (incf count))
-               object))
-    (let ((ht (make-ht "kind" "hash-table"
-                       "summary" (safe-prin1 object)
-                       "test" (symbol-name (hash-table-test object))
-                       "entries" (nreverse entries))))
-      (setf (gethash "meta" ht)
-            (make-ht "count" total
-                     "truncated" truncated
-                     "max_elements" max-elements))
-      ht)))
+(defun %inspect-hash-table (object view depth)
+  "Inspect complete key/value pairs, sharing the budget between both sides."
+  (let* ((total (hash-table-count object))
+         (limit (inspection-max-elements view))
+         (meta (make-ht "count" total "max_elements" limit)))
+    (flet ((visit (offset emit)
+             (let ((index 0)
+                   (end (+ offset limit)))
+               (setf (gethash "truncated" meta) (< end total))
+               (maphash (lambda (key value)
+                          (when (>= index end) (return-from visit))
+                          (when (>= index offset)
+                            (funcall emit (make-ht "key" (%value-repr key view depth)
+                                                   "value" (%value-repr value view depth))))
+                          (incf index))
+                        object))))
+      (make-ht "kind" "hash-table" "summary" (safe-prin1 object)
+               "test" (symbol-name (hash-table-test object))
+               "entries" (%collect-rows object view depth meta #'visit)
+               "meta" meta))))
 
 (defun %inspect-function (object)
   "Inspect a function."
@@ -249,146 +224,77 @@ you could not drill into."
        (let ((class (class-of object)))
          (typep class 'structure-class))))
 
-(defun %inspect-structure
-    (object seen-table active-table depth max-depth max-elements)
-  "Inspect a structure."
-  (let ((slots '())
-        (class-name (%type-name object))
-        ;; A slot can itself contain the keyword :UNBOUND.
-        (unbound-marker (list :unbound)))
-    #+sbcl
-    (let ((layout-of-fn (find-symbol "LAYOUT-OF" "SB-KERNEL"))
-          (dd-slots-fn (find-symbol "DD-SLOTS" "SB-KERNEL"))
-          (dsd-name-fn (find-symbol "DSD-NAME" "SB-KERNEL"))
-          (dsd-accessor-fn (find-symbol "DSD-ACCESSOR-NAME" "SB-KERNEL")))
-      ;; Modern SBCL path: layout-of → layout-info → dd-slots.
-      ;; Isolated in its own handler-case so errors here do not
-      ;; prevent the legacy fallback from running.
-      (handler-case
-          (let ((layout-info-fn (find-symbol "LAYOUT-INFO" "SB-KERNEL")))
-            (when (and layout-of-fn layout-info-fn dd-slots-fn
-                       dsd-name-fn dsd-accessor-fn
-                       (fboundp layout-of-fn) (fboundp layout-info-fn))
-              (let* ((layout (funcall layout-of-fn object))
-                     (dd (funcall layout-info-fn layout)))
-                (when dd
-                  (dolist (dsd (funcall dd-slots-fn dd))
-                    (let* ((slot-name (symbol-name (funcall dsd-name-fn dsd)))
-                           (accessor (funcall dsd-accessor-fn dsd))
-                           (value (handler-case (funcall accessor object)
-                                    (error () unbound-marker))))
-                      (push (make-ht "name" slot-name
-                                     "value"
-                                     (if (eq value unbound-marker)
-                                         (make-ht "kind" "unbound"
-                                                  "summary" "#<unbound-slot>")
-                                         (%value-repr value seen-table
-                                                      active-table depth
-                                                      max-depth max-elements)))
-                            slots)))))))
-        (error () nil))
-      ;; Legacy SBCL path: layout-of → wrapper-info → wrapper-dd → dd-slots.
-      ;; Only tried when the modern path produced no slots.
-      (when (null slots)
-        (handler-case
-            (let ((wrapper-info-fn (find-symbol "WRAPPER-INFO" "SB-KERNEL"))
-                  (wrapper-dd-fn (find-symbol "WRAPPER-DD" "SB-KERNEL")))
-              (when (and wrapper-info-fn wrapper-dd-fn layout-of-fn
-                         dd-slots-fn dsd-name-fn dsd-accessor-fn
-                         (fboundp layout-of-fn) (fboundp wrapper-info-fn))
-                (let ((layout (funcall wrapper-info-fn
-                                       (funcall layout-of-fn object))))
-                  (when layout
-                    (let ((dd (funcall wrapper-dd-fn layout)))
-                      (when dd
-                        (dolist (dsd (funcall dd-slots-fn dd))
-                          (let* ((slot-name
-                                   (symbol-name (funcall dsd-name-fn dsd)))
-                                 (accessor (funcall dsd-accessor-fn dsd))
-                                 (value
-                                   (handler-case (funcall accessor object)
-                                     (error () unbound-marker))))
-                            (push (make-ht
-                                   "name" slot-name
-                                   "value"
-                                   (if (eq value unbound-marker)
-                                       (make-ht "kind" "unbound"
-                                                "summary" "#<unbound-slot>")
-                                       (%value-repr value seen-table
-                                                    active-table depth
-                                                    max-depth max-elements)))
-                                  slots)))))))))
-          (error () nil))))
-    (let ((ht (make-ht "kind" "structure"
-                       "class" class-name
-                       "summary" (safe-prin1 object)
-                       "slots" (nreverse slots))))
-      (setf (gethash "meta" ht) (make-ht "slot_count" (length slots)))
-      ht)))
+(defun %inspect-slots (object view depth kind visit)
+  "Use the same page boundary for CLOS and structure slots."
+  (let* ((meta (make-ht))
+         (slots (%collect-rows object view depth meta visit)))
+    (setf (gethash "slot_count" meta) (length slots))
+    (make-ht "kind" kind "class" (%type-name object) "summary" (safe-prin1 object)
+             "slots" slots "meta" meta)))
 
-(defun %inspect-instance (object seen-table active-table depth max-depth max-elements)
+#+sbcl
+(defun %structure-slots (object)
+  "Read the structure's slot descriptions using the available SBCL layout API."
+  (let ((layout (funcall (find-symbol "LAYOUT-OF" "SB-KERNEL") object))
+        (dd-slots (find-symbol "DD-SLOTS" "SB-KERNEL")))
+    (or (ignore-errors
+          (funcall dd-slots (funcall (find-symbol "LAYOUT-INFO" "SB-KERNEL") layout)))
+        ;; Legacy SBCL used a wrapper between the layout and the description.
+        (let ((wrapper (funcall (find-symbol "WRAPPER-INFO" "SB-KERNEL") layout)))
+          (funcall dd-slots (funcall (find-symbol "WRAPPER-DD" "SB-KERNEL") wrapper))))))
+
+#+sbcl
+(defun %inspect-structure (object view depth)
+  "Inspect a structure, skipping slots before the requested offset."
+  (flet ((visit (offset emit)
+           (handler-case
+               (let ((name-fn (find-symbol "DSD-NAME" "SB-KERNEL"))
+                     (accessor-fn (find-symbol "DSD-ACCESSOR-NAME" "SB-KERNEL")))
+                 (dolist (slot (nthcdr offset (%structure-slots object)))
+                   (let* ((name (funcall name-fn slot))
+                          (accessor (funcall accessor-fn slot))
+                          (repr (handler-case (funcall accessor object)
+                                  (:no-error (value) (%value-repr value view depth))
+                                  (error () (make-ht "kind" "unbound"
+                                                     "summary" "#<unbound-slot>")))))
+                     (funcall emit (make-ht "name" (symbol-name name) "value" repr)))))
+             (error () nil))))
+    (%inspect-slots object view depth "structure" #'visit)))
+
+(defun %inspect-instance (object view depth)
   "Inspect a CLOS instance."
-  (let ((slots '())
-        (class (class-of object))
-        (class-name (%type-name object)))
-    #+sbcl
-    (handler-case
-        (let* ((mop-pkg (find-package "SB-MOP"))
-               (class-slots-fn (when mop-pkg (find-symbol "CLASS-SLOTS" mop-pkg)))
-               (slot-def-name-fn (when mop-pkg (find-symbol "SLOT-DEFINITION-NAME" mop-pkg))))
-          (when (and class-slots-fn slot-def-name-fn
-                     (fboundp class-slots-fn) (fboundp slot-def-name-fn))
-            (dolist (slot (funcall class-slots-fn class))
-              (let* ((name (funcall slot-def-name-fn slot))
-                     (repr (if (slot-boundp object name)
-                               (%value-repr (slot-value object name) seen-table active-table
-                                            depth max-depth max-elements)
-                               (make-ht "kind" "unbound" "summary" "#<unbound-slot>"))))
-                (push (make-ht "name" (symbol-name name) "value" repr) slots)))))
-      (error () nil))
-    #-sbcl
-    nil  ; Non-SBCL fallback: no slot introspection
-    (let ((ht (make-ht "kind" "instance"
-                       "class" class-name
-                       "summary" (safe-prin1 object)
-                       "slots" (nreverse slots))))
-      (setf (gethash "meta" ht)
-            (make-ht "slot_count" (length slots)))
-      ht)))
+  (flet ((visit (offset emit)
+           #-sbcl (declare (ignore offset emit))
+           #+sbcl
+           (handler-case
+               (dolist (slot (nthcdr offset (sb-mop:class-slots (class-of object))))
+                 (let* ((name (sb-mop:slot-definition-name slot))
+                        (repr (if (slot-boundp object name)
+                                  (%value-repr (slot-value object name) view depth)
+                                  (make-ht "kind" "unbound" "summary" "#<unbound-slot>"))))
+                   (funcall emit (make-ht "name" (symbol-name name) "value" repr))))
+             (error () nil))))
+    (%inspect-slots object view depth "instance" #'visit)))
 
-(defun %inspect-object-impl (object seen-table active-table depth max-depth max-elements)
-  "Internal implementation of object inspection."
-  (setf (gethash object active-table) t)
-  (unwind-protect
-       (cond
-         ;; List/cons
-         ((consp object)
-          (%inspect-cons object seen-table active-table depth max-depth max-elements))
-         ;; Vector (1D array)
-         ((and (arrayp object) (= 1 (array-rank object)))
-          (%inspect-vector object seen-table active-table depth max-depth max-elements))
-         ;; Multi-dimensional array
-         ((arrayp object)
-          (%inspect-array object seen-table active-table depth max-depth max-elements))
-         ;; Hash-table
-         ((hash-table-p object)
-          (%inspect-hash-table object seen-table active-table depth max-depth max-elements))
-         ;; Function
-         ((functionp object)
-          (%inspect-function object))
-         ;; Structure (SBCL-specific check)
-         #+sbcl
-         ((%sbcl-structure-p object)
-          (%inspect-structure object seen-table active-table depth max-depth max-elements))
-         ;; CLOS instance
-         ((typep object 'standard-object)
-          (%inspect-instance object seen-table active-table depth max-depth max-elements))
-         ;; Fallback: other types
-         (t
-          (make-ht "kind" "other"
-                   "summary" (safe-prin1 object)
-                   "type" (%type-name object))))
-    (remhash object active-table)))
+(defun %inspect-object-impl (object view depth)
+  "Expand a registered object, marking it active only along the current path."
+  (let ((active (inspection-active view)))
+    (setf (gethash object active) t)
+    (unwind-protect
+         (let ((result
+                 (cond
+                   ((consp object) (%inspect-cons object view depth))
+                   ((arrayp object) (%inspect-array object view depth))
+                   ((hash-table-p object) (%inspect-hash-table object view depth))
+                   ((functionp object) (%inspect-function object))
+                   #+sbcl
+                   ((%sbcl-structure-p object) (%inspect-structure object view depth))
+                   ((typep object 'standard-object) (%inspect-instance object view depth))
+                   (t (make-ht "kind" "other" "summary" (safe-prin1 object)
+                               "type" (%type-name object))))))
+           (setf (gethash "id" result) (gethash object (inspection-seen view)))
+           result)
+      (remhash object active))))
 
 (defun %clos-hint (object)
   "Return the line pointing at clos-describe for OBJECT, or NIL.
@@ -441,25 +347,27 @@ the expression, or re-run the tests -- for a current object id."
 \"o-4f1c9a0e7b2d58c3a91e06f2d7b48c5e-17\", taken from result_object_id or an [object-id: ...] marker."
                                 id)))))
 
-(defun inspect-object-by-id (id &key (max-depth 1) (max-elements 50))
-  "Inspect the object the handle ID names in the registry.
-Returns a hash-table with inspection results or error info.  A handle from an
-earlier worker image or an earlier generation of the registry is refused as
-stale (OBJECT_STALE); it never resolves to another object."
-  (multiple-value-bind (object found-p why) (lookup-object id)
+(defun %inspect-root (object id max-depth max-elements offset)
+  "Seed the traversal with the caller-visible root id, including it in the budget."
+  (let ((view (%make-inspection max-depth max-elements offset)))
+    (setf (gethash object (inspection-seen view)) id)
+    (%inspect-object-impl object view 0)))
+
+(defun inspect-object-by-id (id &key (max-depth 1) (max-elements 50) (offset 0))
+  "Inspect the object named by ID, skipping OFFSET rows of the root only.
+Return structured data or an error. A handle from a previous generation
+is stale (OBJECT_STALE) and never resolves to another object."
+  (unless (typep offset '(integer 0 *))
+    (return-from inspect-object-by-id
+      (make-ht "error" t "code" "INVALID_OFFSET"
+               "message" "offset must be a non-negative integer")))
+  (multiple-value-bind (object found-p why) (lookup-inspection-root id)
     (if found-p
         (handler-case
-            (let ((seen (make-hash-table :test 'eq))
-                  (active (make-hash-table :test 'eq))
-                  (result nil))
-              ;; Seed root ID so child references to root point to the caller-visible ID.
-              (setf (gethash object seen) id)
-              (setf result (%inspect-object-impl object seen active 0 max-depth max-elements))
-              (setf (gethash "id" result) id)
-              ;; Only the object asked about gets a hint, never its elements.
-              (let ((hint (%clos-hint object)))
-                (when hint
-                  (setf (gethash "hint" result) hint)))
+            (let ((result (%inspect-root object id max-depth max-elements offset))
+                  (hint (%clos-hint object)))
+              (when hint
+                (setf (gethash "hint" result) hint))
               result)
           (serious-condition (e)
             (make-ht "error" t
@@ -468,22 +376,10 @@ stale (OBJECT_STALE); it never resolves to another object."
         (%lookup-failure id why))))
 
 (defun generate-result-preview (object &key (max-depth 1) (max-elements 8))
-  "Generate a lightweight preview of OBJECT for inclusion in repl-eval response.
-Unlike inspect-object-by-id, this takes a raw object (not an ID) and registers it.
-Returns a hash-table with:
-  - id: the registered object ID
-  - kind, type, summary, etc.: structural preview
-  - truncated: T if elements were omitted due to max-elements limit
-For nested non-primitive values, id fields are included for drill-down."
-  (let ((id (register-object object))
-         (seen (make-hash-table :test 'eq))
-         (active (make-hash-table :test 'eq))
-         (result nil))
-    (setf (gethash object seen) id)
-    (setf result
-          (%inspect-object-impl object seen active 0 max-depth max-elements))
-    (setf (gethash "id" result) id)
-    result))
+  "Register OBJECT and preview it with the same id limit as inspect-object.
+If the tree needs more ids, meta.continuation holds inspect-object arguments
+for resuming from the first incomplete row without reevaluating the input."
+  (%inspect-root object (register-object object) max-depth max-elements 0))
 
 (defparameter *inspect-format-max-depth* 8
   "How deep %WRITE-INSPECT-BODY will recurse into an already-generated preview.
@@ -518,6 +414,15 @@ or for a cycle."
                   (and v (plusp (length v))))))
          (or (filled "elements") (filled "entries") (filled "slots")))))
 
+(defun inspection-continuation-text (result)
+  "When the registry limit cut RESULT short, explain how to resume it."
+  (let* ((meta (gethash "meta" result))
+         (next (and meta (gethash "continuation" meta))))
+    (when next
+      (format nil "Object ID limit reached. Continue with inspect-object id=~A ~
+offset=~D max_depth=1 max_elements=~D."
+              (gethash "id" next) (gethash "offset" next) (gethash "max_elements" next)))))
+
 (defun %write-inspect-body (stream node indent depth)
   "Write NODE's elements, entries, slots and truncation note to STREAM, each
 line indented INDENT spaces, recursing into a child that was itself expanded.
@@ -536,11 +441,12 @@ its structure under the row it keys reads as the value's."
              (when (and (< depth *inspect-format-max-depth*)
                         (%inspect-expandable-p repr))
                (%write-inspect-body stream repr (+ indent 4) (1+ depth)))))
-      (let ((elements (gethash "elements" node)))
+      (let ((elements (gethash "elements" node))
+            (meta (gethash "meta" node)))
         (when (and elements (plusp (length elements)))
           (format stream "~&~AElements:" pad)
           (loop for element in (coerce elements 'list)
-                for i from 0
+                for i from (or (and (hash-table-p meta) (gethash "offset" meta)) 0)
                 for tail-p = (and (hash-table-p element)
                                   (equal "dotted-tail" (gethash "kind" element)))
                 for value = (if tail-p (gethash "value" element) element)
@@ -581,13 +487,16 @@ its structure under the row it keys reads as the value's."
                                  (or (gethash "id" v) (gethash "ref_id" v))))
                        (nested v))))))
       (let ((meta (gethash "meta" node)))
-        (when (and meta (hash-table-p meta) (gethash "truncated" meta))
+        (when (and (hash-table-p meta) (gethash "truncated" meta))
           ;; Different inspectors use different keys for total count:
           ;; list="length", vector/array="total_elements", hash-table="count"
           (let ((total (or (gethash "total_elements" meta)
                            (gethash "count" meta)
                            (gethash "length" meta))))
-            (format stream "~&~A... (truncated, ~A total)" item-pad total)))))))
+            (let ((next (inspection-continuation-text node)))
+              (if next
+                  (format stream "~&~A... (truncated) ~A" item-pad next)
+                  (format stream "~&~A... (truncated, ~A total)" item-pad total)))))))))
 
 (defun format-inspect-elements (inspection-result &key (header t))
   "Format structured inspection data as human-readable text lines.

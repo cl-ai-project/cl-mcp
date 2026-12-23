@@ -6,6 +6,10 @@
                 #:deftest #:testing #:ok)
   (:import-from #:cl-mcp/src/object-registry
                 #:register-object
+                #:lookup-object
+                #:inspectable-p
+                #:registry-count
+                #:+max-registry-size+
                 #:*object-registry*
                 #:make-object-registry)
   (:import-from #:cl-mcp/src/inspect
@@ -46,6 +50,158 @@
 (defun with-fresh-registry (thunk)
   (let ((*object-registry* (make-object-registry)))
     (funcall thunk)))
+
+(defun inspection-grid (rows columns)
+  "Make ROWS vectors of COLUMNS distinct conses for inspection."
+  (coerce (loop for i below rows
+                collect (coerce (loop for j below columns collect (list i j)) 'vector))
+          'vector))
+
+(defun valid-tree-ids-p (node object)
+  "Check every advertised handle against the corresponding vector or list in OBJECT."
+  (let ((id (or (gethash "id" node) (gethash "ref_id" node))))
+    (if (inspectable-p object)
+        (and id (eq object (lookup-object id))
+             (loop for child in (gethash "elements" node)
+                   for i from 0 always (valid-tree-ids-p child (elt object i))))
+        (null id))))
+
+(defun follow-continuation (result)
+  "Use the advertised arguments as a client would, through the inline tool."
+  (let ((*use-worker-pool* nil)
+        (args (gethash "continuation" (gethash "meta" result))))
+    (when args
+      (gethash "result" (funcall (get-tool-handler "inspect-object") (make-state) 1 args)))))
+
+(deftest inspect-id-budget-spans-the-whole-tree
+  (dolist (rows '(19 20 50))
+    (let* ((*object-registry* (make-object-registry))
+           (grid (inspection-grid rows 50))
+           (id (register-object grid))
+           (result (inspect-object-by-id id :max-depth 2))
+           (meta (gethash "meta" result))
+           (elements (gethash "elements" result)))
+      (ok (equal id (gethash "id" result)))
+      (ok (valid-tree-ids-p result grid) "every id names the object shown")
+      (ok (<= (registry-count) +max-registry-size+))
+      (cond ((= rows 19)
+             (ok (= (length elements) rows))
+             (ok (every (lambda (row) (= 50 (length (gethash "elements" row)))) elements))
+             (ok (not (gethash "truncated" meta))))
+            (t
+             (ok (gethash "truncated" meta))
+             (ok (search "inspect-object" (cl-mcp/src/inspect:format-inspect-elements result)))
+             (let ((page (follow-continuation result)))
+               (ok page "continuation leads to the remaining rows")
+               (when page
+                 (let* ((last-row (car (last (gethash "elements" page))))
+                        (row-id (gethash "id" last-row)))
+                   (ok (eq (lookup-object row-id) (aref grid (1- rows))))
+                   (ok (valid-tree-ids-p (inspect-object-by-id row-id)
+                                         (aref grid (1- rows))))))))))))
+
+(deftest result-preview-respects-the-same-id-budget
+  (let ((*object-registry* (make-object-registry)))
+    (labels ((tree (depth)
+               (if (zerop depth)
+                   (list :leaf)
+                   (coerce (loop repeat 8 collect (tree (1- depth))) 'vector))))
+      (let* ((root (tree 4))
+             (response (cl-mcp/src/tools/response-builders:build-eval-response
+                        "tree" root "" "" nil :include-result-preview t :preview-max-depth 4))
+             (preview (gethash "result_preview" response))
+             (id (gethash "result_object_id" response)))
+        (ok (equal id (gethash "id" preview)))
+        (ok (eq root (lookup-object id)))
+        (ok (valid-tree-ids-p preview root))
+        (ok (gethash "truncated" (gethash "meta" preview)))
+        (ok (search "inspect-object" (gethash "text" (aref (gethash "content" response) 0))))
+        (ok (follow-continuation preview))))))
+
+(deftest inspect-retains-an-old-root-across-repeated-reads
+  (let* ((*object-registry* (make-object-registry))
+         (root (aref (inspection-grid 1 50) 0))
+         (id (register-object root)))
+    (loop repeat (1- +max-registry-size+) do (register-object (list :filler)))
+    (ok (loop repeat 25
+              for result = (inspect-object-by-id id)
+              always (and (equal id (gethash "id" result))
+                          (= 50 (length (gethash "elements" result)))
+                          (valid-tree-ids-p result root)
+                          (= +max-registry-size+ (registry-count)))))))
+
+(deftest inspect-at-capacity-reuses-shared-and-circular-ids
+  (let* ((*object-registry* (make-object-registry))
+         (capacity +max-registry-size+)
+         (root (aref (inspection-grid 1 (+ capacity 3)) 0))
+         (id (register-object root)))
+    ;; With all ids in use, these three rows need no new id. The next one does.
+    (setf (aref root (1- capacity)) (aref root 0)
+          (aref root capacity) root
+          (aref root (1+ capacity)) 42)
+    (let* ((result (inspect-object-by-id id :max-elements (length root)))
+           (elements (gethash "elements" result)))
+      (ok (valid-tree-ids-p result root))
+      (ok (= (+ capacity 2) (length elements)))
+      (ok (equal (gethash "id" (first elements)) (gethash "id" (nth (1- capacity) elements))))
+      (ok (equal id (gethash "ref_id" (nth capacity elements))))
+      (let ((page (follow-continuation result)))
+        (ok page)
+        (when page
+          (ok (= 1 (length (gethash "elements" page))))
+          (ok (eq (aref root (+ capacity 2))
+                  (lookup-object (gethash "id" (first (gethash "elements" page)))))))))))
+
+(deftest inspect-continuation-covers-a-wide-root
+  (let* ((*object-registry* (make-object-registry))
+         (size (+ 2 (* 2 +max-registry-size+)))
+         (root (aref (inspection-grid 1 size) 0))
+         (id (register-object root))
+         (index 0))
+    (loop for page = (inspect-object-by-id id :max-elements size)
+            then (follow-continuation page)
+          while page
+          repeat 3
+          do (ok (eq root (lookup-object id)))
+             (ok (loop for row in (gethash "elements" page)
+                       always (and (< index size)
+                                   (eq (lookup-object (gethash "id" row))
+                                       (aref root index))
+                                   (incf index))))
+             (when (plusp (gethash "offset" (gethash "meta" page) 0))
+               (ok (search (format nil "[~D]" (gethash "offset" (gethash "meta" page)))
+                           (cl-mcp/src/inspect:format-inspect-elements page)))))
+    (ok (= size index) "no skipped or repeated child and no fallback to the default width")))
+
+(deftest inspect-continuation-keeps-hash-pairs-together
+  (let ((*object-registry* (make-object-registry))
+        (table (make-hash-table))
+        (size (1+ (floor +max-registry-size+ 2)))
+        (seen (make-hash-table)))
+    (dotimes (i size)
+      (setf (gethash (list i) table) (list :value i)))
+    (loop for page = (inspect-object-by-id (register-object table) :max-elements size)
+            then (follow-continuation page)
+          while page
+          repeat 2
+          do (ok (loop for pair in (gethash "entries" page)
+                       for key = (lookup-object (gethash "id" (gethash "key" pair)))
+                       for value = (lookup-object (gethash "id" (gethash "value" pair)))
+                       always (and key value (eq (gethash key table) value)
+                                   (not (gethash key seen)) (setf (gethash key seen) t)))))
+    (ok (= size (hash-table-count seen)))))
+
+(deftest inspect-offset-applies-only-to-the-root
+  (let ((*object-registry* (make-object-registry)))
+    (flet ((page (object)
+             (inspect-object-by-id (register-object object) :offset 1 :max-depth 2)))
+      (let* ((result (page (list :skip (list :first :second))))
+             (child (first (gethash "elements" result))))
+        (ok (equal "FIRST" (gethash "value" (first (gethash "elements" child))))))
+      (ok (equal "Y" (gethash "name" (first (gethash "slots" (page (make-test-point)))))))
+      (let ((result (page (make-instance 'test-person :name "A" :age 20))))
+        (ok (equal "AGE" (gethash "name" (first (gethash "slots" result))))))
+      (ok (gethash "error" (inspect-object-by-id (register-object (list 1)) :offset -1))))))
 
 (deftest format-inspect-elements-expands-an-already-expanded-child
   (testing "raising max-depth shows more text, not only more JSON"

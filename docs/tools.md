@@ -386,6 +386,8 @@ Output fields:
 - `result_object_id` (string|null): an opaque id, such as `"o-4f1c9a0e7b2d58c3a91e06f2d7b48c5e-17"`; when the result is a non-primitive object (list, hash-table, CLOS instance, etc.), this ID can be used with `inspect-object` to drill down into its internal structure
 - `result_preview` (object, with `result_object_id`): a lightweight structural preview of the
   result — its kind, type and first elements or slots — shaped like `inspect-object`'s output
+  and subject to the same 1000-id limit. Pass `result_preview.meta.continuation`, when
+  present, to `inspect-object` to continue without evaluating the expression again.
 - `isError` and `execution_status`: when the evaluation timed out, the result is an
   error (`isError: true`) with `execution_status: "execution-unknown"`. It was stopped
   partway, or could not be stopped at all, so whether it did what it was asked, and what it
@@ -457,13 +459,16 @@ Input:
 An id is valid only in the worker image that issued it. Once that worker is
 replaced -- a crash, a timeout, `pool-kill-worker`, a cancellation -- its ids
 are refused as `OBJECT_STALE`, never resolved to an object of the new image.
-An id of the current image whose object was evicted (only the most recent
-1000 are kept) is `OBJECT_NOT_FOUND`; a string that is not an id is
+The registry keeps 1000 ids. Inspecting an id moves it to the newest position
+before registering its children. Subsequent requests can evict older ids.
+An evicted id of the current image is `OBJECT_NOT_FOUND`. A malformed id is
 `INVALID_OBJECT_ID`. An integer, as an older client sends, is refused before
 any lookup by the argument check: `id must be a string`.
 
 - `max_depth` (integer, optional, default 1): levels of nested objects to expand in place; at 1 the object's own elements, entries or slots are listed and nested objects appear as `object-ref`s. `0` behaves like `1`
 - `max_elements` (integer, optional): Maximum elements for lists/arrays/hash-tables (default=50)
+- `offset` (non-negative integer, default 0) skips that many elements, hash-table entries
+  or slots at the root. Nested objects still start at their first row.
 
 Output fields:
 - `kind`: Object type (`list`, `hash-table`, `array`, `instance`, `structure`, `function`,
@@ -486,6 +491,22 @@ Output fields:
 
 Nested objects are returned as `object-ref` with their own `id` for further inspection.
 Circular references are detected and marked as `circular-ref`.
+
+Each inspection or result preview can use up to 1000 distinct ids across the
+whole tree, including the root. Repeated and circular references reuse an id.
+When a row would exceed the limit, the response stops before that row and sets
+`meta.truncated` to true. Pass `meta.continuation` directly as the arguments
+of the next `inspect-object` call. For example, take a vector of 50 rows,
+each a vector of 50 distinct lists. At depth 2 the first page fits 19 complete rows.
+
+```json
+{"id":"o-4f1c9a0e7b2d58c3a91e06f2d7b48c5e-42","offset":19,"max_depth":1,"max_elements":31}
+```
+
+The next page starts at index 19 and returns child ids at depth 1. Inspect
+those ids to expand individual rows. This also works when the first row alone
+exceeds the limit. Offsets refer to the current contents and iteration order
+of the object. Keep it unchanged between pages.
 
 Primitive elements, hash keys and values, and slot values carry both `value` and
 `printed`. The text rows use `printed` so a string `"A"`, symbol `A`, keyword

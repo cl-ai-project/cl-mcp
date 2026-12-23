@@ -13,6 +13,7 @@
                 #:inspectable-p #:register-object)
   (:import-from #:cl-mcp/src/inspect-core
                 #:generate-result-preview
+                #:inspection-continuation-text
                 #:format-inspect-elements)
   (:import-from #:cl-mcp/src/utils/sanitize
                 #:sanitize-for-json)
@@ -379,7 +380,10 @@ execution_status is \"execution-unknown\"."
             (with-output-to-string (s)
               (write-string printed s)
               (when object-id
-                (format s "~&[object-id: ~A]" object-id))
+                (format s "~&[object-id: ~A]" object-id)
+                (let* ((preview (gethash "result_preview" ht))
+                       (next (and preview (inspection-continuation-text preview))))
+                  (when next (format s "~&~A" next))))
               (when (and stdout (plusp (length stdout)))
                 (format s "~&~%;; stdout~%~A" stdout))
               (when (and stderr (plusp (length stderr)))

@@ -8,6 +8,7 @@
                 #:inspectable-p
                 #:register-object
                 #:lookup-object
+                #:lookup-inspection-root
                 #:clear-registry
                 #:registry-count
                 #:make-object-registry
@@ -96,6 +97,24 @@
         (ok (= +max-registry-size+ (registry-count registry)))
         ;; First object should now be gone
         (ok (null (lookup-object first-id registry)))))))
+
+(deftest inspection-refresh-preserves-the-other-entries-order
+  (let* ((registry (make-object-registry))
+         ;; Wrap the ring before moving a root across its end.
+         (ids (loop for i below (+ 2 +max-registry-size+)
+                    collect (register-object (list i) registry)))
+         (oldest (third ids))
+         (root (fourth ids)))
+    (ok (equal '(3) (lookup-inspection-root root registry)))
+    (ok (equal '(2) (lookup-object oldest registry)) "ordinary lookups leave the queue alone")
+    (register-object (list :next) registry)
+    (ok (eq :evicted (nth-value 2 (lookup-inspection-root oldest registry))))
+    (register-object (list :another) registry)
+    (ok (not (lookup-object (fifth ids) registry)))
+    (ok (equal '(3) (lookup-object root registry)))
+    (ok (= +max-registry-size+ (registry-count registry)))
+    (clear-registry registry)
+    (ok (eq :stale (nth-value 2 (lookup-inspection-root root registry))))))
 
 ;;; Test ID uniqueness
 

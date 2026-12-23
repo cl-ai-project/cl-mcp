@@ -394,7 +394,8 @@ define-tool \"inspect-object\"."
       (error "id is required"))
     (let ((inspection-result (inspect-object-by-id object-id
                                                    :max-depth (or max-depth 1)
-                                                   :max-elements (or max-elements 50))))
+                                                   :max-elements (or max-elements 50)
+                                                   :offset (or (gethash "offset" params) 0))))
       (build-inspect-response inspection-result))))
 
 ;;; ---------------------------------------------------------------------------
