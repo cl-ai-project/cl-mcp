@@ -8,7 +8,8 @@
   (:import-from #:cl-mcp/src/test-runner/result
                 #:%test-id
                 #:test-resolution-error)
-  (:export #:%qualified-test-name
+  (:export #:%call-with-framework-hook
+           #:%qualified-test-name
            #:%selected-test-symbols
            #:*test-backends*
            #:backend-forget-after-asd-reload
@@ -22,6 +23,30 @@
 
 (defparameter *test-backends* '(:rove :fiveam :prove :asdf)
   "The framework keywords whose reload hooks %ENSURE-SYSTEM-LOADED calls, in order.")
+
+(defvar *framework-hook-lock* (sb-thread:make-mutex :name "test framework hooks")
+  "Serializes changes to SBCL's encapsulations. Never held while running a test.")
+
+(defun %call-with-framework-hook (name hook thunk)
+  "Call THUNK with HOOK around calls to NAME on this thread. HOOK receives
+the original function and its arguments. An optional backend may lack NAME.
+SBCL installs wrappers process-wide, so each run gets a distinct tag and
+passes other threads' calls through unchanged, even during overlapping runs."
+  (if (and name (fboundp name))
+      (let ((thread sb-thread:*current-thread*)
+            (tag (gensym)))
+        (flet ((dispatch (next &rest args)
+                 (if (eq thread sb-thread:*current-thread*)
+                     (apply hook next args)
+                     (apply next args))))
+          (unwind-protect
+               (progn
+                 (sb-thread:with-mutex (*framework-hook-lock*)
+                   (sb-int:encapsulate name tag #'dispatch))
+                 (funcall thunk))
+            (sb-thread:with-mutex (*framework-hook-lock*)
+              (sb-int:unencapsulate name tag)))))
+      (funcall thunk)))
 
 (defgeneric call-with-test-registration (framework component thunk)
   (:documentation "Call THUNK once to load COMPONENT, tracking FRAMEWORK registrations.")

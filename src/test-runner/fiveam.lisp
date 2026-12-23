@@ -9,7 +9,8 @@
   (:import-from #:cl-mcp/src/utils/bounded-stream
                 #:bounded-output-string)
   (:import-from #:cl-mcp/src/test-runner/printing
-                #:%printed)
+                #:%printed
+                #:%render-framework-report)
   (:import-from #:cl-mcp/src/test-runner/result
                 #:%make-capture-stream
                 #:%test-name-package
@@ -20,6 +21,7 @@
                 #:record-test-observations
                 #:test-resolution-error)
   (:import-from #:cl-mcp/src/test-runner/protocol
+                #:%call-with-framework-hook
                 #:%qualified-test-name
                 #:%selected-test-symbols
                 #:backend-forget-before-clear
@@ -632,10 +634,8 @@ when another FiveAM test calls RUN-TESTS."
                   (when current (list current)))
         (list nil (make-broadcast-stream) nil)
       ;; PROCESS-FAILURE formats the reason before it signals or records it.
-      ;; Keep these bindings local to the run, including selected tests.
-      (let ((*print-circle* t)
-            (*print-length* nil))
-        (funcall fn)))))
+      (%call-with-framework-hook (%fiveam-symbol "PROCESS-FAILURE")
+                                 #'%render-framework-report fn))))
 
 (defun %fiveam-run (test-spec)
   "Run FiveAM TEST-SPEC and return result list.

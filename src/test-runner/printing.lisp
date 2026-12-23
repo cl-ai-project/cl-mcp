@@ -6,6 +6,7 @@
   (:use #:cl)
   (:export #:%internal-function
            #:%printed
+           #:%render-framework-report
            #:%source-text))
 
 (in-package #:cl-mcp/src/test-runner/printing)
@@ -24,6 +25,14 @@ whole copy kept under its object-id.")
   (:documentation "Signalled by a %CAPPED-TEXT-STREAM written past its room.  Not an
 ERROR, so an IGNORE-ERRORS or (HANDLER-CASE … (ERROR …)) inside a PRINT-OBJECT
 method does not swallow it and print on."))
+
+(defun %render-framework-report (render &rest arguments)
+  "Call RENDER with ARGUMENTS while a framework formats a diagnostic.
+A test can print shared structure itself or set a short *PRINT-LENGTH*.
+Only the framework's own printer needs to handle unbounded circular lists."
+  (let ((*print-circle* t)
+        (*print-length* nil))
+    (apply render arguments)))
 
 (defun %internal-function (package &rest names)
   "Return the function the first of NAMES, fbound in PACKAGE, names, or NIL.  For

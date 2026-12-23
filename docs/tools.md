@@ -2042,13 +2042,12 @@ A few contrived values still get past these guards, such as a printer recursing 
 
 A field stops at 1,000,000 characters, saying `… [printing stopped at 1000000 characters]`. Rove is run with its `none` reporter, so it builds no summary of its own to print every failing value in (#418).
 
-Rove's default failure descriptions are rendered on demand with `*print-circle*` true
-and `*print-length*` nil. FiveAM formats reasons inside the test and Prove prints
-reports while running the test file, so those two backends bind the same settings
-for that execution. Their test code can see the bindings. Shared structure may
-print with `#1=` and `#1#` labels. A test that needs a particular representation
-can bind its own printer settings around that operation. The caller's settings
-are restored when the run ends.
+Rove renders failure descriptions on demand. FiveAM formats assertion failures
+and Prove formats reports while tests run. For these diagnostics, `run-tests`
+binds `*print-circle*` to true and `*print-length*` to nil, so circular values
+use `#1=` and `#1#` labels and a short REPL length limit does not cut the reason.
+Test bodies keep their own printer settings, including when they print shared
+structure or compare printed output.
 
 The first 10 failures include details. Fields over 1000 characters keep their
 first and last 500 characters around `… [N of M chars cut; whole under its object-id] …`.

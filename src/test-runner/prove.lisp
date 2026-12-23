@@ -12,6 +12,7 @@
                 #:bounded-output-string)
   (:import-from #:cl-mcp/src/test-runner/printing
                 #:%printed
+                #:%render-framework-report
                 #:%source-text)
   (:import-from #:cl-mcp/src/test-runner/result
                 #:%make-capture-stream
@@ -21,6 +22,7 @@
                 #:make-test-result
                 #:record-test-observations)
   (:import-from #:cl-mcp/src/test-runner/protocol
+                #:%call-with-framework-hook
                 #:backend-run-system)
   (:import-from #:cl-mcp/src/test-runner/asdf-fallback
                 #:run-asdf-fallback))
@@ -117,6 +119,19 @@ unspecified plan imposes no constraint. Missing counters are unknown."
                            (make-ht "file" file "planned" plan "observed" count))
                          t))))))))
 
+(defun %load-prove-file (file)
+  "Run FILE as prove-asdf does, with circular printing only in its reporter."
+  ;; ASDF warns that PREPARE-SOURCE-OP wasn't done yet when LOAD-SOURCE-OP
+  ;; is performed directly. This warning says nothing about the tests.
+  (handler-bind ((warning
+                   (lambda (w)
+                     (when (search "just-done stamp"
+                                   (or (ignore-errors (%printed w :escape nil)) ""))
+                       (muffle-warning w)))))
+    (%call-with-framework-hook (%prove-symbol "PROVE.REPORTER" "FORMAT-REPORT")
+                               #'%render-framework-report
+                               (lambda () (asdf:perform 'asdf:load-source-op file)))))
+
 (defun run-prove-tests (system-name)
   "Run SYSTEM-NAME's prove test files and return structured results: one count
 per assertion, SUBTESTs expanded, and a failure detail for each failed one.
@@ -153,28 +168,12 @@ system -- a system that runs prove some other way from its test-op."
               (checks 0)
               (reasons nil))
           (handler-case
-              (progv (list suite-var output-var)
-                  (list suite output)
+              (progv (list* suite-var output-var (when color-var (list color-var)))
+                  (list suite output nil)
                 (let ((*standard-output* output)
                       (*error-output* error-output)
-                      (*test-debug-output* debug-stream)
-                      ;; Prove renders reports synchronously during LOAD-SOURCE-OP.
-                      ;; Even a bounded output stream cannot bound PRIN1-TO-STRING.
-                      (*print-circle* t)
-                      (*print-length* nil))
-                  ;; Performed directly, as prove-asdf itself does, so ASDF
-                  ;; warns that the action's prepare-source-op "wasn't done
-                  ;; yet".  It says nothing about the tests: muffled.
-                  (handler-bind
-                      ((warning
-                         (lambda (w)
-                           (when (search "just-done stamp"
-                                         (or (ignore-errors (princ-to-string w)) ""))
-                             (muffle-warning w)))))
-                    (if color-var
-                        (progv (list color-var) (list nil)
-                          (asdf:perform 'asdf:load-source-op file))
-                        (asdf:perform 'asdf:load-source-op file)))))
+                      (*test-debug-output* debug-stream))
+                  (%load-prove-file file)))
             ;; The file itself failed -- a reader error, an error between
             ;; assertions.  What ran before it still counts.
             (error (c)
@@ -182,7 +181,7 @@ system -- a system that runs prove some other way from its test-op."
               (push (make-failure-detail
                      :test-name file-name
                      :reason (format nil "the test file signalled ~A: ~A" (type-of c)
-                                     (or (ignore-errors (princ-to-string c))
+                                     (or (ignore-errors (%printed c :escape nil))
                                          "(unprintable)")))
                     failures)))
           (multiple-value-bind (mismatch known-p) (%prove-plan-mismatch suite file-name)

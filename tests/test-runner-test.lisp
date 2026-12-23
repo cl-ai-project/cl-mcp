@@ -3780,6 +3780,31 @@ SUBTEST and, when FAILING, one wrong assertion -- then call THUNK with its name.
           (let ((id (gethash "test_id" detail)))
             (ok (and id table (equalp (vector detail) (gethash id table))))))))))
 
+(deftest fiveam-preserves-the-printer-in-test-bodies
+  (%call-with-fiveam-fixture
+   "clmcp-fiveam-printer"
+   '(("cases.lisp" . "(defpackage #:clmcp-fiveam-printer (:use #:cl #:fiveam))
+(in-package #:clmcp-fiveam-printer)
+(def-suite :clmcp-fiveam-printer)
+(in-suite :clmcp-fiveam-printer)
+(test shared-list
+  (let ((s (list 1)))
+    (is (string= \"((1) (1))\" (prin1-to-string (list s s))))))
+(test same-literal
+  (is (string= \"(\\\"a\\\" \\\"a\\\")\" (prin1-to-string (list \"a\" \"a\")))))
+(test gensym-twice
+  (let ((g (make-symbol \"X\")))
+    (is (string= \"(#:X #:X)\" (prin1-to-string (list g g))))))
+(test short-list (is (string= \"(1 2 ...)\" (prin1-to-string (list 1 2 3)))))"))
+   (lambda (dir)
+     (declare (ignore dir))
+     (let ((*print-circle* nil) (*print-length* 2) (*print-gensym* t) (*print-case* :upcase))
+       (dolist (tests '(nil ("clmcp-fiveam-printer::shared-list"
+                             "clmcp-fiveam-printer::short-list")))
+         (let ((raw (run-tests "clmcp-fiveam-printer" :tests tests)))
+           (ok (eql (if tests 2 4) (gethash "passed" raw)) (%summary-text raw))
+           (ok (eql 0 (gethash "failed" raw)))))))))
+
 (deftest fiveam-formats-a-circular-failure-and-keeps-the-other-tests
   (%call-with-fiveam-fixture
    "clmcp-fiveam-ring"
@@ -3820,6 +3845,21 @@ SUBTEST and, when FAILING, one wrong assertion -- then call THUNK with its name.
              (%write-fixture-file dir "first.lisp" first)
              (%write-fixture-file dir "second.lisp" second)
              (funcall thunk system)))))))
+
+(deftest prove-preserves-the-printer-in-test-bodies
+  (%call-with-prove-sources
+   "(prove:plan 3)
+(let ((s (list 1)))
+  (prove:is (prin1-to-string (list s s)) \"((1) (1))\" \"shared list\")
+  (prove:is-print (prin1 (list s s)) \"((1) (1))\" \"printed twice\"))
+(prove:is-print (prin1 (list 1 2 3)) \"(1 2 ...)\" \"short list\")
+(prove:finalize)"
+   "(prove:plan nil)"
+   (lambda (system)
+     (let ((*print-circle* nil) (*print-length* 2))
+       (let ((raw (run-tests system)))
+         (ok (eql 3 (gethash "passed" raw)) (%summary-text raw))
+         (ok (eql 0 (gethash "failed" raw))))))))
 
 (deftest prove-formats-a-circular-failure-and-continues
   ;; Limit the printer inside the fixture so a regression fails without hanging.
