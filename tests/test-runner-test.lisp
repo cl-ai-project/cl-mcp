@@ -3855,6 +3855,33 @@ SUBTEST and, when FAILING, one wrong assertion -- then call THUNK with its name.
            (ok (eql (if tests 2 4) (gethash "passed" raw)) (%summary-text raw))
            (ok (eql 0 (gethash "failed" raw)))))))))
 
+(deftest fiveam-formats-errors-escaping-the-test-body
+  ;; Bound the length so a regression repeats the list instead of hanging.
+  (%call-with-fiveam-fixture
+   "clmcp-fiveam-escape"
+   '(("errors.lisp" . "(defpackage #:clmcp-fiveam-escape (:use #:cl #:fiveam))
+(in-package #:clmcp-fiveam-escape)
+(def-suite :clmcp-fiveam-escape)
+(in-suite :clmcp-fiveam-escape)
+(defun ring () (let ((x (list 1 2 3))) (setf (cdr (last x)) x) x))
+(test escapes (is (string= (string-upcase (ring)) \"X\")))
+(test unexpected (signals division-by-zero (string-upcase (ring))))
+(test unfinished (finishes (string-upcase (ring))))
+(test expected (signals type-error (string-upcase (ring))))
+(test after (is (null *print-circle*)))"))
+   (lambda (dir)
+     (declare (ignore dir))
+     (let ((*print-circle* nil) (*print-length* 12))
+       (dolist (tests '(nil ("clmcp-fiveam-escape::escapes" "clmcp-fiveam-escape::expected")))
+         (let ((raw (run-tests "clmcp-fiveam-escape" :tests tests))
+               (failed (if tests 1 3)))
+           (ok (eql (if tests 1 2) (gethash "passed" raw)) (%summary-text raw))
+           (ok (eql failed (gethash "failed" raw)))
+           (ok (= failed (count-if (lambda (detail)
+                                     (search "#1=(1 2 3 . #1#)" (gethash "reason" detail)))
+                                   (gethash "failed_tests" raw)))
+               (%summary-text raw))))))))
+
 (deftest fiveam-formats-a-circular-failure-and-keeps-the-other-tests
   (%call-with-fiveam-fixture
    "clmcp-fiveam-ring"

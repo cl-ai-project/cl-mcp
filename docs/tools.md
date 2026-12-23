@@ -2045,11 +2045,15 @@ A few contrived values still get past these guards, such as a printer recursing 
 A field stops at 1,000,000 characters, saying `… [printing stopped at 1000000 characters]`. Rove is run with its `none` reporter, so it builds no summary of its own to print every failing value in (#418).
 
 Rove renders failure descriptions on demand. FiveAM formats assertion failures
-and Prove formats reports while tests run. For these diagnostics, `run-tests`
-binds `*print-circle*` to true and `*print-length*` to nil, so circular values
-use `#1=` and `#1#` labels and a short REPL length limit does not cut the reason.
+and errors that escape a test body. Prove formats reports as it runs the file.
+For these diagnostics, `run-tests` binds `*print-circle*` to true and
+`*print-length*` to nil, so circular values use `#1=` and `#1#` labels and a short
+REPL length limit does not cut the reason.
+
 Test bodies keep their own printer settings, including when they print shared
-structure or compare printed output.
+structure or compare printed output. FiveAM expands the message formatting in
+`skip` and `pass` into the test body itself. Bind `*print-circle*` to true around
+those forms if their format arguments may contain a cycle.
 
 The first 10 failures include details. Fields over 1000 characters keep their
 first and last 500 characters around `… [N of M chars cut; whole under its object-id] …`.

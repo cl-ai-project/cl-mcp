@@ -625,6 +625,24 @@ Both are lists of qualified names; OUTSIDE is NIL when no root suite is found."
                                             suite-symbols))
                          #'string<))))))
 
+(defun %fiveam-test-body (reader test)
+  "Return TEST's body with an error handler just inside FiveAM's own handler.
+RUN-TEST-LAMBDA formats unexpected errors directly, outside PROCESS-FAILURE.
+Let the body's handlers (including SIGNALS) see the condition first. Forward
+an escaping error to FiveAM with safe printer settings and the stack intact.
+Check failures already have a reason. In debug mode FiveAM declines the error."
+  (let ((body (funcall reader test))
+        (check-failure (%fiveam-symbol "CHECK-FAILURE"))
+        (on-error (%fiveam-symbol "*ON-ERROR*")))
+    (lambda ()
+      (handler-bind
+          ((error (lambda (condition)
+                    (unless (or (and check-failure (typep condition check-failure))
+                                (and on-error (boundp on-error)
+                                     (eq (symbol-value on-error) :debug)))
+                      (%render-framework-report #'signal condition)))))
+        (funcall body)))))
+
 (defun %with-fiveam-variables (fn)
   "Call FN in a fresh FiveAM run, suppressing its output.
 Clear the caller's CURRENT-TEST so the recorder sees the outer run even
@@ -634,8 +652,10 @@ when another FiveAM test calls RUN-TESTS."
                   (when current (list current)))
         (list nil (make-broadcast-stream) nil)
       ;; PROCESS-FAILURE formats the reason before it signals or records it.
-      (%call-with-framework-hook (%fiveam-symbol "PROCESS-FAILURE")
-                                 #'%render-framework-report fn))))
+      (%call-with-framework-hook
+       (%fiveam-symbol "PROCESS-FAILURE") #'%render-framework-report
+       (lambda ()
+         (%call-with-framework-hook (%fiveam-symbol "TEST-LAMBDA") #'%fiveam-test-body fn))))))
 
 (defun %fiveam-run (test-spec)
   "Run FiveAM TEST-SPEC and return result list.
@@ -712,7 +732,7 @@ invisible to it.  The Rove backend has the same property."
                         (make-failure-detail
                          :test-name name
                          :reason (format nil "FiveAM runner crashed: ~A"
-                                         (princ-to-string c))))
+                                         (%printed c :escape nil))))
                       crash-test-names)
               :framework :fiveam :duration (duration-ms))
              (stdout) (stderr) (debug-output)))))
