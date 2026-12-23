@@ -429,7 +429,10 @@ ids for the non-primitive locals first, then expands previews from the
 innermost frame outwards. If a preview would run out of ids, use the local's
 `object_id` or its preview's `meta.continuation` with `inspect-object`. When
 the locals alone exceed 1000 distinct objects, later locals without an id
-keep their printed value and carry `object_id_omitted: true`.
+keep their printed value and carry `object_id_omitted: true`. The worker
+publishes these ids after error reporting and unwind cleanups finish.
+If a cleanup clears the registry, the same omission flag marks invalidated
+locals. The original diagnostic and the printed values remain available.
 
 When this request-level debugger boundary is used, condition type/message,
 frames, locals when available, and restarts are captured before unwind.

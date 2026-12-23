@@ -20,6 +20,7 @@
                 #:bounded-output-string)
   (:import-from #:cl-mcp/src/frame-inspector
                 #:capture-error-context
+                #:finish-frame-ids
                 #:eval-at-user-code-boundary)
   (:import-from #:cl-mcp/src/utils/sanitize
                 #:sanitize-for-json)
@@ -282,6 +283,7 @@ ERROR-CONTEXT is a plist with structured error info when an error occurs, NIL ot
              (setf error-context
                    (capture-error-context
                     e
+                    :defer-ids t
                     :max-frames 20
                     :print-level (or print-level 3)
                     :print-length (or print-length 10)
@@ -547,4 +549,10 @@ Options:
                                 :locals-preview-max-elements locals-preview-max-elements
                                 :locals-preview-skip-internal locals-preview-skip-internal
                                 :output-streams output-streams))))
-    (%repl-eval-with-timeout thunk timeout-seconds output-streams)))
+    ;; The error handler runs before UNWIND-PROTECT cleanups. Register its
+    ;; locals only once those cleanups can no longer evict their ids.
+    (let ((result (multiple-value-list
+                   (%repl-eval-with-timeout thunk timeout-seconds output-streams))))
+      (when (fifth result)
+        (setf (fifth result) (finish-frame-ids (fifth result))))
+      (values-list result))))

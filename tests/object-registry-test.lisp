@@ -102,7 +102,7 @@
   "Open a root without adding children to its inspection."
   (let ((cl-mcp/src/object-registry:*object-registry* registry))
     (call-with-inspection-ids (lambda (id-for root) (declare (ignore id-for)) root)
-                              handle)))
+                              :root-id handle)))
 
 (deftest inspection-refresh-preserves-the-other-entries-order
   (let* ((registry (make-object-registry))
@@ -134,7 +134,7 @@
                (clear-registry)
                (register-object (list :new))
                nil)
-             id)
+             :root-id id)
           (error () t)))
     (ok (= 1 (registry-count)))
     (ok (eq :stale (nth-value 2 (lookup-object id))))

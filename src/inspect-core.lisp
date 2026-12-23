@@ -375,7 +375,7 @@ is stale (OBJECT_STALE) and never resolves to another object."
              (when hint (setf (gethash "hint" result) hint))
              result)))
     (handler-case
-        (multiple-value-bind (result why) (call-with-inspection-ids #'inspect-root id)
+        (multiple-value-bind (result why) (call-with-inspection-ids #'inspect-root :root-id id)
           (or result (%lookup-failure id why)))
       (serious-condition (e)
         (make-ht "error" t "code" "INSPECTION_FAILED"

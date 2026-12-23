@@ -6,6 +6,9 @@
   (:use #:cl)
   (:import-from #:rove
                 #:deftest #:testing #:ok)
+  (:import-from #:cl-mcp/src/object-registry
+                #:register-object #:lookup-object #:clear-registry
+                #:make-object-registry #:*object-registry*)
   (:import-from #:cl-mcp/src/repl
                 #:repl-eval)
   (:import-from #:cl-mcp/src/utils/request-debugger-boundary
@@ -161,6 +164,60 @@
             (ok (= 2 (length elements)))
             (ok (equal "array" (gethash "kind" child)))
             (ok (= 2 (length (gethash "elements" child))))))))))
+
+#+sbcl
+(defun report-and-unwind-probe (one two debugger-p clear-p)
+  (declare (optimize (debug 3) (speed 0) (safety 3)))
+  (unwind-protect
+       (when (vectorp one)
+         (if debugger-p
+             (invoke-debugger (make-condition 'simple-error :format-control "original"))
+             (cerror "Continue" "original")))
+    (if clear-p (clear-registry) (register-object (list :cleanup))))
+  (vector one two))
+
+#+sbcl
+(deftest local-handles-are-published-after-unwind
+  (let ((*request-debugger-boundary-active* t))
+    (dolist (debugger-p '(nil t))
+      (let* ((code (format nil
+                           "(report-and-unwind-probe
+                              (coerce (loop repeat 600 collect (list 1)) 'vector)
+                              (coerce (loop repeat 600 collect (list 2)) 'vector) ~S nil)"
+                           debugger-p))
+             (context (nth-value 4
+                        (repl-eval code :package "CL-MCP/TESTS/REPL-ERROR-CONTEXT-TEST"
+                                        :timeout-seconds 10 :print-length 2
+                                        :locals-preview-frames 1 :locals-preview-max-elements 600)))
+             (locals (getf (first (getf context :frames)) :locals))
+             (count 0))
+        (ok (search "original" (getf context :message)))
+        (dolist (local locals)
+          (let* ((id (getf local :object-id))
+                 (object (and id (lookup-object id)))
+                 (preview (getf local :preview)))
+            (when id (ok object))
+            (when preview
+              (let ((children (gethash "elements" preview)))
+                (incf count (length children))
+                (ok (loop for child in children
+                          for i from 0
+                          always (eq (aref object i) (lookup-object (gethash "id" child)))))))))
+        (ok (>= count 600))))))
+
+#+sbcl
+(deftest cleared-local-ids-preserve-the-original-error
+  (let* ((*object-registry* (make-object-registry))
+         (context (nth-value 4
+                    (repl-eval "(report-and-unwind-probe (vector (list 1)) (vector 2) nil t)"
+                               :package "CL-MCP/TESTS/REPL-ERROR-CONTEXT-TEST"
+                               :locals-preview-frames 1)))
+         (locals (getf (first (getf context :frames)) :locals)))
+    (ok (search "original" (getf context :message)))
+    (ok (some (lambda (local) (getf local :object-id-omitted)) locals))
+    (ok (every (lambda (local)
+                 (not (or (getf local :object-id) (getf local :preview))))
+               locals))))
 
 (deftest repl-eval-returns-error-context
   (testing "repl-eval returns structured error context on error"

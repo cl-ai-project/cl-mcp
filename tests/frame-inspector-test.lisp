@@ -114,6 +114,31 @@
             "a positive locals preview must expose the original secondary condition")))))
 
 #+sbcl
+(defclass registry-clearing-printer () ())
+
+#+sbcl
+(defmethod print-object ((object registry-clearing-printer) stream)
+  (cl-mcp/src/object-registry:clear-registry)
+  (write-string "#<clear>" stream))
+
+#+sbcl
+(deftest a-registry-clear-in-a-local-preview-keeps-the-diagnostic
+  (dolist (ordinary-p '(t nil))
+    (let ((*object-registry* (make-object-registry))
+          (object (make-hash-table)))
+      ;; Only the preview prints the contents of the hash table.
+      (setf (gethash :nested object) (make-instance 'registry-clearing-printer))
+      (let* ((ctx (capture-preview-local object #'error ordinary-p))
+             (local (find "OBJECT" (getf (first (getf ctx :frames)) :locals)
+                          :key (lambda (item) (getf item :name)) :test #'equal)))
+        (ok (equal "preview source" (getf ctx :message)))
+        (ok (stringp (getf local :value)))
+        (ok (getf local :object-id-omitted))
+        (ok (not (getf local :object-id)))
+        (ok (not (getf local :preview)))
+        (ok (not (getf ctx :pending-frame-ids)))))))
+
+#+sbcl
 (deftest ordinary-positive-preview-keeps-recovery-fallbacks
   (dolist (fixture '(diagnostic-preview-printer diagnostic-preview-inspector))
     (let ((object (make-hash-table)))

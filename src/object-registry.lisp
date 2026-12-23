@@ -171,18 +171,18 @@ found, and why not when it was not:
 
 (defun %publish-inspection (registry generation entries)
   "Install ENTRIES in reverse discovery order so the roots survive longest.
-Only the caller's original root can already be in the FIFO."
-  (when entries
-    (unless (bt:with-lock-held ((object-registry-lock registry))
-              (when (equal generation (object-registry-generation registry))
-                (loop for (number . object) in entries
-                      do (if (gethash number (object-registry-storage registry))
-                             (%refresh-entry registry number)
-                             (%store-object registry number object)))
-                t))
-      (error "The object registry was cleared during inspection."))))
+Only the caller's original root can already be in the FIFO. Return NIL
+if a clear invalidated this entire batch."
+  (or (null entries)
+      (bt:with-lock-held ((object-registry-lock registry))
+        (when (equal generation (object-registry-generation registry))
+          (loop for (number . object) in entries
+                do (if (gethash number (object-registry-storage registry))
+                       (%refresh-entry registry number)
+                       (%store-object registry number object)))
+          t))))
 
-(defun call-with-inspection-ids (function &optional (root-id nil root-p))
+(defun call-with-inspection-ids (function &key (root-id nil root-p) defer)
   "Call FUNCTION with a bounded id allocator for one response.
 If ROOT-ID is supplied, pass the object it names as a second argument, or
 return NIL and the lookup failure reason. The allocator reuses a handle
@@ -190,7 +190,9 @@ for shared objects and returns NIL when no new handle fits.
 
 Reserve numbers while walking, then publish the whole response together.
 No lock spans a user printer or accessor, and registrations they perform
-cannot evict the handles about to be returned."
+cannot evict the handles about to be returned. With DEFER, return a
+one-shot publisher as a second value for the caller to run after unwind.
+The publisher returns NIL when a registry clear invalidated those ids."
   (let ((registry *object-registry*)
         (ids (make-hash-table :test #'eq))
         (entries nil)
@@ -212,9 +214,11 @@ cannot evict the handles about to be returned."
                                      (incf (object-registry-next-id registry))))))
                      (push (cons number object) entries)
                      (setf (gethash object ids) (%handle generation number)))))))
-      (multiple-value-prog1
-          (if root-p (funcall function #'id-for root) (funcall function #'id-for))
-        (%publish-inspection registry generation entries)))))
+      (let ((result (if root-p (funcall function #'id-for root) (funcall function #'id-for))))
+        (flet ((publish () (%publish-inspection registry generation entries)))
+          (cond (defer (values result #'publish))
+                ((publish) result)
+                (t (error "The object registry was cleared during inspection."))))))))
 
 (defun clear-registry (&optional (registry *object-registry*))
   "Remove all objects from REGISTRY, and start a new generation: every handle

@@ -17,6 +17,7 @@
                 #:%offset->line)
   (:export #:capture-error-context
            #:capture-debugger-error-context
+           #:finish-frame-ids
            #:eval-at-user-code-boundary))
 
 
@@ -112,7 +113,7 @@ been visited. In a debugger capture every diagnostic condition must escape."
     (nreverse locals)))
 
 #+sbcl
-(defun %finish-frame-locals (frames debugger preview-max-depth preview-max-elements)
+(defun %finish-frame-locals (frames debugger preview-max-depth preview-max-elements &key defer)
   "Reserve local handles first, then expand from the innermost frame out.
 Replace every temporary record with just the data intended for the client."
   (call-with-inspection-ids
@@ -142,7 +143,8 @@ Replace every temporary record with just the data intended for the client."
                           (t (setf (getf local :object-id-omitted) t)))))
                     local))))
        (dolist (frame frames)
-         (setf (getf frame :locals) (mapcar #'finish (getf frame :locals))))))))
+         (setf (getf frame :locals) (mapcar #'finish (getf frame :locals))))))
+   :defer defer))
 
 #+sbcl
 (defun %debug-source-start-positions (debug-source)
@@ -393,7 +395,7 @@ escape; otherwise a name that cannot be printed is recorded as <unknown>."
                         &key locals-preview-frames preview-max-depth
                              preview-max-elements locals-preview-skip-internal
                              debugger)
-  "Walk the stack and return (values FRAMES TRUNCATED TOTAL) for the TOTAL frames
+  "Walk the stack and return (values FRAMES TRUNCATED TOTAL PUBLISH) for the frames
 of %STACK-WINDOW.  FRAMES holds them all when they fit in MAX-FRAMES; otherwise
 the first MAX-FRAMES less one and the outermost, so the call that started the
 code is always there, and TRUNCATED is true.  Each frame's :INDEX is its place
@@ -453,9 +455,11 @@ recorded as far as it can be, and a failed walk returns what it collected."
           (walk)
           (handler-case (walk)
             (error () nil))))
-    (let ((frames (nreverse frames)))
-      (%finish-frame-locals frames debugger preview-max-depth preview-max-elements)
-      (values frames (> total (length frames)) total))))
+    (let* ((frames (nreverse frames))
+           (publish (nth-value 1 (%finish-frame-locals
+                                  frames debugger preview-max-depth preview-max-elements
+                                  :defer t))))
+      (values frames (> total (length frames)) total publish))))
 
 #-sbcl
 (defun %collect-window (max-frames print-level print-length
@@ -468,11 +472,32 @@ recorded as far as it can be, and a failed walk returns what it collected."
                    locals-preview-skip-internal debugger))
   (values nil nil 0))
 
+(defun finish-frame-ids (context)
+  "Publish CONTEXT's local handles once user reports and cleanups have run.
+On a registry clear, keep the original error and printed locals but drop
+the entire invalidated batch, including references nested in previews."
+  (let ((publish (getf context :pending-frame-ids)))
+    (when publish
+      (remf context :pending-frame-ids)
+      (unless (funcall publish)
+        (dolist (frame (getf context :frames))
+          (loop for cell on (getf frame :locals)
+                when (getf (car cell) :object-id)
+                  do (remf (car cell) :object-id)
+                     (remf (car cell) :preview)
+                     (setf (getf (car cell) :object-id-omitted) :cleared))))))
+  context)
+
+(defun %deliver-context (context publish defer-ids)
+  "Attach the pending publication only for a caller that will finish the unwind."
+  (when publish (setf (getf context :pending-frame-ids) publish))
+  (if defer-ids context (finish-frame-ids context)))
+
 (defun capture-error-context
     (condition
      &key (max-frames 20) (print-level 3) (print-length 10)
      (locals-preview-frames 0) (preview-max-depth 1)
-     (preview-max-elements 5) (locals-preview-skip-internal t))
+     (preview-max-elements 5) (locals-preview-skip-internal t) defer-ids)
   "Capture structured error context including frames and locals.
 
 The frames are those of the code that signalled (%STACK-WINDOW): from the frame
@@ -490,6 +515,8 @@ LOCALS-PREVIEW-SKIP-INTERNAL: When true (default), SBCL's own frames
   (:IMPLEMENTATION) are not counted for preview, and get none.
 PREVIEW-MAX-DEPTH: Max nesting depth for local previews (default: 1).
 PREVIEW-MAX-ELEMENTS: Max elements per collection in local previews (default: 5).
+DEFER-IDS: If true, the caller must pass the context to FINISH-FRAME-IDS after unwind
+  and use its return value. Otherwise ids are published before this call returns.
 
 Returns a plist with:
   :error t
@@ -502,21 +529,23 @@ Returns a plist with:
             When LOCALS-PREVIEW-FRAMES > 0, locals in top frames include :preview field.
   :frames-truncated - true when the window held more frames than :FRAMES
   :frames-total - how many it held."
-  (multiple-value-bind (frames truncated total)
+  (multiple-value-bind (frames truncated total publish)
       (%collect-window max-frames print-level print-length
                        :locals-preview-frames locals-preview-frames
                        :preview-max-depth preview-max-depth
                        :preview-max-elements preview-max-elements
                        :locals-preview-skip-internal locals-preview-skip-internal)
-    (list :error t
-          :condition-type (prin1-to-string (type-of condition))
-          :message
-          (handler-case (princ-to-string condition)
-            (error nil "<error formatting condition>"))
-          :restarts (%collect-restarts)
-          :frames frames
-          :frames-truncated truncated
-          :frames-total total)))
+    (%deliver-context
+     (list :error t
+           :condition-type (prin1-to-string (type-of condition))
+           :message
+           (handler-case (princ-to-string condition)
+             (error nil "<error formatting condition>"))
+           :restarts (%collect-restarts)
+           :frames frames
+           :frames-truncated truncated
+           :frames-total total)
+     publish defer-ids)))
 
 (defun %debugger-condition-type-name (condition)
   "Return CONDITION's type text while the diagnostic handler-bind is active."
@@ -529,7 +558,7 @@ Returns a plist with:
     (condition on-diagnostic-condition
      &key (max-frames 20) (print-level 3) (print-length 10)
           (locals-preview-frames 0) (preview-max-depth 1)
-          (preview-max-elements 5) (locals-preview-skip-internal t))
+          (preview-max-elements 5) (locals-preview-skip-internal t) defer-ids)
   "Capture CONDITION while every secondary condition transfers through
 ON-DIAGNOSTIC-CONDITION.  Returns what CAPTURE-ERROR-CONTEXT does, for the same
 window of frames.
@@ -538,17 +567,19 @@ This is for the request debugger hook only. ON-DIAGNOSTIC-CONDITION is
 expected to escape; it is deliberately not an ordinary recovery callback."
   (handler-bind
       ((condition on-diagnostic-condition))
-    (multiple-value-bind (frames truncated total)
+    (multiple-value-bind (frames truncated total publish)
         (%collect-window max-frames print-level print-length
                          :locals-preview-frames locals-preview-frames
                          :preview-max-depth preview-max-depth
                          :preview-max-elements preview-max-elements
                          :locals-preview-skip-internal locals-preview-skip-internal
                          :debugger t)
-      (list :error t
-            :condition-type (%debugger-condition-type-name condition)
-            :message (princ-to-string condition)
-            :restarts (%collect-restarts-for-debugger)
-            :frames frames
-            :frames-truncated truncated
-            :frames-total total))))
+      (%deliver-context
+       (list :error t
+             :condition-type (%debugger-condition-type-name condition)
+             :message (princ-to-string condition)
+             :restarts (%collect-restarts-for-debugger)
+             :frames frames
+             :frames-truncated truncated
+             :frames-total total)
+       publish defer-ids))))
