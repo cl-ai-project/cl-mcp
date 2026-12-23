@@ -146,8 +146,9 @@ Returns:
   with both skips and checks. skipped_tests includes test_name, test_id for
   named tests, status, partial when true and up to five reasons per entry
   (reasons_omitted counts the rest)
-- plan_mismatch_count and plan_mismatches give Prove files whose planned and
-  observed top-level counts differ. Each subtest counts once toward the plan
+- plan_mismatch_count and plan_mismatches report each numeric Prove plan
+  that differs from the observed top-level count, including multiple plans
+  in one file. Each subtest counts once toward the plan
 - unreached_tests (array, whole-system runs, present when any) -- for Rove,
   loaded tests under a package-inferred test system that did not run. Register
   each child directly in the system's :depends-on. An otherwise passing run

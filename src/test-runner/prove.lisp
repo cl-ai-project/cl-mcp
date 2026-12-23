@@ -60,9 +60,9 @@ or NIL when prove-asdf recorded none."
           ((of-class-p "FAILED-TEST-REPORT") :failed)
           ((of-class-p "PASSED-TEST-REPORT") :passed))))
 
-(defun %prove-leaf-reports (reports)
-  "Return the leaf reports under REPORTS (a sequence), expanding each SUBTEST's
-composed report into the assertions it holds, in order."
+(defun %prove-leaf-reports (sections)
+  "Collect each report vector in SECTIONS in file order. Expand each SUBTEST's
+composed report into the assertions it holds."
   (let ((composed (%prove-symbol "PROVE.REPORT" "COMPOSED-TEST-REPORT"))
         (children (%prove-symbol "PROVE.REPORT" "CHILDREN"))
         (leaves '()))
@@ -70,7 +70,7 @@ composed report into the assertions it holds, in order."
                (if (and composed (typep report composed))
                    (map nil #'walk (slot-value report children))
                    (push report leaves))))
-      (map nil #'walk reports))
+      (dolist (reports sections) (map nil #'walk reports)))
     (nreverse leaves)))
 
 (defun %prove-slot (report name)
@@ -101,7 +101,7 @@ the test file FILE-NAME."
                          (%source-text got) notp (%source-text expected))))))
 
 (defun %prove-plan-mismatch (suite file)
-  "Return the mismatch, if any, and whether the file's plan could be checked.
+  "Return the mismatch, if any, and whether this section's plan could be checked.
 TEST-COUNT counts a SUBTEST once and ignores diagnostic reports. A NIL or
 unspecified plan imposes no constraint. Missing counters are unknown."
   (flet ((read-counter (name)
@@ -131,6 +131,21 @@ unspecified plan imposes no constraint. Missing counters are unknown."
     (%call-with-framework-hook (%prove-symbol "PROVE.REPORTER" "FORMAT-REPORT")
                                #'%render-framework-report
                                (lambda () (asdf:perform 'asdf:load-source-op file)))))
+
+(defun %load-prove-sections (file suite-var finish-section)
+  "Call FINISH-SECTION before each top-level PLAN resets the suite and once
+at end of FILE, including on error. FINALIZE prints the results but does not
+reset them. A SUBTEST binds its own suite and contributes one outer result."
+  (let ((suite (symbol-value suite-var)))
+    (flet ((start-plan (next count)
+             (when (eq suite (symbol-value suite-var))
+               (funcall finish-section))
+             (funcall next count)))
+      (unwind-protect
+           (%call-with-framework-hook (%prove-symbol "PROVE.SUITE" "PLAN")
+                                      #'start-plan
+                                      (lambda () (%load-prove-file file)))
+        (funcall finish-section)))))
 
 (defun run-prove-tests (system-name)
   "Run SYSTEM-NAME's prove test files and return structured results: one count
@@ -165,6 +180,7 @@ system -- a system that runs prove some other way from its test-op."
                           (asdf:component-pathname file)
                           (asdf:system-source-directory (asdf:component-system file))))
               (failed-before failed)
+              (sections nil)
               (checks 0)
               (reasons nil))
           (handler-case
@@ -173,7 +189,16 @@ system -- a system that runs prove some other way from its test-op."
                 (let ((*standard-output* output)
                       (*error-output* error-output)
                       (*test-debug-output* debug-stream))
-                  (%load-prove-file file)))
+                  (%load-prove-sections
+                   file suite-var
+                   (lambda ()
+                     ;; PLAN replaces the reports vector. Keep the old one for
+                     ;; file-wide assertion numbering and partial skips.
+                     (push (funcall reports-fn suite) sections)
+                     (multiple-value-bind (mismatch known-p)
+                         (%prove-plan-mismatch suite file-name)
+                       (unless known-p (setf plans-known-p nil))
+                       (when mismatch (push mismatch mismatches)))))))
             ;; The file itself failed -- a reader error, an error between
             ;; assertions.  What ran before it still counts.
             (error (c)
@@ -184,10 +209,7 @@ system -- a system that runs prove some other way from its test-op."
                                      (or (ignore-errors (%printed c :escape nil))
                                          "(unprintable)")))
                     failures)))
-          (multiple-value-bind (mismatch known-p) (%prove-plan-mismatch suite file-name)
-            (unless known-p (setf plans-known-p nil))
-            (when mismatch (push mismatch mismatches)))
-          (loop for report in (%prove-leaf-reports (funcall reports-fn suite))
+          (loop for report in (%prove-leaf-reports (nreverse sections))
                 for index from 1
                 do (case (%prove-report-kind report)
                      (:passed (incf passed) (incf checks))

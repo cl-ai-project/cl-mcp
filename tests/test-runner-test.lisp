@@ -4092,6 +4092,57 @@ SUBTEST and, when FAILING, one wrong assertion -- then call THUNK with its name.
        (ok (eql 1 (gethash "pending" report)))
        (ok (search "offline service" (%summary-text raw)))))))
 
+(deftest prove-checks-every-plan-in-a-file
+  (%call-with-prove-sources
+   "(prove:plan 5) (prove:ok t \"first\") (prove:finalize)
+(prove:plan 1) (prove:ok t \"second\") (prove:finalize)"
+   "(prove:plan nil)"
+   (lambda (system)
+     (let* ((raw (run-tests system))
+            (report (build-run-tests-response raw)))
+       (ok (equal "pass-incomplete" (gethash "verdict" report)) (%summary-text raw))
+       (ok (eql 2 (gethash "passed" report)))
+       (ok (eql 2 (gethash "assertions_observed" report)))
+       (ok (eql 1 (gethash "plan_mismatch_count" report)))
+       (ok (search "planned 5, observed 1" (%summary-text raw))))))
+  ;; No FINALIZE between plans. A subtest's plan belongs to its own suite.
+  (%call-with-prove-sources
+   "(prove:plan 2)
+(prove:plan 0) (prove:ok t)
+(prove:plan 2) (prove:skip 1 \"offline\")
+(prove:subtest \"nested\" (prove:plan 2) (prove:ok t) (prove:ok t))"
+   "(prove:plan nil) (prove:ok t) (prove:plan 0)"
+   (lambda (system)
+     (let* ((raw (run-tests system))
+            (report (build-run-tests-response raw)))
+       (ok (eql 4 (gethash "passed" report)) (%summary-text raw))
+       (ok (eql 1 (gethash "pending" report)))
+       (ok (eql 1 (gethash "partial_skips" report)))
+       (ok (eql 2 (gethash "plan_mismatch_count" report)))
+       (ok (equal '(("first.lisp" 2 0) ("first.lisp" 0 1))
+                  (map 'list (lambda (entry)
+                               (list (gethash "file" entry) (gethash "planned" entry)
+                                     (gethash "observed" entry)))
+                       (gethash "plan_mismatches" report))))))))
+
+(deftest prove-retains-early-failures-and-skips-across-plan-resets
+  (%call-with-prove-sources
+   "(prove:plan 2) (prove:fail \"early failure\") (prove:skip 1 \"offline\") (prove:finalize)
+(prove:plan 1) (prove:pass \"later pass\") (prove:finalize)"
+   "(prove:plan 1) (prove:ok t) (prove:plan 1) (prove:ok t)"
+   (lambda (system)
+     (let* ((raw (run-tests system))
+            (report (build-run-tests-response raw)))
+       (ok (equal "fail" (gethash "verdict" report)) (%summary-text raw))
+       (ok (eql 1 (gethash "failed" report)))
+       (ok (eql 3 (gethash "passed" report)))
+       (ok (eql 4 (gethash "assertions_observed" report)))
+       (ok (eql 1 (gethash "skips_observed" report)))
+       (ok (eql 1 (gethash "partial_skips" report)))
+       (ok (eql 0 (gethash "plan_mismatch_count" report)))
+       (ok (search "early failure" (%summary-text raw)))
+       (ok (search "offline" (%summary-text raw)))))))
+
 (deftest prove-keeps-an-early-error-and-a-zero-observation
   (%call-with-prove-sources
    "(prove:plan 1) (error \"file broke\")"

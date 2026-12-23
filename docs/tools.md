@@ -1956,10 +1956,12 @@ Output:
   `test_name`, qualified `test_id` for named tests, `status` (`pending`, `passed` or
   `failed`), `reasons` and `partial` set to true for a partial skip. A failed check
   still fails the test. A passing check followed by a skip passes with the skip recorded.
-- `plan_mismatch_count` and `plan_mismatches` report Prove files with a numeric plan that
-  differs from the number of top-level checks. Each entry gives `file`, `planned` and
-  `observed`. A `subtest` and a skip each count once per top-level result. Diagnostic
-  comments do not count. The comparison works without `finalize`. `(plan nil)` and
+- `plan_mismatch_count` counts numeric Prove plans that differ from the number of
+  top-level checks. Each entry in `plan_mismatches` gives `file`, `planned` and
+  `observed`. Each top-level `plan` starts a new section, even without `finalize`.
+  One file can therefore appear more than once. Checks, failures and skips from
+  all sections contribute to the file's totals. A `subtest` and a skip each count
+  once per top-level result. Diagnostic comments do not count. `(plan nil)` and
   an unspecified plan impose no constraint. `(plan 0)` requires zero checks.
 - `unreached_tests` (array, Rove or FiveAM whole-system run, present when any) lists
   loaded tests the run missed. An otherwise passing run reports `pass-incomplete`.
