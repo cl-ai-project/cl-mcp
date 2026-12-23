@@ -15,8 +15,7 @@
                 #:make-state
                 #:*current-session-id*)
   ;; Import to trigger tool registration at load time
-  (:import-from #:cl-mcp/src/tools/pool-kill-worker
-                #:pool-kill-worker)
+  (:import-from #:cl-mcp/src/tools/pool-kill-worker)
   (:import-from #:cl-mcp/src/pool
                 #:get-or-assign-worker
                 #:find-session-worker)

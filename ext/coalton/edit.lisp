@@ -264,11 +264,11 @@
               (or content "")))))
 
 (defun %patch-sequence (args)
-  (let* ((patches (gethash "patches" args))
-         (type (extract-arg args "form_type" :type :string))
-         (name (extract-arg args "form_name" :type :string))
-         (old (extract-arg args "old_text" :type :string))
-         (new (extract-arg args "new_text" :type :string)))
+  (let ((patches (gethash "patches" args))
+        (type (extract-arg args "form_type" :type :string))
+        (name (extract-arg args "form_name" :type :string))
+        (old (extract-arg args "old_text" :type :string))
+        (new (extract-arg args "new_text" :type :string)))
     (%check-patch-arguments patches type name old new)
     (if patches
         (unless (and (typep patches 'sequence) (not (stringp patches))

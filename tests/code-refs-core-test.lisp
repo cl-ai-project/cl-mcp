@@ -247,15 +247,15 @@ MERGE-REFERENCES only trusts an index whose form holds the entry's line."
 
 (deftest resolve-scan-forms-keeps-only-the-target
   (testing "matches kept, other symbols dropped, missing packages counted"
-    (let* ((shared (find-symbol "SHARED" "CL-MCP-REFS-CORE-A"))
-           (forms (list (%form "a.lisp" 1 "CL-MCP-REFS-CORE-A"
-                               (list (%site "shared" :line 11)
-                                     (%site "shared" :line 12 :kind "quoted")))
-                        (%form "b.lisp" 2 "CL-MCP-REFS-CORE-B"
-                               (list (%site "shared" :line 21)))
-                        (%form "c.lisp" 3 "NOT-LOADED-PKG-XYZ"
-                               (list (%site "shared") (%site "shared"))
-                               :test-name "c-test"))))
+    (let ((shared (find-symbol "SHARED" "CL-MCP-REFS-CORE-A"))
+          (forms (list (%form "a.lisp" 1 "CL-MCP-REFS-CORE-A"
+                              (list (%site "shared" :line 11)
+                                    (%site "shared" :line 12 :kind "quoted")))
+                       (%form "b.lisp" 2 "CL-MCP-REFS-CORE-B"
+                              (list (%site "shared" :line 21)))
+                       (%form "c.lisp" 3 "NOT-LOADED-PKG-XYZ"
+                              (list (%site "shared") (%site "shared"))
+                              :test-name "c-test"))))
       (multiple-value-bind (resolved unresolved)
           (resolve-scan-forms forms shared :macro-p t)
         (ok (= 1 (length resolved)))

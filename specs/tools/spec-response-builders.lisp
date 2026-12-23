@@ -58,7 +58,6 @@
                 #:+verdict-tokens+
                 #:verdict-token
                 #:response-shape
-                #:qualified
                 #:+listing-states+
                 #:+symbol-states+
                 #:+describe-entities+
