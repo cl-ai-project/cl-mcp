@@ -82,6 +82,16 @@ and stops waiting at once when it is cancelled. Either way it was not sent:
 once (`Pool size limit reached`, `not-executed`); requests are not queued for
 room.
 
+The health monitor releases an HTTP session's default worker after 15 minutes
+without requests (`CL_MCP_HTTP_WORKER_IDLE_SECONDS`, set to `0` to disable).
+The timer starts when the last HTTP request finishes. The worker that owns
+the singleton init hook's application is exempt so the application can keep
+serving its own clients. Other workers still expire. The session and its
+project root survive until session expiry. The next worker call reports the
+loss once with `not-executed`. Dedicated REPLs have their own idle timeout.
+If the pool is full, end unused sessions or raise `CL_MCP_MAX_POOL_SIZE`
+and restart the server.
+
 A request whose worker was retired -- it exits on receiving a request while
 it still carries a thread an earlier deadline could not stop -- is
 `not-executed`: it retires before running it.
@@ -98,6 +108,13 @@ Worker 12 stopped unexpectedly (eof, exit code 1). This session's Lisp state
 session is now using another worker. Run load-system again to restore your
 environment. This request was not run; send it again if you still need it.
 ```
+
+After three crashes in five minutes, the circuit breaker refuses one worker
+request with `not-executed` and clears the crash history. This applies whether
+a request or the health monitor detected the crash. The next request can
+acquire a fresh worker. `pool-kill-worker` clears the history and any pending
+refusal even if the monitor has already removed the worker. The server never
+replays a request.
 
 If the worker reports an SBCL runtime failure just before it crashes, the
 notice may also say `SBCL reported heap exhaustion` or
@@ -171,6 +188,29 @@ told after the session is released, or after the server's pool shuts down.
 
 Object ids (`result_object_id`, `[object-id: ...]`) belong to the worker that
 issued them; see `inspect-object`.
+
+### Checking the worker after HTTP cancellation
+
+An HTTP client may discard a cancelled response that contained the only
+reset notice. To protect a later call that depends on existing Lisp state,
+save the `Mcp-Worker-Generation` response header from a successful proxied
+call. Keep it separately for each session and each `agent_id`. Treat the
+value as opaque. It identifies the first worker selected for the HTTP request.
+If a tool makes several worker calls, later calls cannot switch to a different
+image. For example, `clos-describe` can return the original report with
+verification unavailable, and the header still identifies the report's source.
+
+Send the saved value on the next state-dependent HTTP tool call, for example
+`Mcp-Expected-Worker-Generation: 12`. If the selected worker has changed,
+the proxy returns a tool error with `execution_status` set to `not-executed`
+and the new generation in the response header. Restore the state you need
+before using that generation. The server never retries the original request.
+Omitting the header retains the usual one-time reset behavior. This check
+applies only to calls routed through the worker pool.
+
+Cancelling a queued call leaves the worker intact and the call reports
+`not-executed`. Cancelling a running call stops its worker. Its reply reports
+`execution-unknown` because effects may already have occurred.
 
 ## Dedicated REPLs for subagents
 
@@ -295,7 +335,9 @@ Evaluate one or more forms and return the last value as a text item.
 Input schema (JSON):
 - `code` (string, required): one or more s‑expressions
 - `package` (string, optional): package to evaluate in (default `CL-USER`)
-- `print_level` (integer|null): binds `*print-level*`
+- `print_level` (integer|null) limits result nesting to 64 levels by default.
+  Larger values are capped at 64. Deeper values print as `#` and the underlying
+  object remains available for inspection.
 - `print_length` (integer|null): binds `*print-length*`
 - `timeout_seconds` (number, default `300`): abort evaluation after this many seconds; must be
   positive
@@ -389,7 +431,7 @@ transactional or restore mutated shared state.
 With the worker pool enabled, if the worker process itself exits, the in-flight
 call instead reports a worker crash and no `error_context` is available. If
 the pool supplies a replacement worker, it starts with fresh Lisp state; the
-circuit breaker can halt automatic recovery after repeated crashes.
+circuit breaker refuses one request after repeated crashes.
 
 Example JSON‑RPC request:
 
@@ -2072,6 +2114,9 @@ Output fields:
   case, normally `bound` or `standby`), `session` (string or null; longer ids are cut to 8
   characters plus `...`), `pid`, `tcp_port`, and `leaked_threads` (threads a deadline could
   not stop, as of that worker's last answer; the text shows it when non-zero)
+- Bound workers also show `idle_seconds`, whole seconds since the last worker RPC
+  answer or assignment, zero during an exchange. HTTP requests handled entirely
+  by the parent can keep a session active without resetting this RPC age.
 - With per-worker initialization, each assigned worker reports `init_state` (`initializing`,
   `running`, or `failed`) and `last_init_error` (an error message on failure).
 - `init_owner_session` identifies the init hook's owner using the same eight-character prefix

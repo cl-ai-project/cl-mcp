@@ -134,7 +134,18 @@ one and too little on a loaded one."
                       seconds)))
       ;; DEFAULT handles both a join timeout and an aborted thread. The
       ;; supervisor checks liveness and the separately published outcome.
-      (sb-thread:join-thread thread :timeout budget :default nil))))
+      (sb-thread:join-thread thread :timeout budget :default nil)
+      ;; SBCL can reuse an exited thread's stack with its return guard
+      ;; still armed after stack exhaustion. Even a handler inside THUNK
+      ;; can leave it this way, invisible to our condition handlers.
+      ;; Drop completed stacks before the next deadline thread starts.
+      ;; SBCL requires interrupts inhibited while draining this cache.
+      (unless (thread-alive-p thread)
+        ;; Older SBCLs without the recycle bin have no disposal hook.
+        (let ((dispose (find-symbol "%DISPOSE-THREAD-STRUCTS" "SB-THREAD")))
+          (when (and dispose (fboundp dispose))
+            (sb-sys:without-interrupts
+              (funcall dispose))))))))
 
 (defvar *limit-nested-deadline* nil
   "When bound, a function mapping a nested operation's timeout to its remaining share.")

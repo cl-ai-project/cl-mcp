@@ -45,6 +45,7 @@
            #:worker-init-state #:worker-init-error
            #:worker-id
            #:worker-leaked-threads
+           #:worker-idle-since
            #:worker-stream-lock
            #:record-worker-termination
            #:worker-process-info
@@ -171,7 +172,9 @@ INIT-ERROR holds the failure message in :FAILED state and is NIL otherwise.
 DIAGNOSTIC-LOCK protects DIAGNOSTIC, STARTUP-STDERR and STDERR-LINES.
 STARTUP-STDERR holds the start of a failure until authentication succeeds.
 STDERR-OWNER identifies the session whose worker produced STDERR-LINES.
-DIAGNOSTIC holds the latest recognized runtime failure keyword or NIL."
+DIAGNOSTIC holds the latest recognized runtime failure keyword or NIL.
+IDLE-SINCE is the last assignment or RPC reply time in internal real-time
+units, or NIL while an exchange is in progress. It is for diagnostics only."
   (id nil)
   (state :dead :type keyword)
   (process-info nil)
@@ -187,6 +190,7 @@ DIAGNOSTIC holds the latest recognized runtime failure keyword or NIL."
   ;; Parent-side per-worker readiness, protected by the pool lock.
   (init-state nil)
   (init-error nil)
+  (idle-since (get-internal-real-time))
   (request-counter 0 :type integer)
   (stderr-thread nil)
   ;; Only the classification enters the reset ledger. The tail stays on this worker.
@@ -215,6 +219,9 @@ DIAGNOSTIC holds the latest recognized runtime failure keyword or NIL."
   (last-crash-reason nil)
   (last-exit-status nil)
   (last-exit-code nil))
+
+(setf (documentation 'worker-idle-since 'function)
+      "Return the internal real time when WORKER became idle, or NIL during an RPC.")
 
 ;;; ---------------------------------------------------------------------------
 ;;; Internal helpers — ID generation
@@ -1324,6 +1331,7 @@ without marking the worker as crashed."
            (result
              (handler-case
                  (flet ((exchange ()
+                          (setf (worker-idle-since worker) nil)
                           (%write-request-line (worker-stream worker) line)
                           (%read-json-rpc-response (worker-stream worker) id nil
                                                    :preserve-json-types
@@ -1377,6 +1385,7 @@ without marking the worker as crashed."
                                        (format nil "protocol-error: ~A" e))
                  (error 'worker-crashed :worker worker
                         :reason (format nil "protocol-error: ~A" e))))))
+      (setf (worker-idle-since worker) (get-internal-real-time))
       ;; Retire diagnostics on a reply, including an RPC error. Between replies
       ;; the worker may die while idle, before our next write detects the loss.
       (with-lock-held ((worker-diagnostic-lock worker))

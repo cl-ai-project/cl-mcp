@@ -86,8 +86,7 @@ read in the original package. Use separate repl-eval calls or specify the
   (package :type :string :description
    "Existing package name (e.g., CL-USER); forms are read/evaluated there (default: CL-USER)")
   (print-level :type :integer :nullable t :json-name "print_level" :description
-   "Integer to limit the result's printed nesting depth (omit to print it fully; backtrace locals
-default to 3)")
+   "Result nesting depth (default and maximum 64). Backtrace locals default to 3.")
   (print-length :type :integer :nullable t :json-name "print_length" :description
    "Integer to limit the result's printed list length (omit to print it fully; backtrace locals
 default to 10)")

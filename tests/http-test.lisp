@@ -19,6 +19,8 @@
                 #:http-session-last-access
                 #:http-session-active-requests
                 #:http-session-active-requests-lock)
+  (:import-from #:hunchentoot)
+  (:import-from #:cl-mcp/src/worker-client #:make-worker)
   (:import-from #:usocket)
   (:import-from #:flexi-streams)
   (:import-from #:bordeaux-threads)
@@ -917,8 +919,9 @@ Host header's value, which is 127.0.0.1:PORT otherwise."
                    (ok (every (lambda (item) (hash-table-p (gethash "result" item))) answers)))))
              (multiple-value-bind (status headers) (request "OPTIONS")
                (ok (= 204 status))
-               (ok (search "MCP-Protocol-Version" (%header-value headers "Access-Control-Allow-Headers")
-                           :test #'char-equal)))
+               (let ((allowed (%header-value headers "Access-Control-Allow-Headers")))
+                 (ok (search "MCP-Protocol-Version" allowed :test #'char-equal))
+                 (ok (search "Mcp-Expected-Worker-Generation" allowed :test #'char-equal))))
              (multiple-value-bind (status headers) (request "PUT")
                (ok (= 405 status))
                (ok (%header-value headers "Allow")))
@@ -1015,6 +1018,142 @@ Host header's value, which is 127.0.0.1:PORT otherwise."
             (stop-http-server)
             (setf cl-mcp/src/proxy:*use-worker-pool* previous-pool)
             (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))))
+
+(deftest http-generation-stays-with-the-worker-that-produced-the-report
+  ;; CLOS-DESCRIBE may return its first report even when the verification RPC fails.
+  (dolist (expected '(nil "1"))
+    (let ((hunchentoot:*reply* (make-instance 'hunchentoot:reply))
+          (check (cl-mcp/src/http::%http-worker-generation-check expected))
+          (original (make-worker :id 1)))
+      (ok (funcall check original))
+      (ok (funcall check original) "same-worker verification is allowed")
+      (ok (not (funcall check (make-worker :id 2))) "verification cannot cross images")
+      (ok (equal "1" (hunchentoot:header-out :mcp-worker-generation))))))
+
+(deftest http-generation-guards-state-after-discarded-cancellation
+  (if (not (and (http-port-available-p) (spawn-available-p)))
+      (ok t "HTTP or SBCL launcher unavailable")
+      (let ((previous-pool cl-mcp/src/proxy:*use-worker-pool*)
+            (session nil) (running nil) (queued nil))
+        (unwind-protect
+             (multiple-value-bind (acceptor port)
+                 (start-http-server :host "127.0.0.1" :port 0 :token nil :worker-pool t)
+               (declare (ignore acceptor))
+               (labels ((post (message &optional expected)
+                          (send-http-request
+                           port "POST" "/mcp" :body (encode-json-line message)
+                           :headers (append
+                                     '(("Content-Type" . "application/json")
+                                       ("Origin" . "http://localhost:8080"))
+                                     (when session (list (cons "Mcp-Session-Id" session)))
+                                     (when expected
+                                       (list (cons "Mcp-Expected-Worker-Generation" expected))))))
+                        (call (id code &optional expected)
+                          (multiple-value-list
+                           (post (make-ht "jsonrpc" "2.0" "id" id "method" "tools/call"
+                                          "params" (make-ht "name" "repl-eval"
+                                                            "arguments" (make-ht "code" code)))
+                                 expected)))
+                        (reply (response)
+                          ;; Run assertions on the test thread, including for concurrent calls.
+                          (destructuring-bind (status headers body) response
+                            (ok (= status 200))
+                            (ok (equal "http://localhost:8080"
+                                       (%header-value headers "Access-Control-Allow-Origin")))
+                            (ok (search "Mcp-Worker-Generation"
+                                        (%header-value headers "Access-Control-Expose-Headers")
+                                        :test #'char-equal))
+                            (values (gethash "result" (parse body))
+                                    (%header-value headers "Mcp-Worker-Generation"))))
+                        (await (id phase)
+                          (cl-mcp/src/utils/deadline:wait-until
+                           (lambda ()
+                             (let ((record (find-request session id)))
+                               (and record (eq phase (request-phase record)))))
+                           :timeout 10))
+                        (cancel (id)
+                          (post (make-ht "jsonrpc" "2.0" "method" "notifications/cancelled"
+                                         "params" (make-ht "requestId" id)))))
+                 (setf session
+                       (%header-value
+                        (nth-value 1 (post (make-ht "jsonrpc" "2.0" "id" 1
+                                                   "method" "initialize" "params" (make-ht))))
+                        "Mcp-Session-Id"))
+                 (multiple-value-bind (first generation)
+                     (reply (call 2 "(defparameter *audit-counter* 41)"))
+                   (ok (not (gethash "isError" first)))
+                   (ok (and generation (plusp (length generation))))
+                   (let ((worker (find-session-worker session)))
+                     (setf running (bt:make-thread
+                                    (lambda () (call 3 "(sleep 60)" generation))))
+                     (ok (await 3 :executing))
+                     (setf queued (bt:make-thread
+                                   (lambda () (call 4 "(incf *audit-counter*)" generation))))
+                     (ok (await 4 :waiting-to-send))
+                     (ok (= 202 (cancel 4)))
+                     (let ((answer (reply (bt:join-thread queued))))
+                       (ok (equal "not-executed" (gethash "execution_status" answer))))
+                     (ok (eq worker (find-session-worker session)))
+                     (ok (await 3 :executing))
+                     (ok (= 202 (cancel 3)))
+                     (let ((answer (reply (bt:join-thread running))))
+                       (ok (equal "execution-unknown" (gethash "execution_status" answer)))))
+                   ;; Only use the generation from before either cancellation.
+                   (multiple-value-bind (refused replacement)
+                       (reply (call 5 "(defparameter *replayed* t)" generation))
+                     (ok (and replacement (not (equal generation replacement))))
+                     (ok (equal "not-executed" (gethash "execution_status" refused)))
+                     (ok (search "generation" (encode-json-line refused)))
+                     (let* ((probe "(or (boundp '*replayed*) (boundp '*audit-counter*))")
+                            (answer (reply (call 6 probe replacement)))
+                            (text (gethash "text" (aref (gethash "content" answer) 0))))
+                       (ok (not (gethash "isError" answer)))
+                       (ok (equal "nil" text) "no replay, side effect or repeated reset"))))))
+          (stop-http-server)
+          (dolist (thread (list queued running))
+            (when (and thread (bt:thread-alive-p thread))
+              (ignore-errors (bt:destroy-thread thread))))
+          (setf cl-mcp/src/proxy:*use-worker-pool* previous-pool)))))
+
+(deftest idle-http-worker-expires-without-ending-the-session
+  (if (not (spawn-available-p))
+      (ok t "no worker launcher")
+      (let ((cl-mcp/src/proxy:*use-worker-pool* t)
+            (cl-mcp/src/pool::*max-pool-size* 1)
+            (cl-mcp/src/pool::*http-worker-idle-seconds* 900))
+        (cl-mcp/tests/test-helpers:with-pool ()
+          (let* ((session (create-session))
+                 (id (http-session-id session))
+                 (cl-mcp/src/proxy:*current-session-id* id))
+            (flet ((eval-on-worker (n)
+                     (cl-mcp/src/proxy:proxy-to-worker n "worker/eval"
+                                                       (make-ht "code" "42")))
+                   (sweep ()
+                     (cl-mcp/src/pool::%expire-idle-dedicated-workers
+                      (+ (get-internal-real-time) (* 3600 internal-time-units-per-second)))))
+              (unwind-protect
+                   (progn
+                     (get-session id :acquire t)
+                     (ok (not (gethash "isError" (eval-on-worker 1))))
+                     (cl-mcp/src/http::%release-session-request session)
+                     (let ((worker (find-session-worker id))
+                           (info (aref (cl-mcp/src/pool:pool-worker-info) 0)))
+                       (ok (typep (gethash "idle_seconds" info) '(integer 0)))
+                       (get-session id :acquire t)
+                       (get-session id :acquire t)
+                       (cl-mcp/src/http::%release-session-request session)
+                       (sweep)
+                       (ok (eq worker (find-session-worker id)) "the last call is still active")
+                       (cl-mcp/src/http::%release-session-request session))
+                     (sweep)
+                     (ok (null (find-session-worker id)))
+                     (ok (eq session (get-session id :acquire t)))
+                     (let ((reply (eval-on-worker 2)))
+                       (ok (equal "not-executed" (gethash "execution_status" reply)))
+                       (ok (search "HTTP worker idle timeout" (encode-json-line reply))))
+                     (ok (not (gethash "isError" (eval-on-worker 3))))
+                     (cl-mcp/src/http::%release-session-request session))
+                (cl-mcp/src/http::delete-session id))))))))
 
 (deftest http-cancels-agent-repl-requests-and-releases-workers-on-delete
   (if (not (and (http-port-available-p) (spawn-available-p)))

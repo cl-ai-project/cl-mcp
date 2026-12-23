@@ -40,6 +40,8 @@
            #:termination-cause
            #:pending-session-resets
            #:claim-session-resets
+           #:record-breaker-trip
+           #:claim-breaker-trip
            #:discard-session-resets
            #:discard-all-resets))
 
@@ -55,7 +57,7 @@
               a thread an earlier deadline could not stop;
   :CANCELLED  it was stopped to cancel the request it was running;
   :KILLED     it was stopped by pool-kill-worker;
-  :IDLE-EXPIRED it was stopped after its dedicated REPL's idle timeout;
+  :IDLE-EXPIRED it was stopped after an HTTP or dedicated REPL idle timeout;
   :RELEASED   its session was released;
   :SHUTDOWN   the pool was shut down;
   :STOPPED    the pool ended it for any other reason.
@@ -113,6 +115,20 @@ outlives the worker only in its session's queue.")
 
 (defvar *pending* (make-hash-table :test 'equal)
   "Sessions owed a reset, each mapped to its undelivered events, oldest first.")
+
+(defvar *breaker-trips* (make-hash-table :test 'equal)
+  "One refusal owed by the monitor, independent of who reports the crash.
+A concurrent RPC may already have claimed the worker's reset.")
+
+(defun record-breaker-trip (session-id)
+  "Reserve the next worker acquisition for a circuit breaker notice."
+  (with-lock-held (*reset-events-lock*)
+    (setf (gethash session-id *breaker-trips*) t)))
+
+(defun claim-breaker-trip (session-id)
+  "Return true once if SESSION-ID's next acquisition must be refused."
+  (with-lock-held (*reset-events-lock*)
+    (remhash session-id *breaker-trips*)))
 
 (defun record-termination (worker cause &key worker-id session-id owed
                                               reason exit-status exit-code diagnostic)
@@ -204,6 +220,7 @@ about another's workers.  Returns the events dropped."
   (with-lock-held (*reset-events-lock*)
     (let ((events (gethash session-id *pending*)))
       (remhash session-id *pending*)
+      (remhash session-id *breaker-trips*)
       (dolist (event events)
         (setf (reset-event-status event) :discarded))
       events)))
@@ -216,4 +233,5 @@ about another's workers.  Returns the events dropped."
                (dolist (event events)
                  (setf (reset-event-status event) :discarded)))
              *pending*)
+    (clrhash *breaker-trips*)
     (clrhash *pending*)))

@@ -7,10 +7,11 @@
   (:import-from #:cl-mcp/src/log #:log-event)
   (:import-from #:cl-mcp/src/protocol #:make-state #:process-json-message
                 #:protocol-version)
-  (:import-from #:cl-mcp/src/proxy #:*use-worker-pool*)
+  (:import-from #:cl-mcp/src/proxy #:*use-worker-pool* #:*worker-generation-check*)
+  (:import-from #:cl-mcp/src/worker-client #:worker-id)
   (:import-from #:cl-mcp/src/tools/registry #:set-enabled-tool-groups)
   (:import-from #:cl-mcp/src/pool
-                #:initialize-pool #:shutdown-pool #:release-session
+                #:initialize-pool #:shutdown-pool #:release-session #:set-http-worker-idle
                 #:%warn-if-init-without-pool)
   (:import-from #:cl-mcp/src/project-root #:forget-session-project-root)
   (:import-from #:bordeaux-threads #:make-lock #:with-lock-held)
@@ -141,6 +142,8 @@ this call sees the request (see %RELEASE-SESSION-REQUEST)."
         (when (and result acquire)
           (bordeaux-threads:with-lock-held
               ((http-session-active-requests-lock result))
+            (when (and *use-worker-pool* (zerop (http-session-active-requests result)))
+              (set-http-worker-idle session-id nil))
             (incf (http-session-active-requests result))))))
     (when expired-session
       (close-repl-sessions (http-session-state expired-session))
@@ -185,13 +188,15 @@ was sent for, never the server default."
   "Count one request of SESSION as finished.  The last one to finish after the
 session was deleted forgets its project root, which DELETE-SESSION left while
 the request was in flight."
-  (let ((idle (bordeaux-threads:with-lock-held
-                  ((http-session-active-requests-lock session))
-                (zerop (decf (http-session-active-requests session))))))
-    (when (and idle
-               (bordeaux-threads:with-lock-held (*sessions-lock*)
-                 (not (eq session (gethash (http-session-id session) *sessions*)))))
-      (forget-session-project-root (http-session-id session)))))
+  ;; Use the same lock order as GET-SESSION. A new admission cannot disarm
+  ;; the timer between observing the last completion and arming it.
+  (let ((id (http-session-id session)) (forget nil))
+    (with-lock-held (*sessions-lock*)
+      (with-lock-held ((http-session-active-requests-lock session))
+        (when (zerop (decf (http-session-active-requests session)))
+          (cond ((not (eq session (gethash id *sessions*))) (setf forget t))
+                (*use-worker-pool* (set-http-worker-idle id t))))))
+    (when forget (forget-session-project-root id))))
 
 ;;; ------------------------------------------------------------
 ;;; Session Cleanup
@@ -508,6 +513,18 @@ Encoded by ENCODE-JSON-LINE, as every line sent is."
                   (funcall function session)))
          (%release-session-request session))))))
 
+(defun %http-worker-generation-check (expected)
+  "Keep the first worker generation for the entire request and enforce EXPECTED.
+A later verification RPC must not relabel a report produced by the first worker."
+  (let ((selected nil))
+    (lambda (worker)
+      (let ((generation (write-to-string (worker-id worker) :base 10 :radix nil)))
+        (unless selected
+          (setf selected generation)
+          (set-header :mcp-worker-generation selected))
+        (and (equal selected generation)
+             (or (null expected) (equal generation expected)))))))
+
 (defun handle-mcp-post ()
   "Handle POST requests to the MCP endpoint."
   (unless (%check-auth)
@@ -531,16 +548,19 @@ Encoded by ENCODE-JSON-LINE, as every line sent is."
         (%handle-mcp-post-initialize body)
         (%call-with-http-session
          (lambda (session)
-           (let ((response (process-json-message body (http-session-state session)
-                                                  :wire-input-p t
-                                                  :wire-scalar-source scalar-source)))
-             (cond
-               ((initialize-request-p body)
-                (json-response (or response (%http-error-json -32600 "Initialize requires an id"))
-                               :status 400))
-               (response (json-response response))
-               (t (setf (hunchentoot:return-code*) 202)
-                  ""))))))))
+           (let ((*worker-generation-check*
+                   (%http-worker-generation-check (get-header :mcp-expected-worker-generation))))
+             (let ((response (process-json-message body (http-session-state session)
+                                                   :wire-input-p t
+                                                   :wire-scalar-source scalar-source)))
+               (cond
+                 ((initialize-request-p body)
+                  (json-response
+                   (or response (%http-error-json -32600 "Initialize requires an id"))
+                   :status 400))
+                 (response (json-response response))
+                 (t (setf (hunchentoot:return-code*) 202)
+                    "")))))))))
 
 (defun %method-not-allowed (message)
   (set-header :allow "POST, DELETE, OPTIONS")
@@ -576,7 +596,8 @@ Encoded by ENCODE-JSON-LINE, as every line sent is."
   "Handle OPTIONS requests for CORS preflight."
   (set-header :access-control-allow-methods "GET, POST, DELETE, OPTIONS")
   (set-header :access-control-allow-headers
-              "Content-Type, Accept, Authorization, Mcp-Session-Id, MCP-Protocol-Version")
+              (concatenate 'string "Content-Type, Accept, Authorization, Mcp-Session-Id, "
+                           "MCP-Protocol-Version, Mcp-Expected-Worker-Generation"))
   (set-header :access-control-max-age "86400")
   (setf (hunchentoot:return-code*) 204)
   "")
@@ -675,7 +696,7 @@ loopback interface." (or host "(none)"))))
         (let ((origin (get-header :origin)))
           (when (and origin (%loopback-origin-p origin))
             (set-header :access-control-allow-origin origin)))
-        (set-header :access-control-expose-headers "Mcp-Session-Id")
+        (set-header :access-control-expose-headers "Mcp-Session-Id, Mcp-Worker-Generation")
         (multiple-value-bind (status message) (%request-refusal)
           (if status
               (progn

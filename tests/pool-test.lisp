@@ -535,6 +535,26 @@ in the cleanup form regardless of success or failure."
                        "the first default REPL is identified by its session prefix"))
               (cl-mcp/src/tools/repl-session:close-repl-sessions state)))))))
 
+(deftest http-idle-timeout-preserves-the-singleton-runtime
+  (unless (spawn-available-p)
+    (skip "SBCL launcher unavailable"))
+  (with-pool ()
+    (flet ((owner-id ()
+             (gethash "init_owner_worker" (cl-mcp/src/pool:pool-status-info))))
+      (let ((cl-mcp/src/pool::*worker-init-config* '(:system "asdf" :eval "42"))
+            (cl-mcp/src/pool::*http-worker-idle-seconds* 1))
+        (let ((owner (get-or-assign-worker "http-owner")))
+          (ok (eql (worker-id owner) (owner-id)))
+          (cl-mcp/src/pool:set-http-worker-idle "http-owner" t)
+          (cl-mcp/src/pool::%expire-idle-dedicated-workers most-positive-fixnum)
+          (ok (eq owner (cl-mcp/src/pool:find-session-worker "http-owner")))
+          (get-or-assign-worker "http-other")
+          (ok (eql (worker-id owner) (owner-id)) "a second session cannot take over the app")
+          (cl-mcp/src/pool:set-http-worker-idle "http-other" t)
+          (cl-mcp/src/pool::%expire-idle-dedicated-workers most-positive-fixnum)
+          (ok (null (cl-mcp/src/pool:find-session-worker "http-other")))
+          (ok (cl-mcp/src/pool::%worker-alive-p owner)))))))
+
 (deftest idle-dedicated-repl-retires-and-reports-one-reset
   (if (not (spawn-available-p))
       (skip "SBCL launcher unavailable")
@@ -1379,6 +1399,57 @@ in the cleanup form regardless of success or failure."
 ;;; Circuit breaker test (Issue #2, Critical)
 ;;; ---------------------------------------------------------------------------
 
+(deftest breaker-refuses-one-request-and-starts-a-fresh-window
+  (unless (spawn-available-p)
+    (skip "ros not available"))
+  (let ((cl-mcp/src/pool::*crash-breaker-threshold* 2)
+        (*current-session-id* "breaker-rounds"))
+    (with-pool ()
+      (flet ((call (id code)
+               (proxy-to-worker id "worker/eval" (%make-eval-params code))))
+        (dolist (path '(:request :monitor))
+          (let ((die "(sb-ext:exit :abort t)"))
+            (ok (equal "execution-unknown" (gethash "execution_status" (call 1 die))))
+            (ok (not (gethash "isError" (call 2 "42"))) "one crash does not trip")
+            (ecase path
+              (:request
+               (ok (equal "execution-unknown" (gethash "execution_status" (call 3 die)))))
+              (:monitor
+               (let ((worker (get-or-assign-worker *current-session-id*)))
+                 (sb-posix:kill (worker-pid worker) sb-posix:sigkill)
+                 (ok (wait-until (lambda () (not (cl-mcp/src/pool::%worker-alive-p worker)))))
+                 (cl-mcp/src/pool::%handle-worker-crash worker))))
+            (let* ((reply (call 4 "(error \"must not run\")"))
+                   (text (gethash "text" (aref (gethash "content" reply) 0))))
+              (ok (equal "not-executed" (gethash "execution_status" reply)))
+              (ok (search "Circuit breaker tripped" text))
+              (ok (not (search "Recovery halted" text)))
+              (when (eq path :monitor)
+                (ok (search "stopped unexpectedly" text)))
+              (ok (null (gethash *current-session-id* cl-mcp/src/pool::*crash-history*))))
+            (let ((next (call 5 "42")))
+              (ok (not (gethash "isError" next)))
+              (ok (not (search "Circuit breaker" (encode-json-line next)))))))))))
+
+(deftest manual-kill-clears-the-breaker-even-when-unbound
+  (unless (spawn-available-p)
+    (skip "SBCL launcher unavailable"))
+  (let ((*use-worker-pool* t)
+        (*current-session-id* "unbound-breaker")
+        (cl-mcp/src/pool::*crash-breaker-threshold* 1))
+    (with-pool ()
+      (let ((worker (get-or-assign-worker *current-session-id*))
+            (state (make-state)))
+        (sb-posix:kill (worker-pid worker) sb-posix:sigkill)
+        (ok (wait-until (lambda () (not (cl-mcp/src/pool::%worker-alive-p worker)))))
+        (cl-mcp/src/pool::%handle-worker-crash worker)
+        (ok (null (cl-mcp/src/pool:find-session-worker *current-session-id*)))
+        (let ((reply (%call-repl-tool state "pool-kill-worker" (make-ht))))
+          (ok (search "stopped unexpectedly" (encode-json-line reply))))
+        (let ((answer (proxy-to-worker 2 "worker/eval" (%make-eval-params "42"))))
+          (ok (not (gethash "isError" answer)))
+          (ok (equal "42" (gethash "text" (aref (gethash "content" answer) 0)))))))))
+
 (deftest circuit-breaker-trips-after-threshold
   (testing "circuit breaker removes session after threshold crashes"
     (unless (spawn-available-p)
@@ -1510,7 +1581,11 @@ in the cleanup form regardless of success or failure."
           ;; Second session should exceed capacity
           (ok (signals (get-or-assign-worker "capacity-session-2")
                        'pool-capacity-exceeded)
-              "pool-capacity-exceeded signaled for second session"))))))
+              "pool-capacity-exceeded signaled for second session")
+          (handler-case (get-or-assign-worker "capacity-session-2")
+            (pool-capacity-exceeded (err)
+              (ok (search "CL_MCP_MAX_POOL_SIZE" (princ-to-string err)))
+              (ok (search "restart" (princ-to-string err))))))))))
 
 (deftest pool-shutting-down-signals
   (testing "get-or-assign-worker after shutdown signals pool-shutting-down"
