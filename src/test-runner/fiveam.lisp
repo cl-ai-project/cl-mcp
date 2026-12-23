@@ -627,7 +627,11 @@ Uses dynamic symbol resolution so FiveAM is an optional dependency."
                                  (find-symbol "*TEST-DRIBBLE*" fiveam-pkg))))
     (progv (list print-names-var test-dribble-var)
         (list nil (make-broadcast-stream))
-      (funcall fn))))
+      ;; PROCESS-FAILURE formats the reason before it signals or records it.
+      ;; Keep these bindings local to the run, including selected tests.
+      (let ((*print-circle* t)
+            (*print-length* nil))
+        (funcall fn)))))
 
 (defun %fiveam-run (test-spec)
   "Run FiveAM TEST-SPEC and return result list.

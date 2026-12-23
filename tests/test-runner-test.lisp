@@ -3675,6 +3675,118 @@ SUBTEST and, when FAILING, one wrong assertion -- then call THUNK with its name.
       (ignore-errors (asdf:clear-system system))
       (ignore-errors (uiop:delete-directory-tree tmp-dir :validate t)))))
 
+(deftest fiveam-formats-a-circular-failure-and-keeps-the-other-tests
+  (%call-with-fiveam-fixture
+   "clmcp-fiveam-ring"
+   '(("ring.lisp" . "(defpackage #:clmcp-fiveam-ring (:use #:cl #:fiveam))
+(in-package #:clmcp-fiveam-ring)
+(def-suite :clmcp-fiveam-ring)
+(in-suite :clmcp-fiveam-ring)
+(test circle
+  (let ((ring (list 1 2 3)) (*print-length* 12))
+    (setf (cdr (last ring)) ring)
+    (is (eq ring :nope))))
+(test also-fails (is (= 3 4) \"another failure\"))
+(test passes (is (= 1 1)))"))
+   (lambda (directory)
+     (declare (ignore directory))
+     ;; The fixture's length limit makes a regression truncate instead of hang.
+     (let ((*print-circle* nil))
+       (dolist (tests '(nil ("clmcp-fiveam-ring::circle" "clmcp-fiveam-ring::also-fails"
+                            "clmcp-fiveam-ring::passes")))
+         (let* ((result (run-tests "clmcp-fiveam-ring" :tests tests))
+                (text (%summary-text result)))
+           (ok (eql 1 (gethash "passed" result)))
+           (ok (eql 2 (gethash "failed" result)))
+           (ok (search "#1=(1 2 3 . #1#)" text))
+           (ok (search "another failure" text))
+           (ok (null *print-circle*))))))))
+
+(defun %call-with-prove-sources (first second thunk)
+  "Run THUNK with two Prove test files containing FIRST and SECOND."
+  (if (null (asdf:find-system "prove-asdf" nil))
+      (rove:skip "Prove is not installed")
+      (progn
+        (asdf:load-system "prove-asdf")
+        (asdf:load-system "prove")
+        (%call-with-prove-fixture
+         (lambda (system)
+           (let ((dir (asdf:system-source-directory system)))
+             (%write-fixture-file dir "first.lisp" first)
+             (%write-fixture-file dir "second.lisp" second)
+             (funcall thunk system)))))))
+
+(deftest prove-formats-a-circular-failure-and-continues
+  ;; Limit the printer inside the fixture so a regression fails without hanging.
+  (%call-with-prove-sources
+   "(prove:plan 2)
+(let ((ring (list 1 2 3)) (*print-length* 12))
+  (setf (cdr (last ring)) ring)
+  (prove:is ring :nope))
+(prove:ok t \"after the ring\")
+(prove:finalize)"
+   "(prove:plan 1) (prove:fail \"another failure\") (prove:finalize)"
+   (lambda (system)
+     (let ((*print-circle* nil))
+       (let ((result (run-tests system)))
+         (ok (eql 1 (gethash "passed" result)))
+         (ok (eql 2 (gethash "failed" result)))
+         (ok (search "#1=(1 2 3 . #1#)" (gethash "stdout" result)))
+         (ok (search "another failure" (%summary-text result))))
+       (ok (null *print-circle*))))))
+
+(deftest rove-keeps-the-report-when-an-error-frame-holds-a-cycle
+  (%call-with-inferred-test-fixture
+   "clmcp-frame-ring" "rove"
+   "(defpackage #:clmcp-frame-ring/tests/a (:use #:cl #:rove))
+(in-package #:clmcp-frame-ring/tests/a)
+(defun ring () (let ((x (list 1 2 3))) (setf (cdr (last x)) x) x))
+(deftest frame (ok (string= (string-upcase (ring)) \"X\")))
+(deftest other (ok (= 1 2) \"another failure\"))
+(deftest passes (ok t))"
+   (lambda (directory)
+     (declare (ignore directory))
+     (let ((*print-circle* nil) (*print-length* 12))
+       (dolist (tests '(nil ("clmcp-frame-ring/tests/a::frame"
+                             "clmcp-frame-ring/tests/a::other"
+                             "clmcp-frame-ring/tests/a::passes")))
+         (let* ((result (run-tests "clmcp-frame-ring/tests/a" :tests tests))
+                (text (%summary-text result)))
+           (ok (eql 1 (gethash "passed" result)))
+           (ok (eql 2 (gethash "failed" result)))
+           (ok (search "TYPE-ERROR" text :test #'char-equal))
+           (ok (search "another failure" text))
+           (ok (null *print-circle*))))))))
+
+(deftest framework-diagnostics-outlive-a-short-repl-print-length
+  (flet ((check (system field)
+           (let* ((*print-length* 2)
+                  (result (run-tests system))
+                  (failure (aref (gethash "failed_tests" result) 0)))
+             (ok (eql 1 (gethash "failed" result)))
+             (ok (search "314159" (if field (gethash field failure) (gethash "stdout" result))))
+             (ok (eql 2 *print-length*)))))
+    (%call-with-inferred-test-fixture
+     "clmcp-rove-length" "rove"
+     "(defpackage #:clmcp-rove-length/tests/a (:use #:cl #:rove))
+(in-package #:clmcp-rove-length/tests/a)
+(deftest long-form (ok (equal (list 1 2 314159) nil)))"
+     (lambda (dir)
+       (declare (ignore dir))
+       (check "clmcp-rove-length/tests/a" "description")))
+    (%call-with-fiveam-fixture
+     "clmcp-fiveam-length"
+     (list (cons "length.lisp"
+                 (%fiveam-fixture-file "clmcp-fiveam-length" ":clmcp-fiveam-length"
+                                       '(("long-form" "(equal (list 1 2 314159) nil)")))))
+     (lambda (dir)
+       (declare (ignore dir))
+       (check "clmcp-fiveam-length" "reason")))
+    (%call-with-prove-sources
+     "(prove:plan 1) (prove:is (list 1 2 314159) nil) (prove:finalize)"
+     "(prove:plan 0) (prove:finalize)"
+     (lambda (system) (check system nil)))))
+
 (deftest prove-suites-are-counted-per-assertion
   ;; #131: the :prove branch fell through to the ASDF fallback, which counts
   ;; nothing and took "asdf:test-system did not signal" for success -- and

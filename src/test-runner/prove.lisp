@@ -126,7 +126,11 @@ system -- a system that runs prove some other way from its test-op."
                   (list suite output)
                 (let ((*standard-output* output)
                       (*error-output* error-output)
-                      (*test-debug-output* debug-stream))
+                      (*test-debug-output* debug-stream)
+                      ;; Prove renders reports synchronously during LOAD-SOURCE-OP.
+                      ;; Even a bounded output stream cannot bound PRIN1-TO-STRING.
+                      (*print-circle* t)
+                      (*print-length* nil))
                   ;; Performed directly, as prove-asdf itself does, so ASDF
                   ;; warns that the action's prepare-source-op "wasn't done
                   ;; yet".  It says nothing about the tests: muffled.

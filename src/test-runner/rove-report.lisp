@@ -114,8 +114,11 @@ A form that is NIL is shown as NIL, not left out as if unknown."
          (signalled (and (typep reason 'condition) (eq form t)))
          (detail (make-failure-detail
                   :form (and (not signalled) form)
-                  :description (funcall (fdefinition (find-symbol "ASSERTION-DESCRIPTION" pkg))
-                                        assertion)
+                  ;; With the silent reporter, Rove builds the default description
+                  ;; on demand here. Leave the test body's own printer alone.
+                  :description (let ((*print-circle* t)
+                                     (*print-length* nil))
+                                 (uiop:symbol-call pkg :assertion-description assertion))
                   :reason reason
                   :values (funcall (fdefinition (find-symbol "ASSERTION-VALUES" pkg)) assertion)
                   :source (funcall (fdefinition (find-symbol "ASSERTION-SOURCE-LOCATION" pkg))
