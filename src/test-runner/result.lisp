@@ -84,6 +84,20 @@ text is the head of the output, and a runner prints its verdict last."
   (empty nil)
   (skipped nil))
 
+;; DEFSTRUCT has no per-slot docstring syntax. Document each slot's reader.
+(setf (documentation 'test-observations-bodies 'function)
+      "Number of outer test bodies entered, or NIL when entry cannot be observed."
+      (documentation 'test-observations-assertions 'function)
+      "Number of passing and failing assertions, excluding skips and errors outside checks."
+      (documentation 'test-observations-skips 'function)
+      "Number of individual skips, including tests skipped for unmet dependencies."
+      (documentation 'test-observations-partial 'function)
+      "Number of tests or Prove files that recorded both assertions and skips."
+      (documentation 'test-observations-empty 'function)
+      "Names of successful bodies with no assertions or skips, in reverse observation order."
+      (documentation 'test-observations-skipped 'function)
+      "Tests or files with skips, their outcomes and reasons, in reverse observation order.")
+
 (defun record-test-observations (observations name checks reasons failed-p
                                  &key (entries 1) package)
   "Record one named test or Prove file and return :PASSED, :FAILED or :PENDING.
