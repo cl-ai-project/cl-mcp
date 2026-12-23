@@ -91,6 +91,35 @@
      (declare (ignore root))
      (ok (null (allowed-read-path #P"/etc/passwd")))))))
 
+(deftest read-check-leaves-asdf-load-state-alone
+  (call-with-temp-project-root
+   (lambda (base)
+     (let* ((*project-root* (merge-pathnames "project/" base))
+            (local (merge-pathnames "local.lisp" *project-root*))
+            (outside (merge-pathnames "other.lisp" base))
+            (definition (asdf:system-source-file (asdf:registered-system "cl-mcp")))
+            (target (asdf:registered-system "cl-mcp/src/utils/paths")))
+       (ensure-directories-exist local)
+       (dolist (path (list local outside))
+         (with-open-file (stream path :direction :output :if-exists :error)
+           (write-line ";; fixture" stream)))
+       (flet ((load-state ()
+                (multiple-value-list (asdf/action:component-operation-time 'asdf:load-op target)))
+              (check (path expected)
+                (let* ((searches 0)
+                       (asdf:*system-definition-search-functions*
+                         (cons (lambda (name) (declare (ignore name)) (incf searches) nil)
+                               asdf:*system-definition-search-functions*)))
+                  (asdf/session:with-asdf-session (:override t :override-cache t)
+                    (ok (equal expected (allowed-read-path path))))
+                  (ok (zerop searches) (format nil "no ASDF searches for ~A" path)))))
+         (let ((before (load-state)))
+           (ok (second before) "the paths system started loaded")
+           (check local (truename local))
+           (check definition (truename definition))
+           (check outside nil)
+           (ok (equal before (load-state)))))))))
+
 (deftest ensure-write-path-rejects-outside-project
  (testing "ensure-write-path signals when target escapes project root"
   (call-with-temp-project-root

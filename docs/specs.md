@@ -286,15 +286,13 @@ The same file tests the fixtures themselves:
 Each property runs 12 trials at `:normal` and 3 at `:smoke`, far fewer than
 the string properties, because every trial touches the disk and ASDF.
 
-| Property | Per seed at `:normal`, native runner (fresh process) | Per seed, MCP worker (~200 systems registered) |
-|---|---|---|
-| project | 0.01 s | 0.02 s |
-| dependency | 3.1–3.3 s | 6.6 s |
-| unlisted regions | 0.5 s | 1.1 s |
-| symlinks | 0.2–0.5 s | 1.1 s |
-
-Nearly all of that time is the functions under test consulting ASDF for every
-denied path (see *Known issues*).
+The project check runs first. For an external path, the single-file and
+directory-tree checks read the currently registered ASDF system objects.
+Looking up a system by name through `find-system` can reload its definition
+and invalidate its load state. The fixed regression in
+`tests/utils/paths-test.lisp` counts ASDF definition searches in a fresh
+session and checks that local, dependency and refused reads leave the
+load stamp intact. Roots are recomputed for each request.
 
 ## Write access
 
@@ -2169,16 +2167,13 @@ list but different uncommitted code get different fingerprints
 
 Anything a run writes to `*error-output*` is captured. The report shows how
 many lines were written and the first one; the rest of the text is not kept.
-The read-access runs make ASDF reload `.asd` files and warn hundreds of times,
-and that would otherwise bury the report.
 
 Warnings are recorded as data instead, without muffling them. The report has
 one row per condition type, with a count and up to three distinct reports of
 up to 2000 characters each. The reports are printed whole when the run failed
 and cut to a line when it passed. This is how a read fixture's cleanup
-failure, signalled while a property's own condition unwinds, survives next to
-the ASDF noise. Neither the output nor the warnings play any part in a
-verdict.
+failure, signalled while a property's own condition unwinds, stays visible.
+The verdict is independent of the output and warnings.
 
 ### From the command line
 
@@ -2448,8 +2443,3 @@ These are recorded here, not fixed in this change:
   header says so. This is recorded, not tested: whether `..` should follow the
   OS here is a policy question. `ensure-write-path` no longer has the problem:
   it refuses `..` right after a link (see *Write access*).
-- Every denied path costs `allowed-read-path` a lookup of every registered ASDF
-  system by name. That runs `find-system`, which reloads `.asd` files whose
-  systems do not match their file names: check-it's, once cl-spec is loaded.
-  In a worker with about 200 systems this took about 46 ms per denied path,
-  with two ASDF warnings each time.

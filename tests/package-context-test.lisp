@@ -550,10 +550,12 @@ whenever it is still running."
                                   (format nil "(defpackage :p3 . #1=((:use :cl) . #1#))~%~
                                                (in-package :p3)~%")))
               (specs :timeout)
+              (read-p nil)
               (thread (bordeaux-threads:make-thread
                        (lambda ()
-                         (setf specs
-                               (cl-mcp/src/package-context::%package-specs-in-file file)))
+                         (let ((*project-root* root))
+                           (multiple-value-setq (specs read-p)
+                             (cl-mcp/src/package-context::%package-specs-in-file file))))
                        :name "package-context-test-circular-clauses")))
          (unwind-protect
               (loop repeat 200
@@ -561,6 +563,7 @@ whenever it is still running."
                     do (sleep 0.01d0))
            (when (bordeaux-threads:thread-alive-p thread)
              (ignore-errors (bordeaux-threads:destroy-thread thread))))
+         (ok read-p "the scanner read the circular header")
          (ok (null specs) (format nil "no spec, promptly: ~S" specs)))))))
 
 (defun %header-heads (text)

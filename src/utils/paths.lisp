@@ -111,6 +111,13 @@ If RELATIVE-TO is NIL, uses *project-root* as the base."
     (handler-case (uiop:ensure-directory-pathname (truename dir))
       (file-error () dir))))
 
+(defun %registered-source-directory (name)
+  "Return the source directory of NAME if it is still registered.
+Passing a name to SYSTEM-SOURCE-DIRECTORY can run FIND-SYSTEM and reload
+definitions during a read check, even for a path we end up refusing."
+  (let ((system (asdf:registered-system name)))
+    (and system (ignore-errors (asdf:system-source-directory system)))))
+
 (defun allowed-read-path (pn)
   "Return PN (as absolute pathname) if readable per policy, else NIL.
 Allows project-root subpaths and source dirs of registered ASDF systems.
@@ -127,9 +134,9 @@ symlink-based path traversal."
     (when project-ok
       (return-from allowed-read-path normalized-abs))
     ;; Check ASDF system directories (also resolve symlinks)
-    (let ((systems (asdf/system-registry:registered-systems)))
+    (let ((systems (asdf:registered-systems)))
       (dolist (name systems)
-        (let* ((dir (ignore-errors (asdf/system:system-source-directory name)))
+        (let* ((dir (%registered-source-directory name))
                (resolved-dir (when dir
                                (or (handler-case (truename dir) (file-error () nil)) dir))))
           (when (and resolved-dir (path-inside-p normalized-abs resolved-dir))
@@ -391,8 +398,7 @@ can reload definitions. Never retain these roots across searches."
   (let ((seen (make-hash-table :test #'equal)))
     (setf (gethash (%resolved-project-directory) seen) t)
     (dolist (name (asdf:registered-systems))
-      (let* ((system (asdf:registered-system name))
-             (dir (and system (ignore-errors (asdf:system-source-directory system))))
+      (let* ((dir (%registered-source-directory name))
              (root (when dir (handler-case (truename dir) (file-error () nil)))))
         (when root (setf (gethash root seen) t))))
     (let ((roots (loop for dir being the hash-keys of seen collect dir)))
