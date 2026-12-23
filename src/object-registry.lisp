@@ -24,7 +24,7 @@
            #:inspectable-p
            #:register-object
            #:lookup-object
-           #:lookup-inspection-root
+           #:call-with-inspection-ids
            #:+max-registry-size+
            #:clear-registry
            #:registry-count))
@@ -114,31 +114,25 @@ not a handle's shape."
           (remhash oldest-id storage)
           (setf (aref history oldest-pos) nil))))))
 
+(defun %store-object (registry number object)
+  "Append a new entry to the FIFO. The caller holds the lock."
+  (let ((head (object-registry-head registry)))
+    (%evict-oldest registry)
+    (setf (gethash number (object-registry-storage registry)) object
+          (aref (object-registry-history registry) head) number
+          (object-registry-head registry) (mod (1+ head) +max-registry-size+)
+          (object-registry-count registry)
+          (min (1+ (object-registry-count registry)) +max-registry-size+))))
+
 (defun register-object (object &optional (registry *object-registry*))
-  "Register OBJECT in REGISTRY and return its handle, a string.
-Returns NIL if OBJECT is a primitive (not inspectable).
-Evicts oldest entry if registry is full."
-  (unless (inspectable-p object)
-    (return-from register-object nil))
-  (bt:with-lock-held ((object-registry-lock registry))
-    (let ((storage (object-registry-storage registry))
-           (history (object-registry-history registry))
-           (id (object-registry-next-id registry))
-           (head (object-registry-head registry))
-           (count (object-registry-count registry)))
-      ;; Evict if full
-      (when (>= count +max-registry-size+)
-        (%evict-oldest registry))
-      ;; Register new object
-      (setf (gethash id storage) object)
-      (setf (aref history head) id)
-      ;; Update registry state
-      (setf (object-registry-head registry)
-            (mod (1+ head) +max-registry-size+))
-      (setf (object-registry-count registry)
-            (min (1+ count) +max-registry-size+))
-      (incf (object-registry-next-id registry))
-      (%handle (%generation registry) id))))
+  "Register an inspectable OBJECT, evicting the oldest entry if full.
+Return its string handle, or NIL for a primitive."
+  (when (inspectable-p object)
+    (bt:with-lock-held ((object-registry-lock registry))
+      (let ((number (object-registry-next-id registry)))
+        (incf (object-registry-next-id registry))
+        (%store-object registry number object)
+        (%handle (%generation registry) number)))))
 
 (defun %refresh-entry (registry number)
   "Move NUMBER to the newest position without changing any other entry's order.
@@ -150,22 +144,6 @@ The caller holds the lock and has already verified the handle's generation."
           until (= i newest)
           do (setf (aref history i) (aref history next)))
     (setf (aref history newest) number)))
-
-(defun %lookup-object (handle registry refresh-p)
-  "Resolve HANDLE under the lock, optionally refreshing an inspection root."
-  (multiple-value-bind (generation number) (%parse-handle handle)
-    (unless generation
-      (return-from %lookup-object (values nil nil :invalid)))
-    (bt:with-lock-held ((object-registry-lock registry))
-      (unless (equal generation (object-registry-generation registry))
-        (return-from %lookup-object (values nil nil :stale)))
-      (multiple-value-bind (object found-p)
-          (gethash number (object-registry-storage registry))
-        (if found-p
-            (progn
-              (when refresh-p (%refresh-entry registry number))
-              (values object t nil))
-            (values nil nil :evicted))))))
 
 (defun lookup-object (handle &optional (registry *object-registry*))
   "Look up the object HANDLE names in REGISTRY.
@@ -179,12 +157,64 @@ found, and why not when it was not:
             dropped to make room.
   :INVALID  HANDLE is not a handle at all -- an integer id from a version
             that numbered objects, say."
-  (%lookup-object handle registry nil))
+  (multiple-value-bind (generation number) (%parse-handle handle)
+    (unless generation
+      (return-from lookup-object (values nil nil :invalid)))
+    (bt:with-lock-held ((object-registry-lock registry))
+      (unless (equal generation (object-registry-generation registry))
+        (return-from lookup-object (values nil nil :stale)))
+      (multiple-value-bind (object found-p)
+          (gethash number (object-registry-storage registry))
+        (if found-p
+            (values object t nil)
+            (values nil nil :evicted))))))
 
-(defun lookup-inspection-root (handle &optional (registry *object-registry*))
-  "Look up HANDLE and refresh its place in the eviction queue if found.
-This leaves room for one inspection's children even if HANDLE was oldest."
-  (%lookup-object handle registry t))
+(defun %publish-inspection (registry generation entries)
+  "Install ENTRIES in reverse discovery order so the roots survive longest.
+Only the caller's original root can already be in the FIFO."
+  (when entries
+    (unless (bt:with-lock-held ((object-registry-lock registry))
+              (when (equal generation (object-registry-generation registry))
+                (loop for (number . object) in entries
+                      do (if (gethash number (object-registry-storage registry))
+                             (%refresh-entry registry number)
+                             (%store-object registry number object)))
+                t))
+      (error "The object registry was cleared during inspection."))))
+
+(defun call-with-inspection-ids (function &optional (root-id nil root-p))
+  "Call FUNCTION with a bounded id allocator for one response.
+If ROOT-ID is supplied, pass the object it names as a second argument, or
+return NIL and the lookup failure reason. The allocator reuses a handle
+for shared objects and returns NIL when no new handle fits.
+
+Reserve numbers while walking, then publish the whole response together.
+No lock spans a user printer or accessor, and registrations they perform
+cannot evict the handles about to be returned."
+  (let ((registry *object-registry*)
+        (ids (make-hash-table :test #'eq))
+        (entries nil)
+        (generation nil)
+        (root nil))
+    (when root-p
+      (multiple-value-bind (object found-p why) (lookup-object root-id registry)
+        (unless found-p (return-from call-with-inspection-ids (values nil why)))
+        (multiple-value-bind (token number) (%parse-handle root-id)
+          (setf root object generation token (gethash object ids) root-id)
+          (push (cons number object) entries))))
+    (flet ((id-for (object)
+             (or (gethash object ids)
+                 (when (and (< (hash-table-count ids) +max-registry-size+)
+                            (inspectable-p object))
+                   (let ((number (bt:with-lock-held ((object-registry-lock registry))
+                                   (unless generation (setf generation (%generation registry)))
+                                   (prog1 (object-registry-next-id registry)
+                                     (incf (object-registry-next-id registry))))))
+                     (push (cons number object) entries)
+                     (setf (gethash object ids) (%handle generation number)))))))
+      (multiple-value-prog1
+          (if root-p (funcall function #'id-for root) (funcall function #'id-for))
+        (%publish-inspection registry generation entries)))))
 
 (defun clear-registry (&optional (registry *object-registry*))
   "Remove all objects from REGISTRY, and start a new generation: every handle

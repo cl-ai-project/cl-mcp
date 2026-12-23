@@ -6,7 +6,7 @@
   (:use #:cl)
   (:import-from #:cl-mcp/src/object-registry
                 #:inspectable-p
-                #:register-object)
+                #:call-with-inspection-ids)
   (:import-from #:cl-mcp/src/utils/printing
                 #:safe-prin1)
   (:import-from #:cl-mcp/src/inspect-core
@@ -79,53 +79,6 @@ package is not expected to follow."
         (format nil "~A#~D" name id))))
 
 #+sbcl
-(defun %frame-locals (frame print-level print-length
-                      &key include-preview preview-max-depth preview-max-elements)
-  "Extract local variable names and values from FRAME.
-Non-primitive values are registered in the object registry for drill-down inspection.
-When INCLUDE-PREVIEW is true, generates structural preview for non-primitive locals.
-A name is %DEBUG-VAR-NAME's, so two variables of one name stay apart."
-  (let ((debug-fun (sb-di:frame-debug-fun frame))
-        (locals '()))
-    (handler-case
-        (sb-di:do-debug-fun-vars (var debug-fun)
-          (when (eq (sb-di:debug-var-validity var (sb-di:frame-code-location frame))
-                    :valid)
-            (handler-case
-                (let ((name (%debug-var-name var))
-                      (val (sb-di:debug-var-value var frame)))
-                  (if (inspectable-p val)
-                      ;; Non-primitive: generate preview or just register
-                      (if include-preview
-                          (let ((preview (generate-result-preview
-                                          val
-                                          :max-depth (or preview-max-depth 1)
-                                          :max-elements (or preview-max-elements 5))))
-                            (push (list :name name
-                                        :value (safe-prin1 val
-                                                           :level print-level
-                                                           :length print-length)
-                                        :object-id (gethash "id" preview)
-                                        :preview preview)
-                                  locals))
-                          (let ((object-id (register-object val)))
-                            (push (list :name name
-                                        :value (safe-prin1 val
-                                                           :level print-level
-                                                           :length print-length)
-                                        :object-id object-id)
-                                  locals)))
-                      ;; Primitive: just include name and value
-                      (push (list :name name
-                                  :value (safe-prin1 val
-                                                     :level print-level
-                                                     :length print-length))
-                            locals)))
-              (error () nil))))
-      (error () nil))
-    (nreverse locals)))
-
-#+sbcl
 (defun %debugger-prin1 (object print-level print-length)
   "Print OBJECT under diagnostic capture limits without absorbing conditions."
   (let ((*print-level* print-level)
@@ -135,39 +88,61 @@ A name is %DEBUG-VAR-NAME's, so two variables of one name stay apart."
     (prin1-to-string object)))
 
 #+sbcl
-(defun %frame-locals-for-debugger (frame print-level print-length
-                                   &key include-preview preview-max-depth
-                                        preview-max-elements)
-  "Extract FRAME locals while allowing every diagnostic condition to escape.
-A name is %DEBUG-VAR-NAME's, as in %FRAME-LOCALS."
+(defun %frame-locals (frame print-level print-length include-preview debugger)
+  "Read variables while FRAME is live. Defer expansion until every frame has
+been visited. In a debugger capture every diagnostic condition must escape."
   (let ((debug-fun (sb-di:frame-debug-fun frame))
-        (locals '()))
-    (when (and debug-fun (not (typep debug-fun 'sb-di::bogus-debug-fun)))
-      (sb-di:do-debug-fun-vars (var debug-fun)
-        (when (eq (sb-di:debug-var-validity var (sb-di:frame-code-location frame))
-                  :valid)
-          (let ((name (%debug-var-name var))
-                (val (sb-di:debug-var-value var frame)))
-            (if (inspectable-p val)
-                (if include-preview
-                    (let ((preview (generate-debugger-preview
-                                    val
-                                    :max-depth (or preview-max-depth 1)
-                                    :max-elements (or preview-max-elements 5))))
-                      (push (list :name name
-                                  :value (%debugger-prin1 val print-level print-length)
-                                  :object-id (gethash "id" preview)
-                                  :preview preview)
-                            locals))
-                    (let ((object-id (register-object val)))
-                      (push (list :name name
-                                  :value (%debugger-prin1 val print-level print-length)
-                                  :object-id object-id)
-                            locals)))
-                (push (list :name name
-                            :value (%debugger-prin1 val print-level print-length))
-                      locals))))))
+        (locals nil))
+    (labels ((read-local (var)
+               (let* ((name (%debug-var-name var))
+                      (value (sb-di:debug-var-value var frame))
+                      (text (if debugger
+                                (%debugger-prin1 value print-level print-length)
+                                (safe-prin1 value :level print-level :length print-length))))
+                 (push (list name text value include-preview) locals)))
+             (walk ()
+               (sb-di:do-debug-fun-vars (var debug-fun)
+                 (when (eq (sb-di:debug-var-validity var (sb-di:frame-code-location frame))
+                           :valid)
+                   (if debugger (read-local var) (ignore-errors (read-local var)))))))
+      (if debugger
+          (when (and debug-fun (not (typep debug-fun 'sb-di::bogus-debug-fun)))
+            (walk))
+          (ignore-errors (walk))))
     (nreverse locals)))
+
+#+sbcl
+(defun %finish-frame-locals (frames debugger preview-max-depth preview-max-elements)
+  "Reserve local handles first, then expand from the innermost frame out.
+Replace every temporary record with just the data intended for the client."
+  (call-with-inspection-ids
+   (lambda (id-for)
+     (dolist (frame frames)
+       (dolist (local (getf frame :locals))
+         (funcall id-for (third local))))
+     (labels ((preview (value)
+                (let ((depth (or preview-max-depth 1))
+                      (elements (or preview-max-elements 5)))
+                  (if debugger
+                      (generate-debugger-preview value :id-for id-for
+                                                       :max-depth depth :max-elements elements)
+                      (ignore-errors
+                        (generate-result-preview value :id-for id-for
+                                                       :max-depth depth :max-elements elements)))))
+              (finish (record)
+                (destructuring-bind (name text value expand-p) record
+                  (let ((local (list :name name :value text)))
+                    (when (inspectable-p value)
+                      (let ((id (funcall id-for value)))
+                        (cond
+                          (id
+                           (setf (getf local :object-id) id)
+                           (when expand-p
+                             (setf (getf local :preview) (preview value))))
+                          (t (setf (getf local :object-id-omitted) t)))))
+                    local))))
+       (dolist (frame frames)
+         (setf (getf frame :locals) (mapcar #'finish (getf frame :locals))))))))
 
 #+sbcl
 (defun %debug-source-start-positions (debug-source)
@@ -396,8 +371,7 @@ the boundary, and the outermost frame of the window, lie past that count."
 
 #+sbcl
 (defun %frame-entry (frame index name implementation print-level print-length
-                     &key include-preview preview-max-depth preview-max-elements
-                          debugger)
+                     &key include-preview debugger)
   "Return the plist recording FRAME, the INDEXth of a capture's window, whose
 debug-fun name is NAME.  DEBUGGER selects the helpers that let every condition
 escape; otherwise a name that cannot be printed is recorded as <unknown>."
@@ -412,17 +386,7 @@ escape; otherwise a name that cannot be printed is recorded as <unknown>."
           :implementation implementation
           :source-file (getf source :file)
           :source-line (getf source :line)
-          :locals (if debugger
-                      (%frame-locals-for-debugger
-                       frame print-level print-length
-                       :include-preview include-preview
-                       :preview-max-depth preview-max-depth
-                       :preview-max-elements preview-max-elements)
-                      (%frame-locals
-                       frame print-level print-length
-                       :include-preview include-preview
-                       :preview-max-depth preview-max-depth
-                       :preview-max-elements preview-max-elements)))))
+          :locals (%frame-locals frame print-level print-length include-preview debugger))))
 
 #+sbcl
 (defun %collect-window (max-frames print-level print-length
@@ -483,8 +447,6 @@ recorded as far as it can be, and a failed walk returns what it collected."
                             (push (%frame-entry frame index name implementation
                                                 print-level print-length
                                                 :include-preview include-preview
-                                                :preview-max-depth preview-max-depth
-                                                :preview-max-elements preview-max-elements
                                                 :debugger debugger)
                                   frames)))))))))))
       (if debugger
@@ -492,6 +454,7 @@ recorded as far as it can be, and a failed walk returns what it collected."
           (handler-case (walk)
             (error () nil))))
     (let ((frames (nreverse frames)))
+      (%finish-frame-locals frames debugger preview-max-depth preview-max-elements)
       (values frames (> total (length frames)) total))))
 
 #-sbcl

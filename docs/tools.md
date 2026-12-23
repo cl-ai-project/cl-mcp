@@ -422,7 +422,14 @@ Output fields:
   it, nested as deep as `locals_preview_max_depth` reached. A value over 200 characters is cut
   with its full length noted, and a preview over 20 lines likewise: `print_level`/`print_length`
   bound a structure's depth and width but not a string, so one large local would otherwise spend
-  the whole `max_output_length` budget and drop the frames below it
+  the whole `max_output_length` budget and drop the frames below it.
+
+All frames in one error response share the 1000-id limit. The worker reserves
+ids for the non-primitive locals first, then expands previews from the
+innermost frame outwards. If a preview would run out of ids, use the local's
+`object_id` or its preview's `meta.continuation` with `inspect-object`. When
+the locals alone exceed 1000 distinct objects, later locals without an id
+keep their printed value and carry `object_id_omitted: true`.
 
 When this request-level debugger boundary is used, condition type/message,
 frames, locals when available, and restarts are captured before unwind.
@@ -459,8 +466,9 @@ Input:
 An id is valid only in the worker image that issued it. Once that worker is
 replaced -- a crash, a timeout, `pool-kill-worker`, a cancellation -- its ids
 are refused as `OBJECT_STALE`, never resolved to an object of the new image.
-The registry keeps 1000 ids. Inspecting an id moves it to the newest position
-before registering its children. Subsequent requests can evict older ids.
+The registry keeps 1000 ids. The worker registers the page together, placing
+the root last so that inspecting a child leaves room to resume the page.
+Subsequent requests can evict older ids.
 An evicted id of the current image is `OBJECT_NOT_FOUND`. A malformed id is
 `INVALID_OBJECT_ID`. An integer, as an older client sends, is refused before
 any lookup by the argument check: `id must be a string`.
@@ -484,9 +492,10 @@ Output fields:
   - CLOS instances: `class` name, `slots` array with `name`/`value` pairs
   - Structures: `class` name, `slots` array
   - Functions: `name`, `lambda_list` (SBCL only)
-- `meta`: `truncated` and `max_elements`, plus `length` for a list (a string `">N"` when
-  truncated), `total_elements` for an array and `count` for a hash-table; `slot_count` for an
-  instance or structure
+- `meta` includes `truncated` and `max_elements` for collections and the starting
+  `offset` when positive. Sizes describe the whole object. Lists report `length`
+  (a string `">N"` when the end is unknown), arrays report `total_elements`,
+  hash tables report `count`, and instances and structures report `slot_count`.
 - `hint` (string, only when the object is the class its symbol names or a named generic function): points at `clos-describe`, which describes the class or generic function itself; `inspect-object` shows its internal representation. The text shows it as `Hint:`
 
 Nested objects are returned as `object-ref` with their own `id` for further inspection.

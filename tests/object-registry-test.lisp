@@ -8,7 +8,7 @@
                 #:inspectable-p
                 #:register-object
                 #:lookup-object
-                #:lookup-inspection-root
+                #:call-with-inspection-ids
                 #:clear-registry
                 #:registry-count
                 #:make-object-registry
@@ -98,6 +98,12 @@
         ;; First object should now be gone
         (ok (null (lookup-object first-id registry)))))))
 
+(defun lookup-inspection-root (handle registry)
+  "Open a root without adding children to its inspection."
+  (let ((cl-mcp/src/object-registry:*object-registry* registry))
+    (call-with-inspection-ids (lambda (id-for root) (declare (ignore id-for)) root)
+                              handle)))
+
 (deftest inspection-refresh-preserves-the-other-entries-order
   (let* ((registry (make-object-registry))
          ;; Wrap the ring before moving a root across its end.
@@ -108,13 +114,31 @@
     (ok (equal '(3) (lookup-inspection-root root registry)))
     (ok (equal '(2) (lookup-object oldest registry)) "ordinary lookups leave the queue alone")
     (register-object (list :next) registry)
-    (ok (eq :evicted (nth-value 2 (lookup-inspection-root oldest registry))))
+    (ok (eq :evicted (nth-value 1 (lookup-inspection-root oldest registry))))
     (register-object (list :another) registry)
     (ok (not (lookup-object (fifth ids) registry)))
     (ok (equal '(3) (lookup-object root registry)))
     (ok (= +max-registry-size+ (registry-count registry)))
     (clear-registry registry)
-    (ok (eq :stale (nth-value 2 (lookup-inspection-root root registry))))))
+    (ok (eq :stale (nth-value 1 (lookup-inspection-root root registry))))))
+
+(deftest a-cleared-registry-rejects-pending-inspection-ids
+  (let* ((cl-mcp/src/object-registry:*object-registry* (make-object-registry))
+         (id (register-object (list :old)))
+         (child nil))
+    (ok (handler-case
+            (call-with-inspection-ids
+             (lambda (id-for root)
+               (declare (ignore root))
+               (setf child (funcall id-for (list :pending)))
+               (clear-registry)
+               (register-object (list :new))
+               nil)
+             id)
+          (error () t)))
+    (ok (= 1 (registry-count)))
+    (ok (eq :stale (nth-value 2 (lookup-object id))))
+    (ok (eq :stale (nth-value 2 (lookup-object child))))))
 
 ;;; Test ID uniqueness
 

@@ -118,6 +118,24 @@
         (ok (search "inspect-object" (gethash "text" (aref (gethash "content" response) 0))))
         (ok (follow-continuation preview))))))
 
+(deftest preview-continuation-survives-clipped-result-text
+  (let* ((*object-registry* (make-object-registry))
+         (root (aref (inspection-grid 1 +max-registry-size+) 0))
+         (printed (make-string 600 :initial-element #\a)))
+    (flet ((render (limit)
+             (let* ((reply (cl-mcp/src/tools/response-builders:build-eval-response
+                            printed root "" "" nil :max-output-length limit
+                            :include-result-preview t :preview-max-elements (length root)))
+                    (text (gethash "text" (aref (gethash "content" reply) 0))))
+               (values text (gethash "result_object_id" reply)))))
+      (multiple-value-bind (text id) (render 300)
+        (ok (search (format nil "[object-id: ~A]" id) text))
+        (ok (search "inspect-object" text))
+        (ok (search "offset=999" text))
+        (ok (search "...(truncated)" text))
+        (ok (<= (length text) (+ 300 (length "...(truncated)")))))
+      (ok (equal "...(truncated)" (render 0))))))
+
 (deftest inspect-retains-an-old-root-across-repeated-reads
   (let* ((*object-registry* (make-object-registry))
          (root (aref (inspection-grid 1 50) 0))
@@ -129,6 +147,36 @@
                           (= 50 (length (gethash "elements" result)))
                           (valid-tree-ids-p result root)
                           (= +max-registry-size+ (registry-count)))))))
+
+(deftest continuation-survives-intervening-registrations
+  (dolist (preview-p '(nil t))
+    (let* ((*object-registry* (make-object-registry))
+           (grid (inspection-grid 50 50))
+           (result (if preview-p
+                       (generate-result-preview grid :max-depth 2 :max-elements 50)
+                       (inspect-object-by-id (register-object grid) :max-depth 2)))
+           (row-id (gethash "id" (first (gethash "elements" result)))))
+      (register-object (list 1 2 3))
+      (ok (valid-tree-ids-p (inspect-object-by-id row-id) (aref grid 0)))
+      (let ((next (follow-continuation result)))
+        (ok (equal (gethash "id" result) (gethash "id" next)))
+        (ok (= 31 (length (gethash "elements" next))))))))
+
+(defclass registering-printer () ())
+
+(defmethod print-object ((object registering-printer) stream)
+  ;; User code can touch the same registry while a summary is printed.
+  (register-object (list :other))
+  (write-string "#<registering-printer>" stream))
+
+(deftest inspection-ids-survive-registration-by-a-printer
+  (let* ((*object-registry* (make-object-registry))
+         (root (coerce (loop repeat (1- +max-registry-size+)
+                             collect (make-instance 'registering-printer))
+                       'vector))
+         (result (inspect-object-by-id (register-object root) :max-elements (length root))))
+    (ok (valid-tree-ids-p result root))
+    (ok (= +max-registry-size+ (registry-count)))))
 
 (deftest inspect-at-capacity-reuses-shared-and-circular-ids
   (let* ((*object-registry* (make-object-registry))
@@ -202,6 +250,25 @@
       (let ((result (page (make-instance 'test-person :name "A" :age 20))))
         (ok (equal "AGE" (gethash "name" (first (gethash "slots" result))))))
       (ok (gethash "error" (inspect-object-by-id (register-object (list 1)) :offset -1))))))
+
+(deftest continuation-metadata-describes-the-whole-object
+  (let ((*object-registry* (make-object-registry)))
+    (dolist (instance (list (make-test-point :x 1 :y 2)
+                            (make-instance 'test-person :name "Alice" :age 20)))
+      (let* ((id (register-object instance))
+             (slots (gethash "slots" (inspect-object-by-id id)))
+             (page (inspect-object-by-id id :offset 1)))
+        (ok (= (length slots) (gethash "slot_count" (gethash "meta" page))))
+        (ok (= (1- (length slots)) (length (gethash "slots" page))))))
+    (let* ((count (1- +max-registry-size+))
+           (tail (vector 42))
+           (object (nconc (loop repeat count collect (list :element)) tail))
+           (result (inspect-object-by-id (register-object object) :max-elements count))
+           (next (follow-continuation result))
+           (row (first (gethash "elements" next))))
+      (ok (equal count (gethash "length" (gethash "meta" result))))
+      (ok (equal count (gethash "length" (gethash "meta" next))))
+      (ok (eq tail (lookup-object (gethash "id" (gethash "value" row))))))))
 
 (deftest format-inspect-elements-expands-an-already-expanded-child
   (testing "raising max-depth shows more text, not only more JSON"
@@ -465,6 +532,25 @@
        (ok (and value (equal "KEYWORD" (gethash "package" value))))
        (ok (and value (equal "UNBOUND" (gethash "value" value))))
        (ok (search "X: :UNBOUND" (cl-mcp/src/inspect:format-inspect-elements inspection)))))))
+
+(defstruct accessor-values
+  first middle last)
+
+(deftest structure-accessors-contribute-their-primary-value
+  (let* ((*object-registry* (make-object-registry))
+         (id (register-object (make-accessor-values :first 1 :last 3)))
+         (original (symbol-function 'accessor-values-middle)))
+    (unwind-protect
+         (dolist (values '((2 :extra) ()))
+           (setf (symbol-function 'accessor-values-middle)
+                 (lambda (object) (declare (ignore object)) (values-list values)))
+           (let ((slots (gethash "slots" (inspect-object-by-id id))))
+             (ok (= 3 (length slots)))
+             (when (= 3 (length slots))
+               (ok (equal (if values 2 "NIL")
+                          (gethash "value" (gethash "value" (second slots)))))
+               (ok (= 3 (gethash "value" (gethash "value" (third slots))))))))
+      (setf (symbol-function 'accessor-values-middle) original))))
 
 ;;; Test circular reference detection
 

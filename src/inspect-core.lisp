@@ -6,9 +6,7 @@
   (:recycle #:cl-mcp/src/inspect-core #:cl-mcp/src/inspect)
   (:import-from #:cl-mcp/src/object-registry
                 #:inspectable-p
-                #:register-object
-                #:lookup-inspection-root
-                #:+max-registry-size+)
+                #:call-with-inspection-ids)
   (:import-from #:cl-mcp/src/code-refs-core
                 #:qualified-symbol-name)
   (:import-from #:cl-mcp/src/utils/printing
@@ -56,14 +54,18 @@ range, or anything that is not a number, string, character or symbol."
            node))
         (t (repr printed (%type-name object)))))))
 
-(defstruct (inspection (:constructor %make-inspection (max-depth max-elements offset)))
+(defstruct (inspection (:constructor %make-inspection (max-depth max-elements offset id-for)))
   "State shared by every branch of one result preview or explicit inspection."
   max-depth
   max-elements
   offset
+  id-for
   (seen (make-hash-table :test #'eq))
   (active (make-hash-table :test #'eq))
   (id-limit-p nil))
+
+(setf (documentation 'inspection-id-for 'function)
+      "The id allocator shared by all previews in this response.")
 
 ;; DEFSTRUCT has no per-slot docstring syntax. Document the readers.
 (setf (documentation 'inspection-max-depth 'function)
@@ -80,27 +82,28 @@ range, or anything that is not a number, string, character or symbol."
       "True once a new object would exceed this response's id budget.")
 
 (defun %value-repr (object view depth)
-  "Describe a child. Only distinct inspectable objects spend an id.
-The root is already in SEEN. At capacity, a primitive, cycle or shared
-reference still fits. The first missing id ends the page at this row."
+  "Describe a child. A cycle or shared reference still fits at capacity.
+The response shares its id allocator across previews, but each preview
+tracks its own expansion path so one local cannot hide another."
   (unless (inspectable-p object)
     (return-from %value-repr (%primitive-value-repr object)))
   (let* ((seen (inspection-seen view))
          (known (gethash object seen))
+         (id (or known (funcall (inspection-id-for view) object)))
          (child-depth (1+ depth)))
     (cond
-      ((gethash object (inspection-active view))
-       (make-ht "kind" "circular-ref" "ref_id" known
-                "summary" (format nil "<circular to #~A>" known)))
-      ((and (not known) (>= (hash-table-count seen) +max-registry-size+))
+      ((null id)
        (setf (inspection-id-limit-p view) t)
        nil)
+      ((gethash object (inspection-active view))
+       (make-ht "kind" "circular-ref" "ref_id" id
+                "summary" (format nil "<circular to #~A>" id)))
       (t
-       (let ((id (or known (setf (gethash object seen) (register-object object)))))
-         (if (or known (>= child-depth (inspection-max-depth view)))
-             (make-ht "kind" "object-ref" "id" id
-                      "summary" (safe-prin1 object) "type" (%type-name object))
-             (%inspect-object-impl object view child-depth)))))))
+       (setf (gethash object seen) id)
+       (if (or known (>= child-depth (inspection-max-depth view)))
+           (make-ht "kind" "object-ref" "id" id
+                    "summary" (safe-prin1 object) "type" (%type-name object))
+           (%inspect-object-impl object view child-depth))))))
 
 (defun %collect-rows (object view depth meta visit)
   "Call VISIT with the starting index and a function to accept each row.
@@ -133,7 +136,8 @@ row at depth one so even a single very large subtree makes progress."
   (let* ((limit (inspection-max-elements view))
          (meta (make-ht "max_elements" limit "truncated" nil))
          (seen (make-hash-table :test #'eq))
-         (count 0))
+         (count 0)
+         (end-known-p nil))
     (flet ((visit (offset emit)
              (loop with current = object
                    while (consp current)
@@ -146,12 +150,15 @@ row at depth one so even a single very large subtree makes progress."
                       (incf count)
                       (setf current (cdr current))
                    finally
+                      ;; A dotted tail can exhaust the id budget after every
+                      ;; cons has been counted.
+                      (setf end-known-p t)
                       (when (and current (>= count offset))
                         (funcall emit (make-ht "kind" "dotted-tail"
                                                "value" (%value-repr current view depth)))))))
       (let ((elements (%collect-rows object view depth meta #'visit)))
         (setf (gethash "length" meta)
-              (if (gethash "truncated" meta) (format nil ">~D" count) count))
+              (if end-known-p count (format nil ">~D" count)))
         (make-ht "kind" "list" "summary" (safe-prin1 object)
                  "elements" elements "meta" meta)))))
 
@@ -224,13 +231,17 @@ row at depth one so even a single very large subtree makes progress."
        (let ((class (class-of object)))
          (typep class 'structure-class))))
 
-(defun %inspect-slots (object view depth kind visit)
-  "Use the same page boundary for CLOS and structure slots."
-  (let* ((meta (make-ht))
-         (slots (%collect-rows object view depth meta visit)))
-    (setf (gethash "slot_count" meta) (length slots))
-    (make-ht "kind" kind "class" (%type-name object) "summary" (safe-prin1 object)
-             "slots" slots "meta" meta)))
+(defun %inspect-slots (object view depth kind slots describe-slot)
+  "Report the total number of slots even when only part of the object fits."
+  (let ((meta (make-ht "slot_count" (length slots))))
+    (flet ((visit (offset emit)
+             (handler-case
+                 (dolist (slot (nthcdr offset slots))
+                   (funcall emit (funcall describe-slot slot)))
+               (error () nil))))
+      (make-ht "kind" kind "class" (%type-name object) "summary" (safe-prin1 object)
+               "slots" (%collect-rows object view depth meta #'visit)
+               "meta" meta))))
 
 #+sbcl
 (defun %structure-slots (object)
@@ -246,35 +257,32 @@ row at depth one so even a single very large subtree makes progress."
 #+sbcl
 (defun %inspect-structure (object view depth)
   "Inspect a structure, skipping slots before the requested offset."
-  (flet ((visit (offset emit)
-           (handler-case
-               (let ((name-fn (find-symbol "DSD-NAME" "SB-KERNEL"))
-                     (accessor-fn (find-symbol "DSD-ACCESSOR-NAME" "SB-KERNEL")))
-                 (dolist (slot (nthcdr offset (%structure-slots object)))
-                   (let* ((name (funcall name-fn slot))
-                          (accessor (funcall accessor-fn slot))
-                          (repr (handler-case (funcall accessor object)
-                                  (:no-error (value) (%value-repr value view depth))
-                                  (error () (make-ht "kind" "unbound"
-                                                     "summary" "#<unbound-slot>")))))
-                     (funcall emit (make-ht "name" (symbol-name name) "value" repr)))))
-             (error () nil))))
-    (%inspect-slots object view depth "structure" #'visit)))
+  (let ((name-fn (find-symbol "DSD-NAME" "SB-KERNEL"))
+        (accessor-fn (find-symbol "DSD-ACCESSOR-NAME" "SB-KERNEL")))
+    (flet ((describe-slot (slot)
+             (let* ((name (funcall name-fn slot))
+                    (accessor (funcall accessor-fn slot))
+                    (repr (handler-case (values (funcall accessor object))
+                            (:no-error (value) (%value-repr value view depth))
+                            (error () (make-ht "kind" "unbound" "summary" "#<unbound-slot>")))))
+               (make-ht "name" (symbol-name name) "value" repr))))
+      (%inspect-slots object view depth "structure" (ignore-errors (%structure-slots object))
+                      #'describe-slot))))
 
 (defun %inspect-instance (object view depth)
   "Inspect a CLOS instance."
-  (flet ((visit (offset emit)
-           #-sbcl (declare (ignore offset emit))
+  (flet ((describe-slot (slot)
+           #-sbcl (declare (ignore slot))
            #+sbcl
-           (handler-case
-               (dolist (slot (nthcdr offset (sb-mop:class-slots (class-of object))))
-                 (let* ((name (sb-mop:slot-definition-name slot))
-                        (repr (if (slot-boundp object name)
-                                  (%value-repr (slot-value object name) view depth)
-                                  (make-ht "kind" "unbound" "summary" "#<unbound-slot>"))))
-                   (funcall emit (make-ht "name" (symbol-name name) "value" repr))))
-             (error () nil))))
-    (%inspect-slots object view depth "instance" #'visit)))
+           (let* ((name (sb-mop:slot-definition-name slot))
+                  (repr (if (slot-boundp object name)
+                            (%value-repr (slot-value object name) view depth)
+                            (make-ht "kind" "unbound" "summary" "#<unbound-slot>"))))
+             (make-ht "name" (symbol-name name) "value" repr))))
+    (%inspect-slots object view depth "instance"
+                    #+sbcl (ignore-errors (sb-mop:class-slots (class-of object)))
+                    #-sbcl nil
+                    #'describe-slot)))
 
 (defun %inspect-object-impl (object view depth)
   "Expand a registered object, marking it active only along the current path."
@@ -347,10 +355,10 @@ the expression, or re-run the tests -- for a current object id."
 \"o-4f1c9a0e7b2d58c3a91e06f2d7b48c5e-17\", taken from result_object_id or an [object-id: ...] marker."
                                 id)))))
 
-(defun %inspect-root (object id max-depth max-elements offset)
-  "Seed the traversal with the caller-visible root id, including it in the budget."
-  (let ((view (%make-inspection max-depth max-elements offset)))
-    (setf (gethash object (inspection-seen view)) id)
+(defun %inspect-root (object id-for max-depth max-elements offset)
+  "Seed a fresh traversal with the root's response-wide id."
+  (let ((view (%make-inspection max-depth max-elements offset id-for)))
+    (setf (gethash object (inspection-seen view)) (funcall id-for object))
     (%inspect-object-impl object view 0)))
 
 (defun inspect-object-by-id (id &key (max-depth 1) (max-elements 50) (offset 0))
@@ -361,25 +369,27 @@ is stale (OBJECT_STALE) and never resolves to another object."
     (return-from inspect-object-by-id
       (make-ht "error" t "code" "INVALID_OFFSET"
                "message" "offset must be a non-negative integer")))
-  (multiple-value-bind (object found-p why) (lookup-inspection-root id)
-    (if found-p
-        (handler-case
-            (let ((result (%inspect-root object id max-depth max-elements offset))
-                  (hint (%clos-hint object)))
-              (when hint
-                (setf (gethash "hint" result) hint))
-              result)
-          (serious-condition (e)
-            (make-ht "error" t
-                     "code" "INSPECTION_FAILED"
-                     "message" (format nil "Cannot inspect object ~A: ~A" id e))))
-        (%lookup-failure id why))))
+  (flet ((inspect-root (id-for object)
+           (let ((result (%inspect-root object id-for max-depth max-elements offset))
+                 (hint (%clos-hint object)))
+             (when hint (setf (gethash "hint" result) hint))
+             result)))
+    (handler-case
+        (multiple-value-bind (result why) (call-with-inspection-ids #'inspect-root id)
+          (or result (%lookup-failure id why)))
+      (serious-condition (e)
+        (make-ht "error" t "code" "INSPECTION_FAILED"
+                 "message" (format nil "Cannot inspect object ~A: ~A" id e))))))
 
-(defun generate-result-preview (object &key (max-depth 1) (max-elements 8))
-  "Register OBJECT and preview it with the same id limit as inspect-object.
+(defun generate-result-preview (object &key (max-depth 1) (max-elements 8) id-for)
+  "Preview OBJECT, sharing the enclosing error context's ID-FOR when supplied.
 If the tree needs more ids, meta.continuation holds inspect-object arguments
 for resuming from the first incomplete row without reevaluating the input."
-  (%inspect-root object (register-object object) max-depth max-elements 0))
+  (flet ((preview (allocate)
+           (%inspect-root object allocate max-depth max-elements 0)))
+    (if id-for
+        (preview id-for)
+        (call-with-inspection-ids #'preview))))
 
 (defparameter *inspect-format-max-depth* 8
   "How deep %WRITE-INSPECT-BODY will recurse into an already-generated preview.
