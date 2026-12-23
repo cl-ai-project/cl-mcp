@@ -235,7 +235,7 @@ without testing wrappers crash Rove's internals with NO-APPLICABLE-METHOD)."
                      :failed-tests
                      (mapcar (lambda (sym)
                                (make-failure-detail
-                                :test-name (princ-to-string sym)
+                                :test-name sym
                                 :reason (format nil "Test runner crashed: ~A" rove-error)))
                              test-symbols)
                      :framework :rove :duration duration-ms)))
@@ -589,14 +589,10 @@ the surrounding counters, observations and failure details."
                                   (funcall failed-tests-fn suite-result)))
                        (dolist
                            (test-fail (funcall failed-tests-fn pkg-result))
-                         (let* ((test-name (%safe-test-name test-name-fn test-fail))
-                                (assertions
-                                 (%rove-extract-assertions
-                                  test-fail (%test-name-package test-name))))
-                           (dolist (a assertions)
-                             (setf (gethash "test_name" a)
-                                     (princ-to-string test-name))
-                             (push a failure-details))))))))
+                         (let ((name (%safe-test-name test-name-fn test-fail)))
+                           (dolist (detail (%rove-extract-assertions
+                                            test-fail (%test-name-package name) name))
+                             (push detail failure-details))))))))
               (%extract-suites suite-results)
               ;; Fallback: aggregate test systems (e.g., with a custom
               ;; :perform test-op that calls rove:run on sub-packages)

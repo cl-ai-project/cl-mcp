@@ -2050,7 +2050,27 @@ print with `#1=` and `#1#` labels. A test that needs a particular representation
 can bind its own printer settings around that operation. The caller's settings
 are restored when the run ends.
 
-The first 10 failures are written out with their details, each field (name, description, `Form:`, `Got:`, `Reason`/`Error`, `In:`) longer than 1000 characters cut at its middle -- its first and last 500 kept around `… [N of M chars cut; whole under its object-id] …` -- and a failure with a field cut carries `[object-id: …]` on its first line: that failure, whole. The failures are then grouped by test, in the order the tests first failed, and the first 30 tests are indexed, each with an object-id holding all its failures (the failure itself for a test with one, else a vector of them). Under `N more failures without details, from:` the text lists the indexed tests that have failures past the detailed ones, each with `(K failures in all)` when it has more than one and its `[object-id: …]`; the failures of tests past the index are counted as `... and N more failures from T more tests [object-id: …]`, a table from test name to its failures (a second test of one name keyed `name (file)`). A closing line says to `inspect-object` an id to read them whole. A test's failures come one after another, so consecutive failures of one name are one test whatever source each assertion names; a name met again later is another test when its failures name a different source file, since Rove names a test without its package. `inspect-object` lists 50 entries by default: pass `max_elements` to see more of a large table, and keep `max_depth` low, since every child it shows is registered and a deep look at hundreds of tests can push the run's own ids out of the registry. A run of 10 failures or fewer with nothing cut prints no ids, exactly as before. The ids are the worker's: like any `inspect-object` id they are refused as stale once the worker is replaced, and the oldest are dropped when the worker's object registry (1000 objects, shared with `repl-eval`) fills -- re-run the test to get them again.
+The first 10 failures include details. Fields over 1000 characters keep their
+first and last 500 characters around `… [N of M chars cut; whole under its object-id] …`.
+A shortened failure has an `[object-id: …]` for the full detail. The first 30 failing
+tests are indexed in the order they first failed. Each index entry has an id for
+the failure itself or, for multiple failures, a vector of all of them.
+
+For Rove and FiveAM, the text uses a qualified name such as `PKG::DUP`. The index
+groups failures by package and test name, even when two tests fail consecutively
+or their assertions use the same helper file. Without a package, consecutive
+failures of the same name stay together across files. A later occurrence of that
+name starts a separate group if the recorded source files differ.
+
+Under `N more failures without details, from:` the summary lists indexed tests with
+additional failures and their ids. Tests past the index share a table under
+`failures_index_rest.object_id`, keyed by qualified name when available. For
+repeated bare names, later keys include the file. Use `inspect-object` to read
+full entries. It shows 50 entries by default. Increase `max_elements` for a larger
+table and keep `max_depth` low to avoid registering hundreds of children.
+A run with at most 10 failures and no shortened fields prints no ids in the text.
+Ids expire when the worker is replaced or the object falls out of its registry
+(1000 objects shared with `repl-eval`). Run the tests again to refresh them.
 
 The failure index and detailed failures use at most 41 objects (30 tests, the rest,
 10 cut failures). The summary of a `LOAD FAILED` report allows 8,000 characters per
@@ -2071,11 +2091,19 @@ or `passed_tests_object_id` to inspect the rest. If the report still risks excee
 the worker line limit, the result keeps the verdict, counts and failure index without
 source paths. Use `report_object_id` for the report before this last reduction.
 
-- `failures_index` (array, when a failing run has failures to index): one entry per failing test, the first 30 in the order they first failed: `test_name`, `failures` (how many of its assertions failed), `object_id` (for `inspect-object`), and `source` when the runner recorded one (Rove). The source's `file` is a filesystem path, relative to the project root when it lies under it and absolute otherwise, as `clgrep-search` writes a match's file, so it can be passed straight to `lisp-read-file`; a file recorded as a relative name (`repl-eval`, for a test defined through `repl-eval`) is not re-rooted, and one that does not read as a namestring is kept as recorded. `failed_tests` and the failures under an `object_id` keep the path as the runner recorded it: for Rove, SBCL's namestring, absolute and escaped for the pathname reader (`a\[1].lisp` for `a[1].lisp`)
-- `failures_index_rest` (object, when more tests failed than the index holds): `failures`, `tests`, and the `object_id` of a table from each of those tests' names to its failures
+- `failures_index` has an entry for each of the first 30 failing tests, with
+  `test_name`, `failures`, `object_id` and, when known, `package`, `test_id` and
+  `source`. A Rove source's `file` is relative to the project root for files inside
+  it and absolute for other files. Pass that path to `lisp-read-file`. Relative
+  names recorded by `repl-eval` remain relative. `failed_tests` and the full
+  details under an id keep the original namestring, including any pathname
+  escapes such as `a\[1].lisp` for `a[1].lisp`.
+- `failures_index_rest` gives `failures`, `tests` and the `object_id` for the table
+  of tests beyond the first 30.
 
 - `failed_tests` (array, when failures exist): Detailed failure information including:
-  - `test_name`: Name of the failing test
+  - `test_name` keeps the original bare name.
+  - `package` and `test_id` give the package and qualified name for a named test.
   - `description`: Rove — the assertion's description; FiveAM — the test's docstring
   - `form`: The failing assertion form. Rove and FiveAM print it as the test's own
     package reads it (a test's local is `H`, not `MY-APP/TESTS/FOO::H`); prove prints

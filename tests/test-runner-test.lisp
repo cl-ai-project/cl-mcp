@@ -3689,6 +3689,97 @@ SUBTEST and, when FAILING, one wrong assertion -- then call THUNK with its name.
       (ignore-errors (asdf:clear-system system))
       (ignore-errors (uiop:delete-directory-tree tmp-dir :validate t)))))
 
+(deftest rove-index-separates-adjacent-tests-with-the-same-name
+  (%call-with-sibling-rove-fixture
+   (lambda (dir shared)
+     (declare (ignore shared))
+     (%write-fixture-file
+      dir "clmcp-sib.asd"
+      "(asdf:defsystem \"clmcp-sib\" :class :package-inferred-system
+  :depends-on (\"rove\" \"clmcp-sib/tests/a\" \"clmcp-sib-other\"))")
+     (%write-fixture-file
+      dir "tests/a.lisp"
+      "(defpackage #:clmcp-sib/tests/a (:use #:cl #:rove))
+(in-package #:clmcp-sib/tests/a)
+(deftest dup (ok (= 1 2)) (testing \"nested\" (ok (= 2 3))))")
+     (%write-fixture-file
+      dir "other.lisp"
+      "(defpackage #:clmcp-sib-other (:use #:cl #:rove))
+(in-package #:clmcp-sib-other)
+(deftest dup (ok (= 4 5)))")
+     (let ((ids '("CLMCP-SIB/TESTS/A::DUP" "CLMCP-SIB-OTHER::DUP")))
+       (dolist (tests (list nil ids))
+         (let* ((raw (run-tests "clmcp-sib" :tests tests))
+                (report (build-run-tests-response raw))
+                (index (gethash "failures_index" report))
+                (details (gethash "failed_tests" report))
+                (text (%summary-text raw)))
+           (ok (eql 2 (gethash "failed" report)) text)
+           (ok (= 3 (length details)) text)
+           (ok (= 2 (length index)) text)
+           (loop for id in ids
+                 for count in '(2 1)
+                 for file in '("a.lisp" "other.lisp")
+                 for entry = (find id index :test #'equal :key (lambda (e) (gethash "test_id" e)))
+                 do (ok (search id text) text)
+                    (ok (= count (count id details :test #'equal
+                                        :key (lambda (d) (gethash "test_id" d)))))
+                    (ok (and entry (equal "DUP" (gethash "test_name" entry))
+                             (eql count (gethash "failures" entry))))
+                    (ok (and entry (gethash "source" entry)
+                             (search file (gethash "file" (gethash "source" entry))))))))))))
+
+(deftest fiveam-index-separates-test-packages-without-a-source
+  (%call-with-fiveam-fixture
+   "clmcp-fiveam-index"
+   (list (cons "a.lisp" (%fiveam-fixture-file
+                         "clmcp-fiveam-index/a" ":clmcp-fiveam-index" '(("dup" "(= 1 2)"))))
+         (cons "b.lisp" "(defpackage #:clmcp-fiveam-index/b (:use #:cl #:fiveam))
+(in-package #:clmcp-fiveam-index/b)
+(in-suite :clmcp-fiveam-index)
+(test dup (is (= 3 4)))"))
+   (lambda (dir)
+     (declare (ignore dir))
+     (let ((ids '("CLMCP-FIVEAM-INDEX/A::DUP" "CLMCP-FIVEAM-INDEX/B::DUP")))
+       (dolist (tests (list nil ids))
+         (let* ((raw (run-tests "clmcp-fiveam-index" :tests tests))
+                (index (gethash "failures_index" (build-run-tests-response raw))))
+           (ok (eql 2 (gethash "failed" raw)) (%summary-text raw))
+           (ok (equal ids (sort (map 'list (lambda (e) (gethash "test_id" e)) index)
+                                #'string<)))))))))
+
+(deftest failure-identity-survives-helpers-and-the-index-cutoff
+  (let ((cl-mcp/src/object-registry::*object-registry*
+          (cl-mcp/src/object-registry::make-object-registry))
+        (cl-mcp/src/tools/response-builders::*failures-indexed* 1)
+        (cl-mcp/src/tools/response-builders::*failures-detailed* 1))
+    (flet ((detail (package file)
+             (cl-mcp/src/test-runner/result:make-failure-detail
+              :test-name "DUP" :package (find-package package) :form '(= 1 2)
+              :source (list file 1))))
+      (let* ((first (detail :cl-user "a.lisp"))
+             (second (detail :rove "a.lisp"))
+             (third (detail :asdf "a.lisp"))
+             (helper (detail :cl-user "helper.lisp"))
+             (raw (cl-mcp/src/test-runner/result:make-test-result
+                   :framework :rove :failed 3 :failed-tests (list first second third helper)))
+             (response (build-run-tests-response raw))
+             (index (gethash "failures_index" response))
+             (rest (gethash "failures_index_rest" response))
+             (table (and rest (cl-mcp/src/object-registry::lookup-object
+                               (gethash "object_id" rest)))))
+        (ok (equal (package-name (find-package :cl-user)) (gethash "package" first)))
+        (ok (eql 2 (gethash "failures" (aref index 0))))
+        (ok (equalp (vector first helper)
+                    (cl-mcp/src/object-registry::lookup-object
+                     (gethash "object_id" (aref index 0)))))
+        (ok (search "COMMON-LISP-USER::DUP (2 failures in all)" (%summary-text raw)))
+        (ok (and rest (eql 2 (gethash "tests" rest)) (eql 2 (gethash "failures" rest))))
+        (ok (and table (= 2 (hash-table-count table))))
+        (dolist (detail (list second third))
+          (let ((id (gethash "test_id" detail)))
+            (ok (and id table (equalp (vector detail) (gethash id table))))))))))
+
 (deftest fiveam-formats-a-circular-failure-and-keeps-the-other-tests
   (%call-with-fiveam-fixture
    "clmcp-fiveam-ring"

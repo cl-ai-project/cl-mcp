@@ -166,6 +166,10 @@ FORM and VALUES are the assertion's own Lisp objects, never text a caller
 rendered first, and both are printed here with %SOURCE-TEXT so the report
 shows them as they are written in source.
 
+Keep a symbol's exact name in test_name. When its home package is known,
+record package and test_id too, so callers can distinguish same-named tests
+even if their assertions all came from one helper file.
+
 PACKAGE, when the caller knows it, is the package the test was written in, and
 everything printed here -- FORM, VALUES and a REASON that is not yet a string
 -- is printed as that package reads it.  Printed from whatever package the
@@ -181,10 +185,16 @@ through as already-rendered text would print it as the bare symbol-looking
 `truthy'.  That is the very confusion between a string and a symbol printing
 the same characters that this function exists to avoid, and a failed
 comparison is exactly where it matters."
-  (let ((*package* (if (packagep package) package *package*))
-        (ht (make-ht "test_name" (if (stringp test-name)
-                                     test-name
-                                     (princ-to-string test-name)))))
+  (let* ((*package* (if (packagep package) package *package*))
+         (symbol (and (symbolp test-name) test-name))
+         (home (or (and symbol (symbol-package symbol)) (and (packagep package) package)))
+         (name (cond (symbol (symbol-name symbol))
+                     ((stringp test-name) test-name)
+                     (t (princ-to-string test-name))))
+         (ht (make-ht "test_name" name)))
+    (when (and test-name home (package-name home))
+      (setf (gethash "package" ht) (package-name home)
+            (gethash "test_id" ht) (%test-id name home)))
     (when description
       (setf (gethash "description" ht) description))
     (when form

@@ -178,12 +178,12 @@ Returns:
 NOTE: stdout/stderr are in structured fields only, NOT shown in the summary text.
 To include debug prints in the visible summary, write to *test-debug-output*:
   (format cl-mcp/src/test-runner-core:*test-debug-output* \"debug: ~A~%\" value)
-- failures_index (array) -- one entry per failing test, the first 30: test_name,
-  failures (its failed assertions), object_id, source (Rove; its file a path
-  relative to the project root when under it, else absolute, as clgrep-search
-  writes one)
-- failures_index_rest (object, when more tests failed) -- failures, tests,
-  object_id
+- failures_index has one entry per failing test for the first 30 tests. Each
+  has test_name, failures, object_id and, where known, package and test_id
+  (the qualified name). Rove source files are relative to the project root
+  under it and absolute elsewhere
+- failures_index_rest gives failures, tests and the object_id of a table
+  keyed by qualified test name when available
 - failed_tests and passed_tests have separate size budgets. If failures
   overflow, long fields are shortened first (values_omitted counts any
   dropped assertion values). Check failed_tests_omitted and
@@ -191,7 +191,8 @@ To include debug prints in the visible summary, write to *test-debug-output*:
   details via the failure ids or passed_tests_object_id. If the report still
   risks exceeding the worker limit, report_object_id holds the larger report
 - failed_tests (array of objects with fields:)
-  - test_name (string) — name of the failing test
+  - test_name (string) — bare name of the failing test
+  - package and test_id (strings, when known) give the package and qualified name
   - description (string) — assertion description (Rove) or the test's docstring (FiveAM)
   - form (string) — the assertion form expression, printed as the test's package
     reads it (Rove, FiveAM)

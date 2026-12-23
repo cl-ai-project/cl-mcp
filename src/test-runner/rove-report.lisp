@@ -105,7 +105,7 @@ test.  NIL when no frame of the test's code is above it, or dissect is absent."
   "Recognize Rove's placeholder for an error escaping the body."
   (and (eq form t) (typep reason 'condition)))
 
-(defun %rove-failure-detail (assertion package)
+(defun %rove-failure-detail (assertion package &optional test-name)
   "Return the failure detail for ASSERTION, a Rove FAILED-ASSERTION of a test
 written in PACKAGE (MAKE-FAILURE-DETAIL).  An error escaping the test body is
 recorded by Rove with the placeholder form T and the condition as its reason:
@@ -116,6 +116,7 @@ A form that is NIL is shown as NIL, not left out as if unknown."
          (reason (funcall (fdefinition (find-symbol "ASSERTION-REASON" pkg)) assertion))
          (signalled (%rove-signalled-p form reason))
          (detail (make-failure-detail
+                  :test-name test-name
                   :form (and (not signalled) form)
                   ;; With the silent reporter, Rove builds the default description
                   ;; on demand here. Leave the test body's own printer alone.
@@ -140,18 +141,18 @@ A form that is NIL is shown as NIL, not left out as if unknown."
            (setf (gethash "form" detail) "NIL")))
     detail))
 
-(defun %rove-extract-assertions (test-node &optional package)
+(defun %rove-extract-assertions (test-node &optional package test-name)
   "Recursively extract failed assertions from a Rove test node.
-PACKAGE is the package the test was written in; see MAKE-FAILURE-DETAIL."
+Pass the outer TEST-NAME and its PACKAGE through every nested TESTING block."
   (let* ((pkg (find-package :rove/core/result))
          (test-failed-fn (fdefinition (find-symbol "TEST-FAILED-TESTS" pkg)))
          (failed-assertion-class (find-symbol "FAILED-ASSERTION" pkg))
          (children (funcall test-failed-fn test-node)))
     (loop for child in children
           if (typep child failed-assertion-class)
-            collect (%rove-failure-detail child package)
+            collect (%rove-failure-detail child package test-name)
           else
-            append (%rove-extract-assertions child package))))
+            append (%rove-extract-assertions child package test-name))))
 
 (defun %safe-test-name (test-name-fn node)
   "Call TEST-NAME-FN on NODE, falling back gracefully on error.
@@ -270,11 +271,8 @@ a future Rove version returns them directly instead of crashing."
             (setf (gethash "test_name" detail) (princ-to-string test-result))
             (push detail failure-details))
           ;; Test node — recurse via %rove-extract-assertions
-          (let* ((name (funcall test-name-fn test-result))
-                 (test-name (princ-to-string name))
-                 (assertions (%rove-extract-assertions test-result
-                                                       (%test-name-package name))))
-            (dolist (assertion assertions)
-              (setf (gethash "test_name" assertion) test-name)
+          (let ((name (funcall test-name-fn test-result)))
+            (dolist (assertion (%rove-extract-assertions test-result
+                                                        (%test-name-package name) name))
               (push assertion failure-details)))))
     (nreverse failure-details)))

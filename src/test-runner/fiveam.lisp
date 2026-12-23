@@ -77,8 +77,7 @@ was being asserted, and leaving it out reduced the report to a bare test name."
                 (find-class (find-symbol class-name :fiveam) nil))))
     (declare (ignorable (function fiveam-class)))
     (let* ((test-case (fiveam-slot result "TEST-CASE"))
-           (test-name
-            (and test-case (princ-to-string (fiveam-slot test-case "NAME"))))
+           (test-name (and test-case (fiveam-slot test-case "NAME")))
            (description (fiveam-slot test-case "DESCRIPTION"))
            (reason (fiveam-slot result "REASON"))
            (test-expr (fiveam-slot result "TEST-EXPR")))
@@ -90,8 +89,7 @@ was being asserted, and leaving it out reduced the report to a bare test name."
                            ;; prints it with escapes on, which PRINC-TO-STRING
                            ;; here would have already thrown away.
                            :form test-expr
-                           :package (%test-name-package
-                                     (and test-case (fiveam-slot test-case "NAME")))
+                           :package (%test-name-package test-name)
                            :reason
                            (%collapse-blank-lines
                             (or (and (stringp reason) reason)
@@ -712,7 +710,7 @@ invisible to it.  The Rove backend has the same property."
               :failed-tests
               (mapcar (lambda (name)
                         (make-failure-detail
-                         :test-name (princ-to-string name)
+                         :test-name name
                          :reason (format nil "FiveAM runner crashed: ~A"
                                          (princ-to-string c))))
                       crash-test-names)
