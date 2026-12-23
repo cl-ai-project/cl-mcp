@@ -28,6 +28,9 @@
            #:make-load-failure-result
            #:make-resolution-failure-result
            #:make-test-result
+           #:%test-id
+           #:make-test-observations
+           #:record-test-observations
            #:make-timeout-result
            #:test-resolution-error
            #:test-system-compile-failed
@@ -65,8 +68,82 @@ text is the head of the output, and a runner prints its verdict last."
 ;;; Unified Result Format
 ;;; ---------------------------------------------------------------------------
 
+(defun %test-id (name &optional (package (and (symbolp name) (symbol-package name))))
+  "Return NAME as PACKAGE::NAME or :NAME. Keep names without a package as text."
+  (let ((text (if (symbolp name) (symbol-name name) (princ-to-string name))))
+    (cond ((null package) text)
+          ((eq package (find-package '#:keyword)) (format nil ":~A" text))
+          (t (format nil "~A::~A" (package-name package) text)))))
+
+(defstruct test-observations
+  "Evidence from a completed run. NIL bodies means body entry cannot be observed."
+  (bodies 0)
+  (assertions 0)
+  (skips 0)
+  (partial 0)
+  (empty nil)
+  (skipped nil))
+
+;; DEFSTRUCT has no per-slot docstring syntax. Document each slot's reader.
+(setf (documentation 'test-observations-bodies 'function)
+      "Number of outer test bodies entered, or NIL when entry cannot be observed."
+      (documentation 'test-observations-assertions 'function)
+      "Number of passing and failing assertions, excluding skips and errors outside checks."
+      (documentation 'test-observations-skips 'function)
+      "Number of individual skips, including tests skipped for unmet dependencies."
+      (documentation 'test-observations-partial 'function)
+      "Number of tests or Prove files that recorded both assertions and skips."
+      (documentation 'test-observations-empty 'function)
+      "Names of successful bodies with no assertions or skips, in reverse observation order."
+      (documentation 'test-observations-skipped 'function)
+      "Tests or files with skips, their outcomes and reasons, in reverse observation order.")
+
+(defun record-test-observations (observations name checks reasons failed-p
+                                 &key (entries 1) package)
+  "Record one named test or Prove file and return :PASSED, :FAILED or :PENDING.
+CHECKS counts passed and failed assertions. An error can fail a test before
+any check. ENTRIES excludes dependency skips and bare assertions. PACKAGE
+identifies the defining suite when NAME is imported from another package."
+  (let ((owner (or package (and (symbolp name) (symbol-package name))))
+        (status (cond (failed-p :failed)
+                      ((and reasons (zerop checks)) :pending)
+                      (t :passed))))
+    (incf (test-observations-assertions observations) checks)
+    (when (test-observations-bodies observations)
+      (incf (test-observations-bodies observations) entries)
+      (when (and (plusp entries) (zerop checks) (null reasons) (not failed-p))
+        (push (%test-id name owner) (test-observations-empty observations))))
+    (when reasons
+      (let ((skip (make-ht "test_name" (princ-to-string name)
+                           "status" (string-downcase status)
+                           "reasons" (coerce reasons 'vector))))
+        (when (symbolp name)
+          (setf (gethash "test_id" skip) (%test-id name owner)))
+        (incf (test-observations-skips observations) (length reasons))
+        (when (plusp checks)
+          (incf (test-observations-partial observations))
+          (setf (gethash "partial" skip) t))
+        (push skip (test-observations-skipped observations))))
+    status))
+
+(defun %attach-test-observations (report observations)
+  "Add totals before any of the supporting lists are shortened for display."
+  (let ((bodies (test-observations-bodies observations))
+        (empty (test-observations-empty observations))
+        (skipped (test-observations-skipped observations)))
+    (setf (gethash "assertions_observed" report) (test-observations-assertions observations)
+          (gethash "skips_observed" report) (test-observations-skips observations)
+          (gethash "partial_skips" report) (test-observations-partial observations))
+    (when bodies
+      (setf (gethash "test_bodies_entered" report) bodies
+            (gethash "empty_test_count" report) (length empty))
+      (when empty
+        (setf (gethash "empty_tests" report) (coerce (reverse empty) 'vector))))
+    (when skipped
+      (setf (gethash "skipped_tests" report) (coerce (reverse skipped) 'vector)))))
+
 (defun make-test-result (&key passed failed pending passed-tests failed-tests
-                           skipped-tests framework duration)
+                           skipped-tests observations framework duration)
   "Create a unified test result hash table.
 SKIPPED-TESTS, when non-empty, becomes skipped_tests: one {test_name, reasons}
 per test that skipped anything, whether it passed or checked nothing."
@@ -84,6 +161,8 @@ per test that skipped anything, whether it passed or checked nothing."
       (setf (gethash "passed_tests" ht) (coerce passed-tests 'vector)))
     (when skipped-tests
       (setf (gethash "skipped_tests" ht) (coerce skipped-tests 'vector)))
+    (when observations
+      (%attach-test-observations ht observations))
     ht))
 
 (defun %test-name-package (name)
@@ -104,6 +183,10 @@ FORM and VALUES are the assertion's own Lisp objects, never text a caller
 rendered first, and both are printed here with %SOURCE-TEXT so the report
 shows them as they are written in source.
 
+Keep a symbol's exact name in test_name. Use the defining PACKAGE for
+package and test_id, falling back to the symbol's home. Two Rove suites can
+define different tests on the same imported symbol.
+
 PACKAGE, when the caller knows it, is the package the test was written in, and
 everything printed here -- FORM, VALUES and a REASON that is not yet a string
 -- is printed as that package reads it.  Printed from whatever package the
@@ -119,10 +202,16 @@ through as already-rendered text would print it as the bare symbol-looking
 `truthy'.  That is the very confusion between a string and a symbol printing
 the same characters that this function exists to avoid, and a failed
 comparison is exactly where it matters."
-  (let ((*package* (if (packagep package) package *package*))
-        (ht (make-ht "test_name" (if (stringp test-name)
-                                     test-name
-                                     (princ-to-string test-name)))))
+  (let* ((*package* (if (packagep package) package *package*))
+         (symbol (and (symbolp test-name) test-name))
+         (owner (or (and (packagep package) package) (and symbol (symbol-package symbol))))
+         (name (cond (symbol (symbol-name symbol))
+                     ((stringp test-name) test-name)
+                     (t (princ-to-string test-name))))
+         (ht (make-ht "test_name" name)))
+    (when (and test-name owner (package-name owner))
+      (setf (gethash "package" ht) (package-name owner)
+            (gethash "test_id" ht) (%test-id name owner)))
     (when description
       (setf (gethash "description" ht) description))
     (when form

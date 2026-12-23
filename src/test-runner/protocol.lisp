@@ -6,8 +6,10 @@
 (defpackage #:cl-mcp/src/test-runner/protocol
   (:use #:cl)
   (:import-from #:cl-mcp/src/test-runner/result
+                #:%test-id
                 #:test-resolution-error)
-  (:export #:%qualified-test-name
+  (:export #:%call-with-framework-hook
+           #:%qualified-test-name
            #:%selected-test-symbols
            #:*test-backends*
            #:backend-forget-after-asd-reload
@@ -21,6 +23,30 @@
 
 (defparameter *test-backends* '(:rove :fiveam :prove :asdf)
   "The framework keywords whose reload hooks %ENSURE-SYSTEM-LOADED calls, in order.")
+
+(defvar *framework-hook-lock* (sb-thread:make-mutex :name "test framework hooks")
+  "Serializes changes to SBCL's encapsulations. Never held while running a test.")
+
+(defun %call-with-framework-hook (name hook thunk)
+  "Call THUNK with HOOK around calls to NAME on this thread. HOOK receives
+the original function and its arguments. An optional backend may lack NAME.
+SBCL installs wrappers process-wide, so each run gets a distinct tag and
+passes other threads' calls through unchanged, even during overlapping runs."
+  (if (and name (fboundp name))
+      (let ((thread sb-thread:*current-thread*)
+            (tag (gensym)))
+        (flet ((dispatch (next &rest args)
+                 (if (eq thread sb-thread:*current-thread*)
+                     (apply hook next args)
+                     (apply next args))))
+          (unwind-protect
+               (progn
+                 (sb-thread:with-mutex (*framework-hook-lock*)
+                   (sb-int:encapsulate name tag #'dispatch))
+                 (funcall thunk))
+            (sb-thread:with-mutex (*framework-hook-lock*)
+              (sb-int:unencapsulate name tag)))))
+      (funcall thunk)))
 
 (defgeneric call-with-test-registration (framework component thunk)
   (:documentation "Call THUNK once to load COMPONENT, tracking FRAMEWORK registrations.")
@@ -83,7 +109,7 @@ will load.  Called after the system's .asd has been read again.")
   (flet ((look-up (package)
            (multiple-value-bind (symbol status) (find-symbol name package)
              (when (and status (gethash symbol registered))
-               (return-from %resolve-registered-test symbol)))))
+               (return-from %resolve-registered-test (values symbol package))))))
     (look-up package)
     ;; FiveAM also accepts the same name registered in its own package.
     (when (eq framework :fiveam)
@@ -133,7 +159,9 @@ will load.  Called after the system's .asd has been read again.")
             :detail (format nil "Test name must be a string or symbol: ~S" test-name)))))
 
 (defun %selected-test-symbols (test tests framework)
-  "Resolve the complete TEST or TESTS selection before running any of its tests."
+  "Resolve TEST or TESTS completely before running any tests. Return the symbols
+and, as a second value, their requested packages. An imported symbol alone
+does not identify which Rove suite was selected."
   (let ((items (cond
                  (test (list test))
                  ((vectorp tests) (coerce tests 'list))
@@ -143,10 +171,12 @@ will load.  Called after the system's .asd has been read again.")
         (registered (%registered-test-names framework)))
     (when (null items)
       (error 'test-resolution-error :detail "tests must contain at least one test name"))
-    (mapcar (lambda (name) (%coerce-test-symbol name framework registered)) items)))
+    (loop for item in items
+          for (name package) = (multiple-value-list (%coerce-test-symbol item framework registered))
+          collect name into names
+          collect package into packages
+          finally (return (values names packages)))))
 
 (defun %qualified-test-name (symbol)
   "Return SYMBOL written PACKAGE::NAME, or :NAME for a keyword."
-  (if (keywordp symbol)
-      (format nil ":~A" (symbol-name symbol))
-      (format nil "~A::~A" (package-name (symbol-package symbol)) (symbol-name symbol))))
+  (%test-id symbol))

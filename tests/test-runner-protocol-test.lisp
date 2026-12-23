@@ -8,6 +8,7 @@
   ;; The facade, which loads every backend.
   (:import-from #:cl-mcp/src/test-runner-core)
   (:import-from #:cl-mcp/src/test-runner/protocol
+                #:%call-with-framework-hook
                 #:*test-backends*
                 #:backend-run-system
                 #:backend-run-selected
@@ -23,6 +24,23 @@
                (cons (sb-mop:intern-eql-specializer framework)
                      (make-list (1- arity) :initial-element (find-class t)))
                nil))
+
+(defun %hook-target (value)
+  "Return VALUE so the test can observe which calls went through the hook."
+  value)
+
+(deftest framework-hook-stays-on-the-run-thread-and-unwinds
+  (let ((original (symbol-function '%hook-target)))
+    (ok (equal '((:wrapped :here) :there)
+               (catch 'done
+                 (%call-with-framework-hook
+                  '%hook-target
+                  (lambda (next value) (list :wrapped (funcall next value)))
+                  (lambda ()
+                    (let ((thread (sb-thread:make-thread (lambda () (%hook-target :there)))))
+                      (throw 'done (list (%hook-target :here) (sb-thread:join-thread thread)))))))))
+    (ok (eq original (symbol-function '%hook-target)))
+    (ok (eq :after (%hook-target :after)))))
 
 (deftest backends-are-listed-in-reload-order
   (ok (equal '(:rove :fiveam :prove :asdf) *test-backends*)

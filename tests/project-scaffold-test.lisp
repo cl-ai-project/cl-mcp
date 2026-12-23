@@ -519,9 +519,20 @@ callers do not need to reference it."
   (let ((*enabled-tool-groups* '("SCAFFOLD")))
     (get-tool-handler "project-scaffold")))
 
+(deftest scaffold-handler-preserves-the-bound-root
+  (with-temp-project-root (root)
+    ;; A cold provider lookup can reload this dependency. Exercise that
+    ;; transition even when another test has already installed the handler.
+    (let* ((system (asdf:find-system "cl-mcp/src/project-root"))
+           (source (first (asdf:component-children system))))
+      (load (asdf:output-file 'asdf:compile-op source)))
+    (ok (equal root cl-mcp/src/project-root:*project-root*))
+    (loop repeat 2 do
+      (ok (functionp (%scaffold-tool-handler)))
+      (ok (equal root cl-mcp/src/project-root:*project-root*)))))
+
 (deftest scaffold-tool-response-shape
   (with-temp-project-root (root)
-    (declare (ignorable root))
     (let ((handler (%scaffold-tool-handler))
           (args (make-hash-table :test #'equal)))
       (setf (gethash "name" args) "shape-test")
@@ -530,7 +541,9 @@ callers do not need to reference it."
       (setf (gethash "license" args) "MIT")
       (setf (gethash "destination" args) "scaffolds")
       (testing "project-scaffold is registered in the tool registry"
-        (ok handler))
+        (ok handler)
+        ;; Never invoke a handler under the wrong root, even on a regression.
+        (assert (equal root cl-mcp/src/project-root:*project-root*)))
       (let* ((response (funcall handler nil 42 args))
              (result (gethash "result" response))
              (created (gethash "created" result))
@@ -548,6 +561,12 @@ callers do not need to reference it."
           (ok (vectorp files))
           (ok (= 9 (length files)))
           (ok (every #'stringp (coerce files 'list))))
+        (testing "the scaffold and every reported file are under the fixture root"
+          (let ((target (merge-pathnames "scaffolds/shape-test/" root)))
+            (ok (equal (truename target) (truename (uiop:parse-native-namestring absolute-path))))
+            (loop for file across files
+                  for actual = (truename (merge-pathnames file target))
+                  do (ok (uiop:subpathp actual (truename target))))))
         (testing "response has next_steps vector of four non-empty strings"
           (ok (vectorp next-steps))
           (ok (= 4 (length next-steps)))

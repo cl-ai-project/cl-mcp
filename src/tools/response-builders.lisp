@@ -872,13 +872,15 @@ trailing blank lines dropped; NIL when TEXT is empty or not a string."
           (setf tail (subseq tail (- (length tail) max-chars))))
         (and (plusp (length tail)) tail)))))
 
-(defun %run-tests-verdict (framework-name passed failed pending failed-tests unreached outside)
+(defun %run-tests-verdict (framework-name passed failed pending failed-tests unreached outside
+                           mismatches)
   "Return two values for a run-tests report: its verdict, a lower-case string a
 client can branch on, and the headline the summary text opens with.  They are
 decided together so that the two never disagree: a client shown only the
 structured report (Claude Code shows structuredContent in place of the text)
 reads the same judgement as one shown the text.  FAILED-TESTS is the failure
-list, UNREACHED the omitted tests and OUTSIDE the FiveAM suites outside the root."
+list, UNREACHED the omitted tests, OUTSIDE the FiveAM suites outside the root
+and MISMATCHES the Prove files whose top-level counts violated their plans."
   (cond ((string= framework-name "load-error") (values "load-failed" "✗ LOAD FAILED"))
         ((string= framework-name "unresolved") (values "unresolved" "✗ UNRESOLVED"))
         ((string= framework-name "timeout") (values "timeout" "✗ TIMEOUT"))
@@ -913,6 +915,8 @@ list, UNREACHED the omitted tests and OUTSIDE the FiveAM suites outside the root
          (values "pass-incomplete"
                  (format nil "⚠ PASS, BUT ~D ~:[SUITES ARE~;SUITE IS~] OUTSIDE THE ROOT SUITE"
                          (length outside) (= 1 (length outside)))))
+        ((and (zerop failed) (plusp (length mismatches)))
+         (values "pass-incomplete" "⚠ PASS, BUT PROVE PLAN MISMATCH"))
         ((zerop failed) (values "pass" "✓ PASS"))
         (t (values "fail" "✗ FAIL"))))
 
@@ -976,44 +980,38 @@ each entry: a quarter of the index on a deep checkout."
         source)))
 
 (defun %group-failures (failures detailed)
-  "Return FAILURES, a vector of failure details, grouped by test in the order
-each test first failed: a list of (NAME FAILURES UNDETAILED FILES), FAILURES a
-vector of the test's failure details, UNDETAILED how many of them come at or
-after position DETAILED, past the ones written out in full, and FILES the source
-files they name.
-
-A runner reports a test's failures one after another, so a failure with the
-name of the one before it is that test's, wherever its assertion's source is (an
-error escaping the body has none, an assertion in a helper names the helper's
-file).  A name met again later is the same test only when a file is shared or
-unknown: Rove names a test without its package, so two packages' tests of one
-name are told apart by the files their failures name."
-  (let ((by-name (make-hash-table :test 'equal))
+  "Group by package and name in first-failure order.
+Each group holds (DISPLAY-NAME FAILURES UNDETAILED FILES). UNDETAILED
+counts failures past the first DETAILED. When there is no package, keep
+consecutive failures together across helper files. A later recurrence of
+that bare name must share a file or have an unknown source."
+  (let ((by-test (make-hash-table :test 'equal))
         (groups '())
+        (previous-key nil)
         (current nil))
     (loop for fail across failures
           for position from 0
           for name = (gethash "test_name" fail)
-          for file = (%failure-file fail)
-          for group = (cond ((and current (equal name (first current))) current)
-                            ((find-if (lambda (candidate)
-                                        (or (null file) (null (fourth candidate))
-                                            (member file (fourth candidate)
-                                                    :test #'equal)))
-                                      (gethash name by-name)))
-                            (t (let ((new (list name
-                                                (make-array 1 :adjustable t
-                                                              :fill-pointer 0)
-                                                0 '())))
-                                 (push new groups)
-                                 (push new (gethash name by-name))
-                                 new)))
-          do (vector-push-extend fail (second group))
+          for package = (gethash "package" fail)
+          for key = (if package (cons package name) name)
+          for file = (unless package (%failure-file fail))
+          for group = (or (and (equal key previous-key) current)
+                          (find-if (lambda (candidate)
+                                     (or (null file) (null (fourth candidate))
+                                         (member file (fourth candidate) :test #'equal)))
+                                   (gethash key by-test)))
+          do (unless group
+               (setf group (list (or (gethash "test_id" fail) name)
+                                 (make-array 1 :adjustable t :fill-pointer 0)
+                                 0 nil))
+               (push group groups)
+               (push group (gethash key by-test)))
+             (vector-push-extend fail (second group))
              (when (>= position detailed)
                (incf (third group)))
              (when file
                (pushnew file (fourth group) :test #'equal))
-             (setf current group))
+             (setf previous-key key current group))
     (nreverse groups)))
 
 (defun %write-failures (stream failures &key framework)
@@ -1056,16 +1054,19 @@ room for their reasons and hints."
                                                  (aref failures 0)
                                                  (coerce failures 'simple-vector)))
                                      (id (register-object object))
-                                     (entry (make-ht "test_name" (%clip-failure-field
-                                                                  (first group))
-                                                     "failures" (length failures)
+                                     (first (aref failures 0))
+                                     (entry (make-ht "failures" (length failures)
                                                      "object_id" id)))
                                 ;; Keyed by group, and by the failure for a test
                                 ;; with one, so a cut detailed failure reuses it.
                                 (setf (gethash group ids) id
                                       (gethash object ids) id)
+                                (dolist (field '("test_name" "test_id" "package"))
+                                  (let ((value (gethash field first)))
+                                    (when value
+                                      (setf (gethash field entry) (%clip-failure-field value)))))
                                 (multiple-value-bind (source presentp)
-                                    (gethash "source" (aref failures 0))
+                                    (gethash "source" first)
                                   (when presentp
                                     (setf (gethash "source" entry) (%index-source source))))
                                 entry)))
@@ -1074,8 +1075,8 @@ room for their reasons and hints."
                 (let ((table (make-hash-table :test 'equal))
                       (count 0))
                   (dolist (group rest)
-                    ;; One key per test: a second test of one name is told
-                    ;; apart by its file, as %GROUP-FAILURES told them apart.
+                    ;; The qualified key stays unambiguous even when a
+                    ;; namesake is in the index. Bare names retain the file rule.
                     (let ((name (princ-to-string (first group))))
                       (setf (gethash (if (nth-value 1 (gethash name table))
                                          (format nil "~A (~{~A~^, ~})" name (fourth group))
@@ -1094,7 +1095,7 @@ room for their reasons and hints."
                    (t (%clip-failure-field text 4000)))))
       (loop for i from 0 below detailed
             for fail = (aref failures i)
-            do (let* ((raw (list (gethash "test_name" fail)
+            do (let* ((raw (list (or (gethash "test_id" fail) (gethash "test_name" fail))
                                  (gethash "description" fail)
                                  (gethash "form" fail)
                                  (let ((vals (gethash "values" fail)))
@@ -1156,6 +1157,13 @@ as the budget runs out, without copying or encoding the remaining data."
              do (setf left (%test-budget-left item (%test-budget-left key left)))))))
   left)
 
+(defun %copy-observation-counts (from to)
+  "Copy known counts, including zeros, even when a large report needs a handle."
+  (dolist (key '("test_bodies_entered" "assertions_observed" "skips_observed"
+                 "partial_skips" "empty_test_count" "plan_mismatch_count"))
+    (multiple-value-bind (value present-p) (gethash key from)
+      (when present-p (setf (gethash key to) value)))))
+
 (defun %fit-test-report (report summary)
   "Leave room for six-character JSON escapes and the worker envelope.
 If an unusually large capture or source still overflows the budget, keep
@@ -1166,6 +1174,7 @@ the verdict, counts and index, with one handle to the report as built."
                              "content" (text-content
                                         (format nil "~A~%Large report [object-id: ~A]~%"
                                                 (%clip-failure-field summary 4000) id)))))
+        (%copy-observation-counts report small)
         (dolist (field '("verdict" "passed" "failed" "pending" "duration_ms" "framework"
                          "success" "counts_available" "failures_index_rest"))
           (multiple-value-bind (value presentp) (gethash field report)
@@ -1199,7 +1208,9 @@ the verdict, counts and index, with one handle to the report as built."
     ;; would still make the entry too large for the entire array.
     (when (minusp (%test-budget-left copy *test-detail-budget*))
       (let ((source (gethash "source" failure)))
-        (setf (gethash "test_name" copy) (%clip-failure-field (gethash "test_name" failure)))
+        (dolist (field '("test_name" "test_id" "package"))
+          (when (gethash field failure)
+            (setf (gethash field copy) (%clip-failure-field (gethash field failure)))))
         (cond ((stringp source)
                (setf (gethash "source" copy) (%clip-failure-field source)))
               ((%failure-file failure)
@@ -1287,6 +1298,27 @@ Keep the original list for inspection if even one field was shortened."
                         "some fields shortened")
               id))))
 
+(defun %write-test-observations (stream report result)
+  "Show execution and assertion evidence separately from the outcome counts."
+  (%copy-observation-counts result report)
+  (let ((bodies (gethash "test_bodies_entered" result))
+        (checks (gethash "assertions_observed" result))
+        (empty (gethash "empty_tests" result))
+        (mismatches (gethash "plan_mismatches" result)))
+    (when bodies (format stream "Test bodies entered: ~D~%" bodies))
+    (when checks
+      (format stream "Assertions observed: ~D~@[, Skips: ~D~]~@[, Partial skips: ~D~]~%"
+              checks (gethash "skips_observed" result) (gethash "partial_skips" result)))
+    (when (plusp (length empty))
+      (format stream "Completed without assertions or skips (~D): ~{~A~^, ~}~%"
+              (length empty) (coerce (%test-list-preview report "empty_tests" empty) 'list)))
+    (when (plusp (length mismatches))
+      (format stream "Prove plan mismatches (~D):~%" (length mismatches))
+      (loop for item across (%test-list-preview report "plan_mismatches" mismatches)
+            do (format stream "  ~A: planned ~D, observed ~D top-level checks~%"
+                       (gethash "file" item) (gethash "planned" item)
+                       (gethash "observed" item))))))
+
 (defun build-run-tests-response (test-result)
   "Build the standard run-tests response with summary text.
 TEST-RESULT is the hash-table returned by run-tests core.
@@ -1328,12 +1360,14 @@ Raw stdout/stderr are kept in structured fields only (not in content text)."
           (multiple-value-list
            (%run-tests-verdict framework-name passed failed pending failed-tests-vector
                                (and (plusp (length unreached)) unreached)
-                               (and (plusp (length outside)) outside))))
+                               (and (plusp (length outside)) outside)
+                               (gethash "plan_mismatches" test-result))))
          (summary
           (with-output-to-string (s)
             (format s "~A~%" (second verdict-and-headline))
             (format s "Passed: ~D, Failed: ~D~@[, Pending: ~D~]~%" passed
                     failed (when (plusp pending) pending))
+            (%write-test-observations s response test-result)
             (format s "Duration: ~Dms~%" duration)
             (%write-system-source s test-result)
             (fresh-line s)
@@ -1342,7 +1376,7 @@ Raw stdout/stderr are kept in structured fields only (not in content text)."
               (format s "~%Skipped (~D test~:P):~%" (length skips))
               (loop for entry across skipped-tests
                     do (format s "  ~A~@[ (~A)~] — ~{~A~^; ~}~@[ (~D more reason~:P)~]~%"
-                               (gethash "test_name" entry)
+                               (or (gethash "test_id" entry) (gethash "test_name" entry))
                                (let ((status (gethash "status" entry)))
                                  (if (equal status "passed") "passed the rest" status))
                                (coerce (gethash "reasons" entry) 'list)
@@ -1388,7 +1422,7 @@ Raw stdout/stderr are kept in structured fields only (not in content text)."
                 (terpri s)))
             (%test-list-preview response "available_tests" (gethash "available_tests" test-result))
             (dolist (field '("skipped_tests" "unreached_tests" "suites_outside_root"
-                             "warning_records" "available_tests"))
+                             "empty_tests" "plan_mismatches" "warning_records" "available_tests"))
               (%write-test-list-note s response field))
             ;; The fallback's only verdict is what the runner printed, and
             ;; content[].text is all a client shows: without its tail here,

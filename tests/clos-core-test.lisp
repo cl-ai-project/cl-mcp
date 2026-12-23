@@ -199,8 +199,8 @@ repl-eval's compilation unit would otherwise name the file \"repl-eval\"."
 (deftest class-report-reads-a-finalized-class-and-its-initargs
   (testing "a finalized class reports as such and lists its subclasses"
     (%load-fixture)
-    (let* ((shape (find-class (find-symbol "SHAPE" "CL-MCP-CLOS-FIXTURE")))
-           (class (%class "cl-mcp-clos-fixture:shape")))
+    (let ((shape (find-class (find-symbol "SHAPE" "CL-MCP-CLOS-FIXTURE")))
+          (class (%class "cl-mcp-clos-fixture:shape")))
       (ok (eq (sb-mop:class-finalized-p shape) (eq t (gethash "finalized" class))))
       (ok (null (set-exclusive-or '("CL-MCP-CLOS-FIXTURE:CIRCLE" "CL-MCP-CLOS-FIXTURE:SQUARE")
                                   (%strings class "direct_subclasses")

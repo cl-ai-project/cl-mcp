@@ -21,13 +21,14 @@
 
 (in-package #:cl-mcp/src/project-root)
 
-(defparameter *project-root*
+(defvar *project-root*
   (let ((env-root (uiop/os:getenv "MCP_PROJECT_ROOT")))
     (when env-root
       ;; Parse a POSIX path so brackets in a directory name remain literal.
       (uiop:parse-unix-namestring env-root :ensure-directory t)))
   "Absolute pathname of the project root.
-Set via MCP_PROJECT_ROOT environment variable or fs-set-project-root tool.")
+MCP_PROJECT_ROOT supplies the initial default. Reloading a tool provider
+must preserve both explicit root changes and the current request's binding.")
 
 (defun project-root-guidance ()
   "Describe how this request resolves relative paths."

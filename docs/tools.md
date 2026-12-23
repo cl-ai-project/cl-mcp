@@ -1903,8 +1903,9 @@ All supported versions receive a text summary in `content` and the individual re
 at the top level of the tool result.
 
 The verdict and counts reflect the complete run. Both the text and the structured report
-show up to 20 entries each for `skipped_tests`, `unreached_tests`, `suites_outside_root`,
-`warning_records` and `available_tests` (registered names on a failed lookup). Long fields
+show up to 20 entries each for `skipped_tests`, `empty_tests`, `plan_mismatches`,
+`unreached_tests`, `suites_outside_root`, `warning_records` and `available_tests`
+(registered names on a failed lookup). Long fields
 keep their first and last 250 characters, or 500 each for warning messages, with a marker
 when that shortens the text. A skipped test shows up to five reasons and counts the rest in
 `reasons_omitted`. When a list or an entry is shortened, the report adds
@@ -1934,23 +1935,34 @@ Input:
 Output:
 - `verdict` (string): the summary's headline as a value -- `pass`, `fail`, `load-failed`,
   `unresolved`, `timeout`, `no-tests-ran`, `result-unknown`, `all-skipped`, or `pass-incomplete`
-  (`⚠ PASS, BUT ...`: tests that did not run, or suites outside the root suite). Every verdict but `pass`
-  means the run is not a clean pass (a `pass` may still list `skipped_tests`); branch on this
-  rather than on the counts, which read zero/zero for both `no-tests-ran` and `result-unknown`
+  (tests missed, suites outside the root suite, or a Prove plan mismatch).
+  Check the verdict first. A `pass` can still include skips or bodies with no assertions.
+  Both `no-tests-ran` and `result-unknown` give zero passed and zero failed.
 - `summary` (string, `structuredContent` only): the text summary, as in `content`; it holds
   `debug_output`, which `structuredContent` therefore leaves out
-- `passed` (integer): Number of passed tests. Rove and FiveAM count tests, not assertions, and
-  count them the same way whether the whole system or a `test`/`tests` selection ran; prove
-  counts assertions (a prove test file has no named tests)
-- `failed` (integer): Number of failed tests, in the same unit as `passed`
-- `pending` (integer): Number of tests that only skipped and so checked nothing (when reported by the framework).
-  With Rove, a test whose only results are `(skip ...)`, however deep inside `testing` blocks, is pending,
-  not passed, although Rove's own result object calls it passed
-- `skipped_tests` (array, Rove, present when any test skipped): `test_name`, `status` and
-  `reasons` of tests that skipped anything, including one that passed on what it did check,
-  so a skip is never hidden inside a pass. `status` is how the test was counted: `"pending"` (it
-  checked nothing), `"passed"` or `"failed"`; the summary text lists them under `Skipped` as
-  `NAME (pending)`, `NAME (passed the rest)` or `NAME (failed)`
+- `passed` and `failed` count tests for Rove and FiveAM, both for a whole system and for
+  a `test` or `tests` selection. A body that returns normally with no assertions or skips
+  passes and appears in `empty_tests`. An error before the first check fails the test.
+  Prove counts leaf assertions and records a file error as a separate failure.
+- `pending` counts tests whose only results were skips, or skipped leaf assertions in Prove.
+- `test_bodies_entered` counts outer test bodies. Rove's nested `testing` blocks belong
+  to their enclosing test. FiveAM counts dependencies it enters, excluding tests blocked
+  by dependencies and separate runs launched from a test. Prove has no named body count.
+- `assertions_observed` counts passing and failing checks. A skip or an error escaping the
+  body before a check contributes zero. `empty_test_count` and `empty_tests` identify
+  bodies that completed without a check, error or skip, with names like `PKG::GUARDED`.
+- `skips_observed` counts skip results, including FiveAM dependency skips. `partial_skips`
+  counts tests (Prove files) with both checks and skips. `skipped_tests` gives
+  `test_name`, qualified `test_id` for named tests, `status` (`pending`, `passed` or
+  `failed`), `reasons` and `partial` set to true for a partial skip. A failed check
+  still fails the test. A passing check followed by a skip passes with the skip recorded.
+- `plan_mismatch_count` counts numeric Prove plans that differ from the number of
+  top-level checks. Each entry in `plan_mismatches` gives `file`, `planned` and
+  `observed`. Each top-level `plan` starts a new section, even without `finalize`.
+  One file can therefore appear more than once. Checks, failures and skips from
+  all sections contribute to the file's totals. A `subtest` and a skip each count
+  once per top-level result. Diagnostic comments do not count. `(plan nil)` and
+  an unspecified plan impose no constraint. `(plan 0)` requires zero checks.
 - `unreached_tests` (array, Rove or FiveAM whole-system run, present when any) lists
   loaded tests the run missed. An otherwise passing run reports `pass-incomplete`.
   For a package-inferred Rove system such as `app/tests`, the check covers test
@@ -2006,7 +2018,19 @@ Output:
 - `debug_output` (string, present when non-empty): what the tests wrote to
   `cl-mcp/src/test-runner-core:*test-debug-output*`; shown in the summary text too
 
-The summary line in `content[].text` (and `summary`), named by `verdict`, is `✓ PASS`, `✗ FAIL`, `✗ LOAD FAILED`, `✗ UNRESOLVED`, `✗ TIMEOUT`, `⚠ NO TESTS RAN`, `⚠ ALL SKIPPED`, `⚠ RAN, RESULT UNKNOWN`, or, for a Rove or FiveAM run with nothing failed, `⚠ PASS, BUT N TESTS DID NOT RUN` / `⚠ PASS, BUT N SUITES ARE OUTSIDE THE ROOT SUITE` (see `unreached_tests` and `suites_outside_root`). `⚠ ALL SKIPPED` means every test that ran only skipped: nothing was checked, so it is not a pass. `⚠ NO TESTS RAN` means the run completed but executed nothing — a system with no tests, or a selection that matched none. It is not a failure, but it is not a pass either. `⚠ RAN, RESULT UNKNOWN` is the ASDF fallback's: `asdf:test-system` returned without signalling, but it reports no counts, and a runner that reports failures by its return value (prove, `rove:run`) returns normally from a failing suite too. The text shows the last lines of the runner's `stdout` under that headline, since the runner's own summary is the only verdict there is.
+An absent observation count means unknown. For example, the ASDF fallback supplies
+none, and a FiveAM version without a usable body recorder omits both body and empty
+test counts. A measured zero is the integer `0`. A strict client that requires checks
+in every named test can require `verdict` equal to `pass`, a positive
+`assertions_observed`, and both `empty_test_count` and `skips_observed` present and zero.
+
+The summary begins with the verdict. An otherwise passing run with missing tests,
+suites outside the root or a Prove plan mismatch begins with `⚠ PASS, BUT`.
+A mismatch also appears under `Prove plan mismatches` if another verdict takes
+precedence. `⚠ ALL SKIPPED` means every test only skipped. `⚠ NO TESTS RAN`
+means the framework reported no tests. The ASDF fallback gives
+`⚠ RAN, RESULT UNKNOWN` when `asdf:test-system` returns normally. Look at the
+tail of the runner's output under the headline for its verdict.
 
 Prove is supported for prove-asdf test systems (`:defsystem-depends-on ("prove-asdf")` and `(:test-file ...)` components): each test file is run and every assertion counted, a `subtest`'s one by one, with a failure detail per failed assertion (`description`, the tested `form`, `values` got and expected, `reason`). A prove system that runs its tests some other way falls back to ASDF. `test`/`tests` selection is not supported for prove.
 
@@ -2018,7 +2042,40 @@ The text's `Failures:` list, and the index that comes with it, are bounded, so a
 
 A few contrived values still get past these guards, such as a printer recursing inside SBCL's circle detection; see #415.
 
-A field stops at 1,000,000 characters, saying `… [printing stopped at 1000000 characters]`. Rove is run with its `none` reporter, so it builds no summary of its own to print every failing value in (#418). Text the test framework renders itself while the test runs is printed with the settings the test thread has: Rove's default description, FiveAM's reason, and the report prove builds. Such text can still be cut by a `*print-length*` set in `repl-eval`, and with a circular value it can still not end (#415). The first 10 failures are written out with their details, each field (name, description, `Form:`, `Got:`, `Reason`/`Error`, `In:`) longer than 1000 characters cut at its middle -- its first and last 500 kept around `… [N of M chars cut; whole under its object-id] …` -- and a failure with a field cut carries `[object-id: …]` on its first line: that failure, whole. The failures are then grouped by test, in the order the tests first failed, and the first 30 tests are indexed, each with an object-id holding all its failures (the failure itself for a test with one, else a vector of them). Under `N more failures without details, from:` the text lists the indexed tests that have failures past the detailed ones, each with `(K failures in all)` when it has more than one and its `[object-id: …]`; the failures of tests past the index are counted as `... and N more failures from T more tests [object-id: …]`, a table from test name to its failures (a second test of one name keyed `name (file)`). A closing line says to `inspect-object` an id to read them whole. A test's failures come one after another, so consecutive failures of one name are one test whatever source each assertion names; a name met again later is another test when its failures name a different source file, since Rove names a test without its package. `inspect-object` lists 50 entries by default: pass `max_elements` to see more of a large table, and keep `max_depth` low, since every child it shows is registered and a deep look at hundreds of tests can push the run's own ids out of the registry. A run of 10 failures or fewer with nothing cut prints no ids, exactly as before. The ids are the worker's: like any `inspect-object` id they are refused as stale once the worker is replaced, and the oldest are dropped when the worker's object registry (1000 objects, shared with `repl-eval`) fills -- re-run the test to get them again.
+A field stops at 1,000,000 characters, saying `… [printing stopped at 1000000 characters]`. Rove is run with its `none` reporter, so it builds no summary of its own to print every failing value in (#418).
+
+Rove renders failure descriptions on demand. FiveAM formats assertion failures
+and errors that escape a test body. Prove formats reports as it runs the file.
+For these diagnostics, `run-tests` binds `*print-circle*` to true and
+`*print-length*` to nil, so circular values use `#1=` and `#1#` labels and a short
+REPL length limit does not cut the reason.
+
+Test bodies keep their own printer settings, including when they print shared
+structure or compare printed output. FiveAM expands the message formatting in
+`skip` and `pass` into the test body itself. Bind `*print-circle*` to true around
+those forms if their format arguments may contain a cycle.
+
+The first 10 failures include details. Fields over 1000 characters keep their
+first and last 500 characters around `… [N of M chars cut; whole under its object-id] …`.
+A shortened failure has an `[object-id: …]` for the full detail. The first 30 failing
+tests are indexed in the order they first failed. Each index entry has an id for
+the failure itself or, for multiple failures, a vector of all of them.
+
+For Rove and FiveAM, the text uses a qualified name such as `PKG::DUP`. The index
+groups failures by package and test name, even when two tests fail consecutively
+or their assertions use the same helper file. Without a package, consecutive
+failures of the same name stay together across files. A later occurrence of that
+name starts a separate group if the recorded source files differ.
+
+Under `N more failures without details, from:` the summary lists indexed tests with
+additional failures and their ids. Tests past the index share a table under
+`failures_index_rest.object_id`, keyed by qualified name when available. For
+repeated bare names, later keys include the file. Use `inspect-object` to read
+full entries. It shows 50 entries by default. Increase `max_elements` for a larger
+table and keep `max_depth` low to avoid registering hundreds of children.
+A run with at most 10 failures and no shortened fields prints no ids in the text.
+Ids expire when the worker is replaced or the object falls out of its registry
+(1000 objects shared with `repl-eval`). Run the tests again to refresh them.
 
 The failure index and detailed failures use at most 41 objects (30 tests, the rest,
 10 cut failures). The summary of a `LOAD FAILED` report allows 8,000 characters per
@@ -2039,11 +2096,19 @@ or `passed_tests_object_id` to inspect the rest. If the report still risks excee
 the worker line limit, the result keeps the verdict, counts and failure index without
 source paths. Use `report_object_id` for the report before this last reduction.
 
-- `failures_index` (array, when a failing run has failures to index): one entry per failing test, the first 30 in the order they first failed: `test_name`, `failures` (how many of its assertions failed), `object_id` (for `inspect-object`), and `source` when the runner recorded one (Rove). The source's `file` is a filesystem path, relative to the project root when it lies under it and absolute otherwise, as `clgrep-search` writes a match's file, so it can be passed straight to `lisp-read-file`; a file recorded as a relative name (`repl-eval`, for a test defined through `repl-eval`) is not re-rooted, and one that does not read as a namestring is kept as recorded. `failed_tests` and the failures under an `object_id` keep the path as the runner recorded it: for Rove, SBCL's namestring, absolute and escaped for the pathname reader (`a\[1].lisp` for `a[1].lisp`)
-- `failures_index_rest` (object, when more tests failed than the index holds): `failures`, `tests`, and the `object_id` of a table from each of those tests' names to its failures
+- `failures_index` has an entry for each of the first 30 failing tests, with
+  `test_name`, `failures`, `object_id` and, when known, `package`, `test_id` and
+  `source`. A Rove source's `file` is relative to the project root for files inside
+  it and absolute for other files. Pass that path to `lisp-read-file`. Relative
+  names recorded by `repl-eval` remain relative. `failed_tests` and the full
+  details under an id keep the original namestring, including any pathname
+  escapes such as `a\[1].lisp` for `a[1].lisp`.
+- `failures_index_rest` gives `failures`, `tests` and the `object_id` for the table
+  of tests beyond the first 30.
 
 - `failed_tests` (array, when failures exist): Detailed failure information including:
-  - `test_name`: Name of the failing test
+  - `test_name` keeps the original bare name.
+  - `package` and `test_id` give the package and qualified name for a named test.
   - `description`: Rove — the assertion's description; FiveAM — the test's docstring
   - `form`: The failing assertion form. Rove and FiveAM print it as the test's own
     package reads it (a test's local is `H`, not `MY-APP/TESTS/FOO::H`); prove prints
@@ -2084,8 +2149,10 @@ Notes:
   removed component no longer run merely because they share a package with current tests.
   A sibling system that still uses the component keeps its registrations.
   When two packages in separate files use the same symbol as a test name, a
-  whole run executes each package's test body. Keep suites in separate files
-  because Rove's file index can identify only one package per file.
+  whole run executes each package's test body. The defining suite's package
+  qualifies each `test_id`, including for imported symbols. Pass that ID to
+  `test` or `tests` to select the corresponding body. Keep suites in separate
+  files because Rove's file index can identify only one package per file.
 - If the implementation and tests have separate primary names, such as `app` and
   `app-tests`, the runner also checks local dependencies for edits within the same
   second as compilation. It leaves external and vendored caches alone. To explicitly
