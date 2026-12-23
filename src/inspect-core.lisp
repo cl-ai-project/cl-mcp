@@ -64,11 +64,10 @@ range, or anything that is not a number, string, character or symbol."
   (active (make-hash-table :test #'eq))
   (id-limit-p nil))
 
+;;; DEFSTRUCT has no per-slot docstring syntax. Document the readers.
 (setf (documentation 'inspection-id-for 'function)
-      "The id allocator shared by all previews in this response.")
-
-;; DEFSTRUCT has no per-slot docstring syntax. Document the readers.
-(setf (documentation 'inspection-max-depth 'function)
+      "The id allocator shared by all previews in this response."
+      (documentation 'inspection-max-depth 'function)
       "Depth at which a new child becomes an object reference."
       (documentation 'inspection-max-elements 'function)
       "Maximum number of elements or entries per collection."

@@ -169,18 +169,22 @@ found, and why not when it was not:
             (values object t nil)
             (values nil nil :evicted))))))
 
-(defun %publish-inspection (registry generation entries)
-  "Install ENTRIES in reverse discovery order so the roots survive longest.
-Only the caller's original root can already be in the FIFO. Return NIL
-if a clear invalidated this entire batch."
-  (or (null entries)
+(defun %make-inspection-publisher (registry generation entries)
+  "Return a one-shot function installing ENTRIES in reverse discovery order.
+Only the original root can already be in the FIFO. Move it to the newest
+position so a follow-up request can still use the continuation."
+  (let ((pending t))
+    (lambda ()
       (bt:with-lock-held ((object-registry-lock registry))
-        (when (equal generation (object-registry-generation registry))
-          (loop for (number . object) in entries
-                do (if (gethash number (object-registry-storage registry))
-                       (%refresh-entry registry number)
-                       (%store-object registry number object)))
-          t))))
+        (when pending
+          (setf pending nil)
+          (let ((batch (shiftf entries nil)))
+            (when (or (null batch) (equal generation (object-registry-generation registry)))
+              (loop for (number . object) in batch
+                    do (if (gethash number (object-registry-storage registry))
+                           (%refresh-entry registry number)
+                           (%store-object registry number object)))
+              t)))))))
 
 (defun call-with-inspection-ids (function &key (root-id nil root-p) defer)
   "Call FUNCTION with a bounded id allocator for one response.
@@ -192,7 +196,7 @@ Reserve numbers while walking, then publish the whole response together.
 No lock spans a user printer or accessor, and registrations they perform
 cannot evict the handles about to be returned. With DEFER, return a
 one-shot publisher as a second value for the caller to run after unwind.
-The publisher returns NIL when a registry clear invalidated those ids."
+The publisher returns NIL after a registry clear or on a repeated call."
   (let ((registry *object-registry*)
         (ids (make-hash-table :test #'eq))
         (entries nil)
@@ -215,9 +219,9 @@ The publisher returns NIL when a registry clear invalidated those ids."
                      (push (cons number object) entries)
                      (setf (gethash object ids) (%handle generation number)))))))
       (let ((result (if root-p (funcall function #'id-for root) (funcall function #'id-for))))
-        (flet ((publish () (%publish-inspection registry generation entries)))
-          (cond (defer (values result #'publish))
-                ((publish) result)
+        (let ((publish (%make-inspection-publisher registry generation entries)))
+          (cond (defer (values result publish))
+                ((funcall publish) result)
                 (t (error "The object registry was cleared during inspection."))))))))
 
 (defun clear-registry (&optional (registry *object-registry*))

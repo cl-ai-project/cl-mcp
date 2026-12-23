@@ -140,6 +140,17 @@
     (ok (eq :stale (nth-value 2 (lookup-object id))))
     (ok (eq :stale (nth-value 2 (lookup-object child))))))
 
+(deftest a-deferred-inspection-cannot-restore-an-evicted-id
+  (let ((cl-mcp/src/object-registry:*object-registry* (make-object-registry)))
+    (multiple-value-bind (id publish)
+        (call-with-inspection-ids (lambda (id-for) (funcall id-for (list :first))) :defer t)
+      (ok (funcall publish))
+      (ok (equal (lookup-object id) '(:first)))
+      (loop repeat +max-registry-size+ do (register-object (list :other)))
+      (ok (eq :evicted (nth-value 2 (lookup-object id))))
+      (ok (not (funcall publish)))
+      (ok (eq :evicted (nth-value 2 (lookup-object id)))))))
+
 ;;; Test ID uniqueness
 
 (deftest ids-are-unique
