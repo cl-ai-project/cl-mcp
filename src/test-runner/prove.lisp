@@ -4,6 +4,8 @@
 
 (defpackage #:cl-mcp/src/test-runner/prove
   (:use #:cl)
+  (:import-from #:cl-mcp/src/tools/helpers
+                #:make-ht)
   (:import-from #:cl-mcp/src/log
                 #:log-event)
   (:import-from #:cl-mcp/src/utils/bounded-stream
@@ -15,7 +17,9 @@
                 #:%make-capture-stream
                 #:*test-debug-output*
                 #:make-failure-detail
-                #:make-test-result)
+                #:make-test-observations
+                #:make-test-result
+                #:record-test-observations)
   (:import-from #:cl-mcp/src/test-runner/protocol
                 #:backend-run-system)
   (:import-from #:cl-mcp/src/test-runner/asdf-fallback
@@ -94,6 +98,25 @@ the test file FILE-NAME."
                  (format nil "got ~A, expected ~:[~;not ~]~A"
                          (%source-text got) notp (%source-text expected))))))
 
+(defun %prove-plan-mismatch (suite file)
+  "Return the mismatch, if any, and whether the file's plan could be checked.
+TEST-COUNT counts a SUBTEST once and ignores diagnostic reports. A NIL or
+unspecified plan imposes no constraint. Missing counters are unknown."
+  (flet ((read-counter (name)
+           (let ((reader (%prove-symbol "PROVE.SUITE" name)))
+             (if (and reader (fboundp reader))
+                 (handler-case (funcall reader suite)
+                   (unbound-slot () :unavailable))
+                 :unavailable))))
+    (let ((plan (read-counter "SUITE-PLAN")))
+      (cond ((member plan '(nil :unspecified)) (values nil t))
+            ((integerp plan)
+             (let ((count (read-counter "TEST-COUNT")))
+               (when (integerp count)
+                 (values (unless (= plan count)
+                           (make-ht "file" file "planned" plan "observed" count))
+                         t))))))))
+
 (defun run-prove-tests (system-name)
   "Run SYSTEM-NAME's prove test files and return structured results: one count
 per assertion, SUBTESTs expanded, and a failure detail for each failed one.
@@ -117,10 +140,18 @@ system -- a system that runs prove some other way from its test-op."
           (debug-stream (%make-capture-stream))
           (start-time (get-internal-real-time))
           (passed 0) (failed 0) (pending 0)
+          (observations (make-test-observations :bodies nil))
+          (plans-known-p t)
+          (mismatches '())
           (failures '()))
       (dolist (file files)
         (let ((suite (make-instance suite-class))
-              (file-name (file-namestring (asdf:component-pathname file))))
+              (file-name (enough-namestring
+                          (asdf:component-pathname file)
+                          (asdf:system-source-directory (asdf:component-system file))))
+              (failed-before failed)
+              (checks 0)
+              (reasons nil))
           (handler-case
               (progv (list suite-var output-var)
                   (list suite output)
@@ -154,20 +185,33 @@ system -- a system that runs prove some other way from its test-op."
                                      (or (ignore-errors (princ-to-string c))
                                          "(unprintable)")))
                     failures)))
+          (multiple-value-bind (mismatch known-p) (%prove-plan-mismatch suite file-name)
+            (unless known-p (setf plans-known-p nil))
+            (when mismatch (push mismatch mismatches)))
           (loop for report in (%prove-leaf-reports (funcall reports-fn suite))
                 for index from 1
                 do (case (%prove-report-kind report)
-                     (:passed (incf passed))
-                     (:skipped (incf pending))
+                     (:passed (incf passed) (incf checks))
+                     (:skipped
+                      (incf pending)
+                      (push (or (%prove-slot report "DESCRIPTION") "(no reason given)")
+                            reasons))
                      (:failed
                       (incf failed)
-                      (push (%prove-failure-detail report file-name index) failures))))))
+                      (incf checks)
+                      (push (%prove-failure-detail report file-name index) failures))))
+          (record-test-observations observations file-name checks (nreverse reasons)
+                                    (> failed failed-before))))
       (let ((ht (make-test-result
                  :passed passed :failed failed :pending pending
                  :failed-tests (nreverse failures)
-                 :framework :prove
+                 :framework :prove :observations observations
                  :duration (round (* 1000 (/ (- (get-internal-real-time) start-time)
                                              internal-time-units-per-second))))))
+        (when plans-known-p
+          (setf (gethash "plan_mismatch_count" ht) (length mismatches)))
+        (when mismatches
+          (setf (gethash "plan_mismatches" ht) (coerce (nreverse mismatches) 'vector)))
         (let ((stdout (bounded-output-string output))
               (stderr (bounded-output-string error-output))
               (debug-output (bounded-output-string debug-stream)))

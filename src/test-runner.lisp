@@ -127,26 +127,27 @@ Returns:
   by a line counting the rest.  It leaves out failed_tests, whatever
   the verdict, and passed_tests: failures_index stands for the first (a load,
   resolution or timeout report, which has none, appears in summary)
-- skipped_tests, unreached_tests, suites_outside_root, warning_records and
-  available_tests (names on failed lookup) show up to 20 entries each. Long
+- skipped_tests, empty_tests, plan_mismatches, unreached_tests, suites_outside_root,
+  warning_records and available_tests show up to 20 entries each. Long
   fields keep both ends. When shortened, <field>_omitted counts hidden entries
   and <field>_object_id gives inspect-object the complete list. The verdict
   and counts refer to the entire run
 - verdict (string) -- the headline as a value: pass, fail, load-failed,
   unresolved, timeout, no-tests-ran, result-unknown (the ASDF fallback, which
   counts nothing: read the stdout tail at the end of the summary), all-skipped,
-  or pass-incomplete (tests that did not run, or suites outside the root
-  suite).  Every verdict but pass means the run is not a clean pass; a pass
-  may still list skipped_tests
-- passed (integer) -- tests, not assertions (Rove and FiveAM, whether the whole
-  system or a test/tests selection ran); prove counts assertions
-- failed (integer) -- same unit as passed
-- pending (integer) -- tests that only skipped, so checked nothing (Rove: a
-  test whose only results are (skip ...), however deep in testing blocks)
-- skipped_tests (array, Rove, present when any test skipped) -- test_name and
-  up to five reasons per test (reasons_omitted counts the rest), including
-  tests that passed the rest. Also listed under 'Skipped' in the summary. When
-  every test only skipped, the summary says ALL SKIPPED, not PASS
+  or pass-incomplete (tests missed, suites outside the root, Prove plan mismatch).
+  A pass may include skipped or empty tests
+- passed and failed count tests for Rove and FiveAM, leaf checks for Prove.
+  pending counts tests that only skipped, or skipped checks in Prove
+- test_bodies_entered counts outer Rove and FiveAM bodies. assertions_observed
+  counts passing and failing checks. An absent count is unknown, zero is measured.
+  empty_test_count and empty_tests list successful bodies without checks or skips
+- skips_observed counts skip results. partial_skips counts tests or Prove files
+  with both skips and checks. skipped_tests includes test_name, test_id for
+  named tests, status, partial when true and up to five reasons per entry
+  (reasons_omitted counts the rest)
+- plan_mismatch_count and plan_mismatches give Prove files whose planned and
+  observed top-level counts differ. Each subtest counts once toward the plan
 - unreached_tests (array, whole-system runs, present when any) -- for Rove,
   loaded tests under a package-inferred test system that did not run. Register
   each child directly in the system's :depends-on. An otherwise passing run

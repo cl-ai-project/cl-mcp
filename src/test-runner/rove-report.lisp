@@ -4,15 +4,14 @@
 
 (defpackage #:cl-mcp/src/test-runner/rove-report
   (:use #:cl)
-  (:import-from #:cl-mcp/src/tools/helpers
-                #:make-ht)
   (:import-from #:cl-mcp/src/utils/paths
                 #:normalize-path-for-display)
   (:import-from #:cl-mcp/src/test-runner/printing
                 #:%printed)
   (:import-from #:cl-mcp/src/test-runner/result
                 #:%test-name-package
-                #:make-failure-detail)
+                #:make-failure-detail
+                #:record-test-observations)
   (:export #:%rove-count-tests
            #:%rove-extract-assertions
            #:%rove-extract-selected-failures
@@ -102,6 +101,10 @@ test.  NIL when no frame of the test's code is above it, or dissect is absent."
                                                    (ignore-errors (namestring file))))
                                      line)))))))))))
 
+(defun %rove-signalled-p (form reason)
+  "Recognize Rove's placeholder for an error escaping the body."
+  (and (eq form t) (typep reason 'condition)))
+
 (defun %rove-failure-detail (assertion package)
   "Return the failure detail for ASSERTION, a Rove FAILED-ASSERTION of a test
 written in PACKAGE (MAKE-FAILURE-DETAIL).  An error escaping the test body is
@@ -111,7 +114,7 @@ A form that is NIL is shown as NIL, not left out as if unknown."
   (let* ((pkg (find-package :rove/core/result))
          (form (funcall (fdefinition (find-symbol "ASSERTION-FORM" pkg)) assertion))
          (reason (funcall (fdefinition (find-symbol "ASSERTION-REASON" pkg)) assertion))
-         (signalled (and (typep reason 'condition) (eq form t)))
+         (signalled (%rove-signalled-p form reason))
          (detail (make-failure-detail
                   :form (and (not signalled) form)
                   ;; With the silent reporter, Rove builds the default description
@@ -208,68 +211,47 @@ need not be loaded when this file is compiled."
     (append (children "PASSED-TESTS") (children "FAILED-TESTS") (children "PENDING-TESTS"))))
 
 (defun %rove-tally (node)
-  "Return (values CHECKS SKIP-REASONS FAILURES) over NODE, a Rove test result,
-and every test nested in it however deep: the passed assertions, the
-descriptions of the skips (pending assertions) and the failed assertions or
-nested tests.
-
-Rove records (SKIP ...) as a pending assertion and still makes the test that
-holds only skips a PASSED-TEST, so the node's class cannot tell a test that
-checked something from one that checked nothing."
+  "Return the count of observed assertions, skip reasons and failure flag.
+Count leaves below TESTING blocks. Rove represents an escaping error as a
+failed assertion with a placeholder form, even if no check was reached."
   (let ((test-class (%rove-result-symbol "TEST"))
         (pending-class (%rove-result-symbol "PENDING"))
         (failed-class (%rove-result-symbol "FAILED"))
         (description (fdefinition (%rove-result-symbol "ASSERTION-DESCRIPTION")))
         (checks 0)
         (reasons '())
-        (failures 0))
-    (labels ((walk (node)
-               (dolist (child (%rove-node-children node))
-                 (cond ((typep child test-class)
-                        (when (typep child failed-class) (incf failures))
-                        (walk child))
-                       ((typep child pending-class)
-                        (push (let ((text (ignore-errors (funcall description child))))
-                                (if (stringp text) text "(no reason given)"))
-                              reasons))
-                       ((typep child failed-class) (incf failures))
-                       (t (incf checks))))))
+        (failed-p nil))
+    (labels ((walk (child)
+               (when (typep child failed-class) (setf failed-p t))
+               (cond ((typep child test-class)
+                      (mapc #'walk (%rove-node-children child)))
+                     ((typep child pending-class)
+                      (push (let ((text (ignore-errors (funcall description child))))
+                              (if (stringp text) text "(no reason given)"))
+                            reasons))
+                     ((and (typep child failed-class)
+                           (%rove-signalled-p
+                            (uiop:symbol-call :rove/core/result :assertion-form child)
+                            (uiop:symbol-call :rove/core/result :assertion-reason child))))
+                     (t (incf checks)))))
       (walk node))
-    (values checks (nreverse reasons) failures)))
+    (values checks (nreverse reasons) failed-p)))
 
-(defun %rove-count-tests (entries)
-  "Count ENTRIES, the results Rove kept for a run's tests, one per test.
-Returns (values PASSED FAILED PENDING SKIPPED).
-
-A test fails when it or anything nested in it failed.  A test whose only
-results are skips, however deep in TESTING blocks, is PENDING: it checked
-nothing, and a pass would say it had.  Every other test passed.  SKIPPED holds
-one entry per test that skipped anything -- those counted as pending, and
-those that passed or failed but left part unchecked -- as a hash-table with
-test_name, status (\"pending\", \"passed\" or \"failed\", as counted) and reasons,
-so a skip is never lost inside a pass.  An entry that is not a
-test result (an assertion Rove left at the top) counts by its own class."
+(defun %rove-count-tests (entries observations)
+  "Count outcomes once per top-level test and add its checks to OBSERVATIONS.
+A test that only skipped is pending even though Rove marks it passed."
   (let ((test-class (%rove-result-symbol "TEST"))
-        (failed-class (%rove-result-symbol "FAILED"))
-        (pending-class (%rove-result-symbol "PENDING"))
         (test-name (fdefinition (%rove-result-symbol "TEST-NAME")))
-        (passed 0) (failed 0) (pending 0) (skipped '()))
+        (passed 0) (failed 0) (pending 0))
     (dolist (entry entries)
-      (if (typep entry test-class)
-          (multiple-value-bind (checks reasons failures) (%rove-tally entry)
-            (let ((status (cond ((or (typep entry failed-class) (plusp failures))
-                                 (incf failed) "failed")
-                                ((and reasons (zerop checks)) (incf pending) "pending")
-                                (t (incf passed) "passed"))))
-              (when reasons
-                (push (make-ht "test_name" (princ-to-string (%safe-test-name test-name entry))
-                               "status" status
-                               "reasons" (coerce reasons 'vector))
-                      skipped))))
-          (cond ((typep entry failed-class) (incf failed))
-                ((typep entry pending-class) (incf pending))
-                (t (incf passed)))))
-    (values passed failed pending (nreverse skipped))))
+      (multiple-value-bind (checks reasons failed-p) (%rove-tally entry)
+        (ecase (record-test-observations
+                observations (%safe-test-name test-name entry) checks reasons failed-p
+                :entries (if (typep entry test-class) 1 0))
+          (:passed (incf passed))
+          (:failed (incf failed))
+          (:pending (incf pending)))))
+    (values passed failed pending)))
 
 (defun %rove-extract-selected-failures (results)
   "Extract failure details from selected test RESULTS returned by rove:run-tests.

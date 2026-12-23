@@ -25,6 +25,7 @@
                 #:%test-name-package
                 #:*test-debug-output*
                 #:make-failure-detail
+                #:make-test-observations
                 #:make-test-result
                 #:test-resolution-error)
   (:import-from #:cl-mcp/src/test-runner/protocol
@@ -206,6 +207,7 @@ without testing wrappers crash Rove's internals with NO-APPLICABLE-METHOD)."
          (stdout-stream (%make-capture-stream))
          (stderr-stream (%make-capture-stream))
          (debug-stream (%make-capture-stream))
+         (observations (make-test-observations))
          successp
          results
          rove-error)
@@ -245,11 +247,11 @@ without testing wrappers crash Rove's internals with NO-APPLICABLE-METHOD)."
           ;; Normal path: RESULTS holds one node per selected test, counted as
           ;; the whole-system run in RUN-ROVE-TESTS counts them
           ;; (%ROVE-COUNT-TESTS).
-          (multiple-value-bind (passed failed pending skipped)
-              (%rove-count-tests results)
+          (multiple-value-bind (passed failed pending)
+              (%rove-count-tests results observations)
             (let ((ht (make-test-result
                        :passed passed :failed failed :pending pending
-                       :skipped-tests skipped
+                       :observations observations
                        :failed-tests
                        (when (plusp failed)
                          (%rove-extract-selected-failures results))
@@ -538,10 +540,11 @@ detects test sub-systems from ASDF dependencies and runs each individually."
      (error (c) (setf rove-error (princ-to-string c))
             (log-event :error "test.runner" "message" "rove:run crashed"
                        "error" rove-error)))
-    (flet ((build-report (passed failed pending skipped failures)
+    (flet ((build-report (passed failed pending observations failures)
              (let ((report (make-test-result
                             :passed passed :failed failed :pending pending
-                            :skipped-tests skipped :failed-tests failures :framework :rove
+                            :observations observations :failed-tests failures
+                            :framework :rove
                             :duration (round (* 1000 (- (get-internal-real-time) start-time))
                                              internal-time-units-per-second))))
                (loop for stream in (list stdout-stream stderr-stream debug-stream)
@@ -559,12 +562,12 @@ detects test sub-systems from ASDF dependencies and runs each individually."
                 (passed 0)
                 (failed 0)
                 (pending 0)
-                (skipped '())
+                (observations (make-test-observations))
                 (failure-details nil))
             (labels
                 ((%extract-suites (suites)
                    "Extract counts and failure details from SUITES into
-the surrounding passed/failed/pending/skipped/failure-details bindings."
+the surrounding counters, observations and failure details."
                    (dolist (suite-result suites)
                      ;; Each package's results are its tests, counted as a
                      ;; selected run counts them (%ROVE-COUNT-TESTS).
@@ -576,11 +579,10 @@ the surrounding passed/failed/pending/skipped/failure-details bindings."
                                             (funcall pending-tests-fn pkg-result))))
                          (dolist (node tests)
                            (setf (gethash (%safe-test-name test-name-fn node) ran) t))
-                         (multiple-value-bind (p f s skips) (%rove-count-tests tests)
+                         (multiple-value-bind (p f s) (%rove-count-tests tests observations)
                            (incf passed p)
                            (incf failed f)
-                           (incf pending s)
-                           (setf skipped (append skipped skips)))))
+                           (incf pending s))))
                      (dolist
                          (pkg-result
                           (append (funcall passed-tests-fn suite-result)
@@ -649,7 +651,7 @@ the surrounding passed/failed/pending/skipped/failure-details bindings."
                           (%extract-suites
                            (symbol-value last-report-sym)))))))))
             (%note-unreached-rove-tests
-             (build-report passed failed pending skipped (nreverse failure-details))
+             (build-report passed failed pending observations (nreverse failure-details))
              system-name pkgs-var ran))))))
 
 (defun %select-rove-tests (system-name test tests)

@@ -15,7 +15,9 @@
                 #:%test-name-package
                 #:*test-debug-output*
                 #:make-failure-detail
+                #:make-test-observations
                 #:make-test-result
+                #:record-test-observations
                 #:test-resolution-error)
   (:import-from #:cl-mcp/src/test-runner/protocol
                 #:%qualified-test-name
@@ -105,50 +107,48 @@ Uses dynamic symbol resolution so FiveAM is an optional dependency."
     (when (and slot-sym result)
       (ignore-errors (slot-value result slot-sym)))))
 
-(defun %fiveam-extract-results (results-list)
-  "Extract per-test counts and failure details from a list of FiveAM results.
-Returns (values passed failed pending failure-details).
-
-FiveAM produces one result object per assertion (IS check), so results are
-grouped back by their owning test-case to count per test, matching the Rove
-backend's semantics: a test with several passing assertions counts as one
-PASS, a test with any failing assertion counts as one FAIL, and a skipped
-test counts as one PENDING.  FAILURE-DETAILS keeps one entry per failing
-assertion (each carrying its owning test name), like the Rove path.
-Uses dynamic type checks so FiveAM is an optional dependency."
-  (let ((test-failure-class (and (find-package :fiveam)
-                                 (find-class (find-symbol "TEST-FAILURE" :fiveam) nil)))
-        (test-skipped-class (and (find-package :fiveam)
-                                 (find-class (find-symbol "TEST-SKIPPED" :fiveam) nil)))
+(defun %fiveam-extract-results (results started recorded-p)
+  "Group FiveAM assertion results by test, including bodies with no results.
+STARTED also contains the names of nested runs, with zero outer entries.
+If the recorder is unavailable, keep the check counts but omit body counts."
+  (let ((failure-class (%fiveam-symbol "TEST-FAILURE"))
+        (error-class (%fiveam-symbol "UNEXPECTED-TEST-FAILURE"))
+        (skip-class (%fiveam-symbol "TEST-SKIPPED"))
+        (name-slot (%fiveam-symbol "NAME"))
+        (reason-slot (%fiveam-symbol "REASON"))
         (groups (make-hash-table :test 'eq))
+        (observations (make-test-observations :bodies (and recorded-p 0)))
         (order nil)
         (passed 0) (failed 0) (pending 0) (failure-details nil))
-    ;; Group assertion results by their owning test-case, preserving the
-    ;; order in which each test first appears.
-    (dolist (result results-list)
-      (let ((test-case (%fiveam-result-test-case result)))
-        (unless (nth-value 1 (gethash test-case groups))
-          (push test-case order))
-        (push result (gethash test-case groups))))
-    ;; Classify each test by the strongest outcome among its assertions:
-    ;; any failure -> FAIL, else any skip -> PENDING, else PASS.
-    (dolist (test-case (nreverse order))
-      (let* ((test-results (nreverse (gethash test-case groups)))
-             (failures (remove-if-not
-                        (lambda (r)
-                          (and test-failure-class (typep r test-failure-class)))
-                        test-results))
-             (skipped (and test-skipped-class
-                           (some (lambda (r) (typep r test-skipped-class))
-                                 test-results))))
-        (cond
-          (failures
-           (incf failed)
-           (dolist (r failures)
-             (push (%fiveam-extract-failure-detail r) failure-details)))
-          (skipped (incf pending))
-          (t (incf passed)))))
-    (values passed failed pending (nreverse failure-details))))
+    (dolist (result results)
+      (let* ((test (%fiveam-result-test-case result))
+             (name (and test (slot-value test name-slot))))
+        (unless (gethash name groups) (push name order))
+        (push result (gethash name groups))))
+    ;; FiveAM leaves no result for a body that only returns normally.
+    (when recorded-p
+      (maphash (lambda (name count)
+                 (when (and (plusp count) (null (gethash name groups)))
+                   (push name order)))
+               started))
+    (dolist (name (nreverse order))
+      (let ((checks 0) (reasons nil) (failed-p nil))
+        (dolist (result (reverse (gethash name groups)))
+          (cond ((typep result skip-class)
+                 (let ((reason (slot-value result reason-slot)))
+                   (push (if (stringp reason) reason (%printed reason :escape nil)) reasons)))
+                ((typep result failure-class)
+                 (setf failed-p t)
+                 (unless (typep result error-class) (incf checks))
+                 (push (%fiveam-extract-failure-detail result) failure-details))
+                (t (incf checks))))
+        (ecase (record-test-observations
+                observations (or name "<unknown>") checks (nreverse reasons) failed-p
+                :entries (gethash name started 0))
+          (:passed (incf passed))
+          (:failed (incf failed))
+          (:pending (incf pending)))))
+    (values passed failed pending (nreverse failure-details) observations)))
 
 (defun %name-matches-candidate-p (name candidate)
   "Return true when NAME is CANDIDATE or a namespace *below* it.
@@ -341,34 +341,42 @@ an (or a b) may never need it -- and is left to what the run recorded."
 
 (defvar *fiveam-started-tests* nil
   "While RUN-TESTS runs FiveAM, an EQ hash table whose keys are the names of the
-tests FiveAM started (%ENSURE-FIVEAM-START-RECORDER); NIL otherwise.")
+tests FiveAM started and whose values count outer body entries. NIL otherwise.")
+
+(defvar *fiveam-start-method* nil
+  "The recorder we installed. A different existing :BEFORE method is left alone.")
 
 (defun %ensure-fiveam-start-recorder ()
-  "Give FiveAM's RUN-TEST-LAMBDA, which runs one test's body, a :BEFORE method on
-TEST-CASE that records the test's name in *FIVEAM-STARTED-TESTS* while that is a
-table, unless there is one.  Neither a test's status nor its results keep that it
-ran: a fiveam:run inside a later test resets every status, and a test with no
-assertions leaves no result.  Outside RUN-TESTS the method does nothing.  Built
-with the MOP rather than DEFMETHOD, since FiveAM is loaded only at run time."
+  "Return the recorder on FiveAM's RUN-TEST-LAMBDA, installing it if possible.
+A resultless body leaves no record and a nested RUN resets every status.
+Before each body, record its name for reachability, counting outer entries
+only. A nested RUN has its caller's CURRENT-TEST bound, and reports its own
+checks separately. Use the MOP since FiveAM is loaded only at run time."
   (let* ((gf-name (%fiveam-symbol "RUN-TEST-LAMBDA"))
          (class-name (%fiveam-symbol "TEST-CASE"))
          (name-slot (%fiveam-symbol "NAME"))
+         (current (%fiveam-symbol "CURRENT-TEST"))
          (gf (and gf-name (fboundp gf-name) (fdefinition gf-name)))
          (class (and class-name (find-class class-name nil))))
-    (when (and (typep gf 'generic-function) class name-slot
-               (null (find-method gf '(:before) (list class) nil)))
-      (add-method gf (make-instance
+    (when (and (typep gf 'generic-function) class name-slot current)
+      (let ((method (find-method gf '(:before) (list class) nil)))
+        (cond (method (and (eq method *fiveam-start-method*) method))
+              (t
+               (setf method
+                     (make-instance
                       'standard-method
                       :qualifiers '(:before)
                       :specializers (list class)
                       :lambda-list '(test)
                       :function (lambda (arguments next-methods)
                                   (declare (ignore next-methods))
-                                  (let ((table *fiveam-started-tests*)
-                                        (name (ignore-errors
-                                               (slot-value (first arguments) name-slot))))
-                                    (when (and table name)
-                                      (setf (gethash name table) t)))))))))
+                                  (when *fiveam-started-tests*
+                                    (let ((name (slot-value (first arguments) name-slot)))
+                                      (incf (gethash name *fiveam-started-tests* 0)
+                                            (if (and (boundp current) (symbol-value current))
+                                                0 1)))))))
+               (add-method gf method)
+               (setf *fiveam-start-method* method)))))))
 
 (defun %fiveam-ran-test-names ()
   "Return the names of the FiveAM tests the last fiveam:run reached: those it ran,
@@ -618,15 +626,13 @@ Both are lists of qualified names; OUTSIDE is NIL when no root suite is found."
                          #'string<))))))
 
 (defun %with-fiveam-variables (fn)
-  "Bind FiveAM special variables for output suppression and call FN.
-Uses dynamic symbol resolution so FiveAM is an optional dependency."
-  (let* ((fiveam-pkg (find-package :fiveam))
-         (print-names-var (and fiveam-pkg
-                                (find-symbol "*PRINT-NAMES*" fiveam-pkg)))
-         (test-dribble-var (and fiveam-pkg
-                                 (find-symbol "*TEST-DRIBBLE*" fiveam-pkg))))
-    (progv (list print-names-var test-dribble-var)
-        (list nil (make-broadcast-stream))
+  "Call FN in a fresh FiveAM run, suppressing its output.
+Clear the caller's CURRENT-TEST so the recorder sees the outer run even
+when another FiveAM test calls RUN-TESTS."
+  (let ((current (%fiveam-symbol "CURRENT-TEST")))
+    (progv (list* (%fiveam-symbol "*PRINT-NAMES*") (%fiveam-symbol "*TEST-DRIBBLE*")
+                  (when current (list current)))
+        (list nil (make-broadcast-stream) nil)
       ;; PROCESS-FAILURE formats the reason before it signals or records it.
       ;; Keep these bindings local to the run, including selected tests.
       (let ((*print-circle* t)
@@ -673,11 +679,9 @@ invisible to it.  The Rove backend has the same property."
         (stderr-stream (%make-capture-stream))
         (debug-stream (%make-capture-stream))
         (started (make-hash-table :test 'eq))
+        (recorder (ignore-errors (%ensure-fiveam-start-recorder)))
         all-results
         ran-names)
-    ;; A check on top of the run: without the recorder, the statuses and the
-    ;; results still say most of what ran.
-    (ignore-errors (%ensure-fiveam-start-recorder))
     (flet ((duration-ms ()
              (round (* 1000 (/ (- (get-internal-real-time) start-time)
                                internal-time-units-per-second))))
@@ -714,13 +718,13 @@ invisible to it.  The Rove backend has the same property."
                       crash-test-names)
               :framework :fiveam :duration (duration-ms))
              (stdout) (stderr) (debug-output)))))
-      (multiple-value-bind (passed failed pending failure-details)
-          (%fiveam-extract-results all-results)
+      (multiple-value-bind (passed failed pending failure-details observations)
+          (%fiveam-extract-results all-results started recorder)
         (values
          (%fiveam-attach-output
           (make-test-result
            :passed passed :failed failed :pending pending
-           :failed-tests failure-details
+           :failed-tests failure-details :observations observations
            :framework :fiveam :duration (duration-ms))
           (stdout) (stderr) (debug-output))
          (union ran-names (loop for name being the hash-keys of started collect name))

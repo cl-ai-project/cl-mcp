@@ -28,6 +28,9 @@
            #:make-load-failure-result
            #:make-resolution-failure-result
            #:make-test-result
+           #:%test-id
+           #:make-test-observations
+           #:record-test-observations
            #:make-timeout-result
            #:test-resolution-error
            #:test-system-compile-failed
@@ -65,8 +68,65 @@ text is the head of the output, and a runner prints its verdict last."
 ;;; Unified Result Format
 ;;; ---------------------------------------------------------------------------
 
+(defun %test-id (name &optional (package (and (symbolp name) (symbol-package name))))
+  "Return NAME as PACKAGE::NAME or :NAME. Keep names without a package as text."
+  (let ((text (if (symbolp name) (symbol-name name) (princ-to-string name))))
+    (cond ((null package) text)
+          ((eq package (find-package '#:keyword)) (format nil ":~A" text))
+          (t (format nil "~A::~A" (package-name package) text)))))
+
+(defstruct test-observations
+  "Evidence from a completed run. NIL bodies means body entry cannot be observed."
+  (bodies 0)
+  (assertions 0)
+  (skips 0)
+  (partial 0)
+  (empty nil)
+  (skipped nil))
+
+(defun record-test-observations (observations name checks reasons failed-p &key (entries 1))
+  "Record one named test or Prove file and return :PASSED, :FAILED or :PENDING.
+CHECKS counts passed and failed assertions. An error can fail a test before
+any check. ENTRIES excludes dependency skips and bare assertions."
+  (let ((status (cond (failed-p :failed)
+                      ((and reasons (zerop checks)) :pending)
+                      (t :passed))))
+    (incf (test-observations-assertions observations) checks)
+    (when (test-observations-bodies observations)
+      (incf (test-observations-bodies observations) entries)
+      (when (and (plusp entries) (zerop checks) (null reasons) (not failed-p))
+        (push (%test-id name) (test-observations-empty observations))))
+    (when reasons
+      (let ((skip (make-ht "test_name" (princ-to-string name)
+                           "status" (string-downcase status)
+                           "reasons" (coerce reasons 'vector))))
+        (when (symbolp name)
+          (setf (gethash "test_id" skip) (%test-id name)))
+        (incf (test-observations-skips observations) (length reasons))
+        (when (plusp checks)
+          (incf (test-observations-partial observations))
+          (setf (gethash "partial" skip) t))
+        (push skip (test-observations-skipped observations))))
+    status))
+
+(defun %attach-test-observations (report observations)
+  "Add totals before any of the supporting lists are shortened for display."
+  (let ((bodies (test-observations-bodies observations))
+        (empty (test-observations-empty observations))
+        (skipped (test-observations-skipped observations)))
+    (setf (gethash "assertions_observed" report) (test-observations-assertions observations)
+          (gethash "skips_observed" report) (test-observations-skips observations)
+          (gethash "partial_skips" report) (test-observations-partial observations))
+    (when bodies
+      (setf (gethash "test_bodies_entered" report) bodies
+            (gethash "empty_test_count" report) (length empty))
+      (when empty
+        (setf (gethash "empty_tests" report) (coerce (reverse empty) 'vector))))
+    (when skipped
+      (setf (gethash "skipped_tests" report) (coerce (reverse skipped) 'vector)))))
+
 (defun make-test-result (&key passed failed pending passed-tests failed-tests
-                           skipped-tests framework duration)
+                           skipped-tests observations framework duration)
   "Create a unified test result hash table.
 SKIPPED-TESTS, when non-empty, becomes skipped_tests: one {test_name, reasons}
 per test that skipped anything, whether it passed or checked nothing."
@@ -84,6 +144,8 @@ per test that skipped anything, whether it passed or checked nothing."
       (setf (gethash "passed_tests" ht) (coerce passed-tests 'vector)))
     (when skipped-tests
       (setf (gethash "skipped_tests" ht) (coerce skipped-tests 'vector)))
+    (when observations
+      (%attach-test-observations ht observations))
     ht))
 
 (defun %test-name-package (name)

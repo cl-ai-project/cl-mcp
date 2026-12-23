@@ -872,13 +872,15 @@ trailing blank lines dropped; NIL when TEXT is empty or not a string."
           (setf tail (subseq tail (- (length tail) max-chars))))
         (and (plusp (length tail)) tail)))))
 
-(defun %run-tests-verdict (framework-name passed failed pending failed-tests unreached outside)
+(defun %run-tests-verdict (framework-name passed failed pending failed-tests unreached outside
+                           mismatches)
   "Return two values for a run-tests report: its verdict, a lower-case string a
 client can branch on, and the headline the summary text opens with.  They are
 decided together so that the two never disagree: a client shown only the
 structured report (Claude Code shows structuredContent in place of the text)
 reads the same judgement as one shown the text.  FAILED-TESTS is the failure
-list, UNREACHED the omitted tests and OUTSIDE the FiveAM suites outside the root."
+list, UNREACHED the omitted tests, OUTSIDE the FiveAM suites outside the root
+and MISMATCHES the Prove files whose top-level counts violated their plans."
   (cond ((string= framework-name "load-error") (values "load-failed" "✗ LOAD FAILED"))
         ((string= framework-name "unresolved") (values "unresolved" "✗ UNRESOLVED"))
         ((string= framework-name "timeout") (values "timeout" "✗ TIMEOUT"))
@@ -913,6 +915,8 @@ list, UNREACHED the omitted tests and OUTSIDE the FiveAM suites outside the root
          (values "pass-incomplete"
                  (format nil "⚠ PASS, BUT ~D ~:[SUITES ARE~;SUITE IS~] OUTSIDE THE ROOT SUITE"
                          (length outside) (= 1 (length outside)))))
+        ((and (zerop failed) (plusp (length mismatches)))
+         (values "pass-incomplete" "⚠ PASS, BUT PROVE PLAN MISMATCH"))
         ((zerop failed) (values "pass" "✓ PASS"))
         (t (values "fail" "✗ FAIL"))))
 
@@ -1156,6 +1160,13 @@ as the budget runs out, without copying or encoding the remaining data."
              do (setf left (%test-budget-left item (%test-budget-left key left)))))))
   left)
 
+(defun %copy-observation-counts (from to)
+  "Copy known counts, including zeros, even when a large report needs a handle."
+  (dolist (key '("test_bodies_entered" "assertions_observed" "skips_observed"
+                 "partial_skips" "empty_test_count" "plan_mismatch_count"))
+    (multiple-value-bind (value present-p) (gethash key from)
+      (when present-p (setf (gethash key to) value)))))
+
 (defun %fit-test-report (report summary)
   "Leave room for six-character JSON escapes and the worker envelope.
 If an unusually large capture or source still overflows the budget, keep
@@ -1166,6 +1177,7 @@ the verdict, counts and index, with one handle to the report as built."
                              "content" (text-content
                                         (format nil "~A~%Large report [object-id: ~A]~%"
                                                 (%clip-failure-field summary 4000) id)))))
+        (%copy-observation-counts report small)
         (dolist (field '("verdict" "passed" "failed" "pending" "duration_ms" "framework"
                          "success" "counts_available" "failures_index_rest"))
           (multiple-value-bind (value presentp) (gethash field report)
@@ -1287,6 +1299,27 @@ Keep the original list for inspection if even one field was shortened."
                         "some fields shortened")
               id))))
 
+(defun %write-test-observations (stream report result)
+  "Show execution and assertion evidence separately from the outcome counts."
+  (%copy-observation-counts result report)
+  (let ((bodies (gethash "test_bodies_entered" result))
+        (checks (gethash "assertions_observed" result))
+        (empty (gethash "empty_tests" result))
+        (mismatches (gethash "plan_mismatches" result)))
+    (when bodies (format stream "Test bodies entered: ~D~%" bodies))
+    (when checks
+      (format stream "Assertions observed: ~D~@[, Skips: ~D~]~@[, Partial skips: ~D~]~%"
+              checks (gethash "skips_observed" result) (gethash "partial_skips" result)))
+    (when (plusp (length empty))
+      (format stream "Completed without assertions or skips (~D): ~{~A~^, ~}~%"
+              (length empty) (coerce (%test-list-preview report "empty_tests" empty) 'list)))
+    (when (plusp (length mismatches))
+      (format stream "Prove plan mismatches (~D):~%" (length mismatches))
+      (loop for item across (%test-list-preview report "plan_mismatches" mismatches)
+            do (format stream "  ~A: planned ~D, observed ~D top-level checks~%"
+                       (gethash "file" item) (gethash "planned" item)
+                       (gethash "observed" item))))))
+
 (defun build-run-tests-response (test-result)
   "Build the standard run-tests response with summary text.
 TEST-RESULT is the hash-table returned by run-tests core.
@@ -1328,12 +1361,14 @@ Raw stdout/stderr are kept in structured fields only (not in content text)."
           (multiple-value-list
            (%run-tests-verdict framework-name passed failed pending failed-tests-vector
                                (and (plusp (length unreached)) unreached)
-                               (and (plusp (length outside)) outside))))
+                               (and (plusp (length outside)) outside)
+                               (gethash "plan_mismatches" test-result))))
          (summary
           (with-output-to-string (s)
             (format s "~A~%" (second verdict-and-headline))
             (format s "Passed: ~D, Failed: ~D~@[, Pending: ~D~]~%" passed
                     failed (when (plusp pending) pending))
+            (%write-test-observations s response test-result)
             (format s "Duration: ~Dms~%" duration)
             (%write-system-source s test-result)
             (fresh-line s)
@@ -1342,7 +1377,7 @@ Raw stdout/stderr are kept in structured fields only (not in content text)."
               (format s "~%Skipped (~D test~:P):~%" (length skips))
               (loop for entry across skipped-tests
                     do (format s "  ~A~@[ (~A)~] — ~{~A~^; ~}~@[ (~D more reason~:P)~]~%"
-                               (gethash "test_name" entry)
+                               (or (gethash "test_id" entry) (gethash "test_name" entry))
                                (let ((status (gethash "status" entry)))
                                  (if (equal status "passed") "passed the rest" status))
                                (coerce (gethash "reasons" entry) 'list)
@@ -1388,7 +1423,7 @@ Raw stdout/stderr are kept in structured fields only (not in content text)."
                 (terpri s)))
             (%test-list-preview response "available_tests" (gethash "available_tests" test-result))
             (dolist (field '("skipped_tests" "unreached_tests" "suites_outside_root"
-                             "warning_records" "available_tests"))
+                             "empty_tests" "plan_mismatches" "warning_records" "available_tests"))
               (%write-test-list-note s response field))
             ;; The fallback's only verdict is what the runner printed, and
             ;; content[].text is all a client shows: without its tail here,

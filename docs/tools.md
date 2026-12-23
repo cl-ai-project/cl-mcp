@@ -1903,8 +1903,9 @@ All supported versions receive a text summary in `content` and the individual re
 at the top level of the tool result.
 
 The verdict and counts reflect the complete run. Both the text and the structured report
-show up to 20 entries each for `skipped_tests`, `unreached_tests`, `suites_outside_root`,
-`warning_records` and `available_tests` (registered names on a failed lookup). Long fields
+show up to 20 entries each for `skipped_tests`, `empty_tests`, `plan_mismatches`,
+`unreached_tests`, `suites_outside_root`, `warning_records` and `available_tests`
+(registered names on a failed lookup). Long fields
 keep their first and last 250 characters, or 500 each for warning messages, with a marker
 when that shortens the text. A skipped test shows up to five reasons and counts the rest in
 `reasons_omitted`. When a list or an entry is shortened, the report adds
@@ -1934,23 +1935,32 @@ Input:
 Output:
 - `verdict` (string): the summary's headline as a value -- `pass`, `fail`, `load-failed`,
   `unresolved`, `timeout`, `no-tests-ran`, `result-unknown`, `all-skipped`, or `pass-incomplete`
-  (`⚠ PASS, BUT ...`: tests that did not run, or suites outside the root suite). Every verdict but `pass`
-  means the run is not a clean pass (a `pass` may still list `skipped_tests`); branch on this
-  rather than on the counts, which read zero/zero for both `no-tests-ran` and `result-unknown`
+  (tests missed, suites outside the root suite, or a Prove plan mismatch).
+  Check the verdict first. A `pass` can still include skips or bodies with no assertions.
+  Both `no-tests-ran` and `result-unknown` give zero passed and zero failed.
 - `summary` (string, `structuredContent` only): the text summary, as in `content`; it holds
   `debug_output`, which `structuredContent` therefore leaves out
-- `passed` (integer): Number of passed tests. Rove and FiveAM count tests, not assertions, and
-  count them the same way whether the whole system or a `test`/`tests` selection ran; prove
-  counts assertions (a prove test file has no named tests)
-- `failed` (integer): Number of failed tests, in the same unit as `passed`
-- `pending` (integer): Number of tests that only skipped and so checked nothing (when reported by the framework).
-  With Rove, a test whose only results are `(skip ...)`, however deep inside `testing` blocks, is pending,
-  not passed, although Rove's own result object calls it passed
-- `skipped_tests` (array, Rove, present when any test skipped): `test_name`, `status` and
-  `reasons` of tests that skipped anything, including one that passed on what it did check,
-  so a skip is never hidden inside a pass. `status` is how the test was counted: `"pending"` (it
-  checked nothing), `"passed"` or `"failed"`; the summary text lists them under `Skipped` as
-  `NAME (pending)`, `NAME (passed the rest)` or `NAME (failed)`
+- `passed` and `failed` count tests for Rove and FiveAM, both for a whole system and for
+  a `test` or `tests` selection. A body that returns normally with no assertions or skips
+  passes and appears in `empty_tests`. An error before the first check fails the test.
+  Prove counts leaf assertions and records a file error as a separate failure.
+- `pending` counts tests whose only results were skips, or skipped leaf assertions in Prove.
+- `test_bodies_entered` counts outer test bodies. Rove's nested `testing` blocks belong
+  to their enclosing test. FiveAM counts dependencies it enters, excluding tests blocked
+  by dependencies and separate runs launched from a test. Prove has no named body count.
+- `assertions_observed` counts passing and failing checks. A skip or an error escaping the
+  body before a check contributes zero. `empty_test_count` and `empty_tests` identify
+  bodies that completed without a check, error or skip, with names like `PKG::GUARDED`.
+- `skips_observed` counts skip results, including FiveAM dependency skips. `partial_skips`
+  counts tests (Prove files) with both checks and skips. `skipped_tests` gives
+  `test_name`, qualified `test_id` for named tests, `status` (`pending`, `passed` or
+  `failed`), `reasons` and `partial` set to true for a partial skip. A failed check
+  still fails the test. A passing check followed by a skip passes with the skip recorded.
+- `plan_mismatch_count` and `plan_mismatches` report Prove files with a numeric plan that
+  differs from the number of top-level checks. Each entry gives `file`, `planned` and
+  `observed`. A `subtest` and a skip each count once per top-level result. Diagnostic
+  comments do not count. The comparison works without `finalize`. `(plan nil)` and
+  an unspecified plan impose no constraint. `(plan 0)` requires zero checks.
 - `unreached_tests` (array, Rove or FiveAM whole-system run, present when any) lists
   loaded tests the run missed. An otherwise passing run reports `pass-incomplete`.
   For a package-inferred Rove system such as `app/tests`, the check covers test
@@ -2006,7 +2016,19 @@ Output:
 - `debug_output` (string, present when non-empty): what the tests wrote to
   `cl-mcp/src/test-runner-core:*test-debug-output*`; shown in the summary text too
 
-The summary line in `content[].text` (and `summary`), named by `verdict`, is `✓ PASS`, `✗ FAIL`, `✗ LOAD FAILED`, `✗ UNRESOLVED`, `✗ TIMEOUT`, `⚠ NO TESTS RAN`, `⚠ ALL SKIPPED`, `⚠ RAN, RESULT UNKNOWN`, or, for a Rove or FiveAM run with nothing failed, `⚠ PASS, BUT N TESTS DID NOT RUN` / `⚠ PASS, BUT N SUITES ARE OUTSIDE THE ROOT SUITE` (see `unreached_tests` and `suites_outside_root`). `⚠ ALL SKIPPED` means every test that ran only skipped: nothing was checked, so it is not a pass. `⚠ NO TESTS RAN` means the run completed but executed nothing — a system with no tests, or a selection that matched none. It is not a failure, but it is not a pass either. `⚠ RAN, RESULT UNKNOWN` is the ASDF fallback's: `asdf:test-system` returned without signalling, but it reports no counts, and a runner that reports failures by its return value (prove, `rove:run`) returns normally from a failing suite too. The text shows the last lines of the runner's `stdout` under that headline, since the runner's own summary is the only verdict there is.
+An absent observation count means unknown. For example, the ASDF fallback supplies
+none, and a FiveAM version without a usable body recorder omits both body and empty
+test counts. A measured zero is the integer `0`. A strict client that requires checks
+in every named test can require `verdict` equal to `pass`, a positive
+`assertions_observed`, and both `empty_test_count` and `skips_observed` present and zero.
+
+The summary begins with the verdict. An otherwise passing run with missing tests,
+suites outside the root or a Prove plan mismatch begins with `⚠ PASS, BUT`.
+A mismatch also appears under `Prove plan mismatches` if another verdict takes
+precedence. `⚠ ALL SKIPPED` means every test only skipped. `⚠ NO TESTS RAN`
+means the framework reported no tests. The ASDF fallback gives
+`⚠ RAN, RESULT UNKNOWN` when `asdf:test-system` returns normally. Look at the
+tail of the runner's output under the headline for its verdict.
 
 Prove is supported for prove-asdf test systems (`:defsystem-depends-on ("prove-asdf")` and `(:test-file ...)` components): each test file is run and every assertion counted, a `subtest`'s one by one, with a failure detail per failed assertion (`description`, the tested `form`, `values` got and expected, `reason`). A prove system that runs its tests some other way falls back to ASDF. `test`/`tests` selection is not supported for prove.
 

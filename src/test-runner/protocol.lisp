@@ -6,6 +6,7 @@
 (defpackage #:cl-mcp/src/test-runner/protocol
   (:use #:cl)
   (:import-from #:cl-mcp/src/test-runner/result
+                #:%test-id
                 #:test-resolution-error)
   (:export #:%qualified-test-name
            #:%selected-test-symbols
@@ -147,6 +148,4 @@ will load.  Called after the system's .asd has been read again.")
 
 (defun %qualified-test-name (symbol)
   "Return SYMBOL written PACKAGE::NAME, or :NAME for a keyword."
-  (if (keywordp symbol)
-      (format nil ":~A" (symbol-name symbol))
-      (format nil "~A::~A" (package-name (symbol-package symbol)) (symbol-name symbol))))
+  (%test-id symbol))

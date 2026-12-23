@@ -1143,6 +1143,9 @@ suites, and the directory."
                   (ok (null (nth-value 1 (gethash "failed_tests" data))))
                   (ok (eql 0 (gethash "failed" data)))
                   (ok (eql 1 (gethash "pending" data)))
+                  (ok (eql 1 (gethash "test_bodies_entered" data)))
+                  (ok (eql 0 (gethash "assertions_observed" data)))
+                  (ok (eql 1 (gethash "skips_observed" data)))
                   (ok (equal "all-skipped" (gethash "verdict" data)))
                   ;; Claude Code shows structuredContent in place of the
                   ;; text, so the text travels in it.
@@ -1927,7 +1930,12 @@ everything again."
                "framework" "fiveam" "passed" 7
                "skipped_tests" (make-array 75 :initial-element skip)
                "warning_records" (make-array 75 :initial-element warning)
-               "unreached_tests" names "suites_outside_root" names))
+               "unreached_tests" names "suites_outside_root" names
+               "empty_tests" names "empty_test_count" 75
+               "plan_mismatches" (make-array
+                                  75 :initial-element
+                                  (cl-mcp/src/tools/helpers:make-ht
+                                   "file" long "planned" 4 "observed" 0))))
          (report (build-run-tests-response raw))
          (reply (cl-mcp/src/tools/helpers:result 2 report))
          (data (gethash "structuredContent"
@@ -1945,7 +1953,8 @@ everything again."
     (let ((has-long-message (not (null (search long summary)))))
       (ok (not has-long-message)))
     (ok (< (length (cl-mcp/src/utils/sanitize:encode-json-line data)) 300000))
-    (dolist (field '("skipped_tests" "warning_records" "unreached_tests" "suites_outside_root"))
+    (dolist (field '("skipped_tests" "warning_records" "unreached_tests" "suites_outside_root"
+                     "empty_tests" "plan_mismatches"))
       (let ((id (gethash (concatenate 'string field "_object_id") data)))
         (ok (= 20 (length (gethash field data))))
         (ok (eql 55 (gethash (concatenate 'string field "_omitted") data)))
@@ -3588,9 +3597,12 @@ in ASDF and as left by a root change --, their packages and the directory."
    (lambda (dir)
      (declare (ignore dir))
      (let ((result (run-tests "fiveam-nested-probe")))
-       ;; no-checks leaves FiveAM no result, so it is not among the counted.
-       (ok (= 3 (gethash "passed" result))
-           "first-test, prerequisite and runs-nested pass")
+       ;; Count the no-error body, but keep the nested RUN's helper out
+       ;; of the outer run's assertion and body counts.
+       (ok (eql 4 (gethash "test_bodies_entered" result)))
+       (ok (eql 3 (gethash "assertions_observed" result)))
+       (ok (equalp #("FIVEAM-NESTED-PROBE/MAIN::NO-CHECKS") (gethash "empty_tests" result)))
+       (ok (= 4 (gethash "passed" result)))
        (ok (null (gethash "unreached_tests" result))
            (format nil "nothing that ran is named unreached (~S)"
                    (gethash "unreached_tests" result)))))))
@@ -3617,7 +3629,9 @@ in ASDF and as left by a root change --, their packages and the directory."
    (lambda (dir)
      (declare (ignore dir))
      (let ((result (run-tests "fiveam-setup-probe")))
-       (ok (= 2 (gethash "passed" result)) "uses-setup and runs-nested pass")
+       (ok (= 3 (gethash "passed" result)) "setup, uses-setup and runs-nested pass")
+       (ok (eql 2 (gethash "assertions_observed" result)))
+       (ok (equalp #("FIVEAM-SETUP-PROBE/MAIN::SETUP") (gethash "empty_tests" result)))
        (ok (null (gethash "unreached_tests" result))
            (format nil "the setup that ran is not named unreached (~S)"
                    (gethash "unreached_tests" result)))))))
@@ -3786,6 +3800,165 @@ SUBTEST and, when FAILING, one wrong assertion -- then call THUNK with its name.
      "(prove:plan 1) (prove:is (list 1 2 314159) nil) (prove:finalize)"
      "(prove:plan 0) (prove:finalize)"
      (lambda (system) (check system nil)))))
+
+(defun %check-test-observations (system package)
+  "Exercise the same body, check and skip counts on both named-test backends."
+  (flet ((id (name) (format nil "~A::~A" package name)))
+    (dolist (tests (list nil (mapcar #'id '("GUARDED" "ONLY-SKIPS" "PARTIAL" "EARLY" "RED"))))
+      (let* ((result (run-tests system :tests tests))
+             (report (build-run-tests-response result))
+             (skips (gethash "skipped_tests" report))
+             (mixed (find (id "PARTIAL") skips :test #'equal
+                          :key (lambda (entry) (gethash "test_id" entry))))
+             (text (%summary-text result)))
+        (ok (equal "fail" (gethash "verdict" report)) text)
+        (ok (eql 2 (gethash "passed" report)))
+        (ok (eql 2 (gethash "failed" report)))
+        (ok (eql 1 (gethash "pending" report)))
+        (ok (eql 5 (gethash "test_bodies_entered" report)))
+        (ok (eql 3 (gethash "assertions_observed" report)) "two passes and one failure")
+        (ok (eql 3 (gethash "skips_observed" report)))
+        (ok (eql 2 (gethash "partial_skips" report)))
+        (ok (eql 1 (gethash "empty_test_count" report)))
+        (ok (equalp (vector (id "GUARDED")) (gethash "empty_tests" report)))
+        (ok (and mixed (equal "passed" (gethash "status" mixed))
+                 (gethash "partial" mixed)))
+        (ok (search (id "ONLY-SKIPS") text))
+        (ok (search "missing fixture" text))
+        (ok (search "skip after failure" text))
+        (ok (search "early error" text))
+        (ok (search "real failure" text))))
+    (let* ((raw (run-tests system :test (id "GUARDED")))
+           (report (build-run-tests-response raw)))
+      (ok (equal "pass" (gethash "verdict" report)) "a no-error test may be intentional")
+      (ok (eql 1 (gethash "test_bodies_entered" report)))
+      (ok (eql 0 (gethash "assertions_observed" report)))
+      (ok (search "Assertions observed: 0" (%summary-text raw)))
+      (ok (search (id "GUARDED") (%summary-text raw))))
+    (dolist (case '(("ONLY-SKIPS" "all-skipped" 0)
+                    ("PARTIAL" "pass" 2)
+                    ("EARLY" "fail" 0)))
+      (destructuring-bind (name verdict count) case
+        (let ((report (build-run-tests-response (run-tests system :test (id name)))))
+          (ok (equal verdict (gethash "verdict" report)))
+          (ok (eql count (gethash "assertions_observed" report)))
+          (ok (eql 0 (gethash "empty_test_count" report)))
+          (ok (eql 1 (gethash "test_bodies_entered" report))))))))
+
+(deftest rove-observes-checks-across-testing-blocks-and-selectors
+  (%call-with-inferred-test-fixture
+   "clmcp-rove-observe" "rove"
+   "(defpackage #:clmcp-rove-observe/tests/a (:use #:cl #:rove))
+(in-package #:clmcp-rove-observe/tests/a)
+(deftest guarded (testing \"guard\" (when (member :audit-never *features*) (ok nil))))
+(deftest only-skips (testing \"nested\" (skip \"missing fixture\")))
+(deftest partial (ok t) (testing \"nested\" (ok t) (skip \"offline\")))
+(deftest early (error \"early error\"))
+(deftest red (testing \"red\" (ok nil \"real failure\") (skip \"skip after failure\")))"
+   (lambda (directory)
+     (declare (ignore directory))
+     (%check-test-observations "clmcp-rove-observe/tests/a" "CLMCP-ROVE-OBSERVE/TESTS/A"))))
+
+(deftest fiveam-observes-checks-across-bodies-and-selectors
+  (%call-with-fiveam-fixture
+   "clmcp-fiveam-observe"
+   '(("cases.lisp" . "(defpackage #:clmcp-fiveam-observe (:use #:cl #:fiveam))
+(in-package #:clmcp-fiveam-observe)
+(def-suite :clmcp-fiveam-observe)
+(in-suite :clmcp-fiveam-observe)
+(test guarded (when (member :audit-never *features*) (fail)))
+(test only-skips (skip \"missing fixture\"))
+(test partial (pass) (pass) (skip \"offline\"))
+(test early (error \"early error\"))
+(test red (fail \"real failure\") (skip \"skip after failure\"))"))
+   (lambda (directory)
+     (declare (ignore directory))
+     (%check-test-observations "clmcp-fiveam-observe" "CLMCP-FIVEAM-OBSERVE"))))
+
+(deftest prove-plans-count-top-level-checks-even-without-finalize
+  (%call-with-prove-sources
+   "(prove:plan 2) (prove:ok t \"first\") (prove:finalize)"
+   "(prove:plan 0) (prove:diag \"note\") (prove:ok t \"extra\")"
+   (lambda (system)
+     (let* ((result (run-tests system))
+            (report (build-run-tests-response result))
+            (mismatches (gethash "plan_mismatches" report))
+            (text (%summary-text result)))
+       (ok (equal "pass-incomplete" (gethash "verdict" report)) text)
+       (ok (eql 2 (gethash "plan_mismatch_count" report)))
+       (ok (eql 2 (gethash "assertions_observed" report)))
+       (ok (not (nth-value 1 (gethash "test_bodies_entered" report))))
+       (ok (equal '(("first.lisp" 2 1) ("second.lisp" 0 1))
+                  (map 'list (lambda (entry)
+                               (list (gethash "file" entry) (gethash "planned" entry)
+                                     (gethash "observed" entry)))
+                       mismatches)))
+       (ok (search "first.lisp" text))
+       (ok (search "planned 2, observed 1" text))
+       (ok (search "planned 0, observed 1" text)))))
+  (%call-with-prove-sources
+   "(prove:plan 2)
+(prove:subtest \"nested\" (prove:ok t) (prove:ok t))
+(prove:skip 1 \"offline service\") (prove:finalize)"
+   "(prove:plan nil) (prove:ok t) (prove:finalize)"
+   (lambda (system)
+     (let* ((raw (run-tests system))
+            (report (build-run-tests-response raw)))
+       (ok (equal "pass" (gethash "verdict" report)) (%summary-text raw))
+       (ok (eql 0 (gethash "plan_mismatch_count" report)))
+       (ok (eql 3 (gethash "assertions_observed" report)))
+       (ok (eql 1 (gethash "skips_observed" report)))
+       (ok (eql 1 (gethash "pending" report)))
+       (ok (search "offline service" (%summary-text raw)))))))
+
+(deftest prove-keeps-an-early-error-and-a-zero-observation
+  (%call-with-prove-sources
+   "(prove:plan 1) (error \"file broke\")"
+   "(prove:plan nil) (prove:finalize)"
+   (lambda (system)
+     (let* ((raw (run-tests system))
+            (report (build-run-tests-response raw)))
+       (ok (equal "fail" (gethash "verdict" report)))
+       (ok (eql 1 (gethash "failed" report)))
+       (ok (eql 0 (gethash "assertions_observed" report)))
+       (ok (search "file broke" (%summary-text raw)))
+       (ok (search "planned 1, observed 0" (%summary-text raw))))))
+  (let ((fallback (build-run-tests-response
+                   (cl-mcp/src/tools/helpers:make-ht "framework" "asdf"))))
+    (dolist (key '("test_bodies_entered" "assertions_observed" "skips_observed"
+                   "partial_skips" "empty_test_count" "plan_mismatch_count"))
+      (ok (not (nth-value 1 (gethash key fallback)))))))
+
+(deftest fiveam-body-count-excludes-blocked-dependents
+  (%call-with-fiveam-fixture
+   "clmcp-fiveam-blocked"
+   '(("cases.lisp" . "(defpackage #:clmcp-fiveam-blocked (:use #:cl #:fiveam))
+(in-package #:clmcp-fiveam-blocked)
+(def-suite :clmcp-fiveam-blocked)
+(in-suite :clmcp-fiveam-blocked)
+(test (gate :suite nil) (fail \"gate failed\"))
+(test (blocked :depends-on gate) (pass))"))
+   (lambda (directory)
+     (declare (ignore directory))
+     ;; A caller already running under FiveAM must see the requested outer run.
+     (progv (list (uiop:find-symbol* "CURRENT-TEST" :fiveam)) (list :caller)
+       (let ((raw (run-tests "clmcp-fiveam-blocked")))
+         (ok (eql 1 (gethash "test_bodies_entered" raw)))
+         (ok (eql 1 (gethash "assertions_observed" raw)))
+         (ok (eql 1 (gethash "pending" raw)))
+         (ok (eql 1 (gethash "failed" raw)))
+         (ok (search "Dependencies not satisfied" (%summary-text raw))))))))
+
+(deftest prove-unavailable-top-level-count-is-not-a-zero
+  (%call-with-prove-sources
+   "(prove:plan 2) (prove:pass \"recorded\")
+(slot-makunbound (prove.suite:current-suite) 'prove.suite:test-count)"
+   "(prove:plan 1) (prove:ok t)"
+   (lambda (system)
+     (let ((report (build-run-tests-response (run-tests system))))
+       (ok (eql 2 (gethash "assertions_observed" report)))
+       (ok (not (nth-value 1 (gethash "plan_mismatch_count" report))))
+       (ok (not (gethash "plan_mismatches" report)))))))
 
 (deftest prove-suites-are-counted-per-assertion
   ;; #131: the :prove branch fell through to the ASDF fallback, which counts
