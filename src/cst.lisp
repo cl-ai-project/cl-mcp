@@ -731,13 +731,19 @@ read without it has not been shown to read correctly."))
       (let ((*readtable* (source-readtable (copy-readtable)))
             (*read-eval* nil)
             (nodes '())
+            (active-unquote nil)
             (client (make-instance 'source-parse-client)))
         (with-input-from-string (stream text)
           (handler-case
               (call-with-lenient-packages
                (lambda ()
                  (handler-bind
-                     ((error (lambda (condition)
+                     ;; Check *READ-SUPPRESS* before unwinding out of a
+                     ;; feature conditional. A comma in a skipped branch
+                     ;; is no evidence against the active source.
+                     ((eclector.reader:unquote-not-inside-backquote
+                        (lambda (e) (unless *read-suppress* (setf active-unquote e))))
+                      (error (lambda (condition)
                                (%recover-reader-error condition))))
                  (loop
                    (multiple-value-bind (result orphan-results)
@@ -787,6 +793,9 @@ read without it has not been shown to read correctly."))
             (reader-error (e)
               (progn
                 (cond
+                  ;; Keep the type for the overwrite guard. Other reader
+                  ;; errors may be custom syntax (for instance, #?).
+                  ((eq e active-unquote) (error e))
                   ((typep e 'eclector.reader:invalid-context-for-right-parenthesis)
                    ;; A ")" with no open form: a delimiter failure no
                    ;; readtable can fix, kept identifiable for the overwrite

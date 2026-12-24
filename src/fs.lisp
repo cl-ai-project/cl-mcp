@@ -468,38 +468,31 @@ is not coordinated by it."
                  :test #'string=))))
 
 (defun %lisp-file-unparseable-p (pn)
-  "Return T when the structural editing tools cannot parse the Lisp source at
-PN in a way no readtable can fix, so that overwriting it is the only repair
-path. The verdict comes from *LISP-FILE-UNPARSEABLE-HOOK*, installed by
-cl-mcp/src/lisp-edit-form-core at load time: the edit tools' own parser,
-which handles named-readtable declarations and classifies failures by
-condition type. Without a hook (a partial image that loaded fs alone) the
-answer is NIL, i.e. the overwrite guard always holds -- there is no
-second, weaker definition of \"unparseable\" to drift from the tools'.
-A read truncated at *FS-READ-MAX-BYTES* is reported as parseable, since a
-cut-off prefix proves nothing, and so is a file that cannot be decoded at
-all (invalid UTF-8, say): failing closed keeps the guard in place instead of
-turning the write into an internal error."
-  (multiple-value-bind (text truncated)
-      (handler-case (%read-file-string pn nil nil)
-        (error () (values "" t)))
-    (and (not truncated)
-         *lisp-file-unparseable-hook*
-         (funcall *lisp-file-unparseable-hook* pn text)
-         t)))
+  "True when a caller may explicitly replace the Lisp source at PN.
+Use the structural editor's parser. Without its hook, on a truncated
+read or on an I/O error, keep the guard. A decoding failure also prevents
+structural editing. Since there is no character count then, require the
+entire file to fit within the read cap even when counted in octets."
+  (when *lisp-file-unparseable-hook*
+    (multiple-value-bind (text truncated)
+        (handler-case (%read-file-string pn nil nil)
+          (sb-int:stream-decoding-error ()
+            (return-from %lisp-file-unparseable-p
+              (ignore-errors
+               (with-open-file (in pn :element-type '(unsigned-byte 8))
+                 (<= (file-length in) *fs-read-max-bytes*)))))
+          (error () (values nil t)))
+      (and (not truncated)
+           (funcall *lisp-file-unparseable-hook* pn text)
+           t))))
 
 (defun %existing-lisp-overwrite-error (id path allow-unparseable)
   "Return a structured RPC error for a forbidden Lisp overwrite, or NIL.
 New Lisp source file creation is always allowed. An existing .lisp/.asd file
 may be overwritten only when the caller passed ALLOW-UNPARSEABLE, i.e.
 explicitly judged that the breakage is real rather than custom reader syntax
-the structural tools could handle with a readtable, AND the file does not
-parse (a missing or stray parenthesis, per %LISP-FILE-UNPARSEABLE-P). The
-parse is attempted only when the caller opted in: without the flag the
-answer is a refusal either way, so the common case pays nothing.
-No heuristic can tell real breakage from custom syntax without knowing the
-readtable, so the decision is the caller's; the guard only makes sure a
-file that does parse is never rewritten wholesale."
+the structural tools could handle with a readtable, AND the file is eligible
+per %LISP-FILE-UNPARSEABLE-P. Only the opt-in pays for a read and parse."
   (let ((pn (ensure-write-path path)))
     (when (and (probe-file pn)
                (%lisp-source-pathname-p pn))
@@ -508,12 +501,9 @@ file that does parse is never rewritten wholesale."
           (if allow-unparseable
               (rpc-error id -32602
                          (format nil "Cannot overwrite existing .lisp/.asd with fs-write-file: ~
-the file does not fail on a missing or stray parenthesis (it parses, or fails for ~
-a reader-level reason such as an unknown reader macro), so allow_unparseable_overwrite ~
-does not apply; use lisp-edit-form (with the readtable parameter if the file uses ~
-custom reader syntax -- that is refused only while the readtable the file needs can ~
-still be resolved in this process; a file whose own (in-readtable ...) names one this ~
-process does not have is overwritable here instead, since nothing could parse it).")
+the file is not eligible for allow_unparseable_overwrite. For readable source ~
+use lisp-edit-form (with the readtable parameter for custom syntax). If the ~
+file is too large or cannot be read, repair it outside cl-mcp.")
                          (make-ht "code" "existing_lisp_overwrite_forbidden"
                                   "path" path
                                   "next_tool" "lisp-edit-form"
@@ -536,56 +526,41 @@ fs-write-file; use lisp-edit-form.")
                                   "allow_unparseable_overwrite_available" t))))))))
 
 (defun %post-write-parse-warning (pn path content)
-  "Return a warning for the caller of fs-write-file when CONTENT, just written
-to the Lisp source file PN (PATH is its project-relative name), does not
-parse; NIL otherwise, and NIL for non-Lisp files. The verdict is the one
-*LISP-FILE-UNPARSEABLE-HOOK* gives, i.e. exactly the condition under which the
-overwrite guard would let this file be rewritten: a delimiter failure no
-readtable can fix. A reader-level failure (an unknown reader macro) gets no
-warning, since the hook cannot tell it from custom syntax. Without a hook (a
-partial image that loaded fs alone) there is no verdict and no warning. The
-text carries the shared delimiter diagnosis -- or, should the reader fail
-where the scan sees balance, a plain sentence -- and says that the next write
-needs allow_unparseable_overwrite=true, because the file now exists and does
-not parse, so the guard would otherwise refuse the very fix it asks for.
-
-CONTENT longer than *FS-READ-MAX-BYTES* is the one case where that promise
-would be false: the guard re-reads the file from disk on the next write and
-treats a read cut at the cap as parseable, so it would refuse the repair. For
-such content the text says to split the file or fix it outside cl-mcp instead,
-as %LOCATE-TARGET-FORM does for files it cannot read whole.
-
-This runs after the file is already on disk, so nothing here may turn a
-successful write into an error: an error from the hook counts as no verdict
-(no warning, as with no hook at all), and an error while diagnosing falls
-back to the plain sentence."
-  (when (and *lisp-file-unparseable-hook*
-             (%lisp-source-pathname-p pn)
-             (ignore-errors (funcall *lisp-file-unparseable-hook* pn content)))
-    (format nil "WARNING: the file was written but does not parse.~%~A~%~A"
-            (or (handler-case
-                    (let ((diagnosis (diagnose-delimiters content)))
-                      (multiple-value-bind (line column sub-char)
-                          (and (getf diagnosis :ok) (unreadable-dispatch-position content))
-                        ;; Balanced, so the reader stopped on a # it rejects in
-                        ;; every standard readtable: say which and where.
-                        (if line
-                            (format-unreadable-dispatch line column sub-char)
-                            (format-delimiter-diagnosis diagnosis :target path))))
-                  (error () nil))
-                (concatenate 'string
-                             "The editing tools' reader cannot parse the file as "
-                             "written; run lisp-check-parens for the position."))
-            (if (> (length content) *fs-read-max-bytes*)
-                (format nil "The file is also larger than the fs read cap (~D characters), ~
-                             so neither lisp-edit-form nor fs-write-file's overwrite path ~
-                             (allow_unparseable_overwrite) can repair it: split the file ~
-                             or fix it outside cl-mcp."
-                        *fs-read-max-bytes*)
-                (format nil "Fix it and write it again with fs-write-file (path=~S, ~
-                             allow_unparseable_overwrite=true; the file now exists and ~
-                             does not parse, so the overwrite guard requires the flag)."
-                        path)))))
+  "Warn if CONTENT written to PN needs the guard's opt-in repair path.
+An empty or comment-only file parses, so it needs no warning. A successful
+write must stay successful if the hook or the diagnosis fails. Promise a
+repair only if the guard can read the entire file on the next write."
+  (when (and *lisp-file-unparseable-hook* (%lisp-source-pathname-p pn))
+    (multiple-value-bind (repairable reason)
+        (ignore-errors (funcall *lisp-file-unparseable-hook* pn content))
+      (when (and repairable (not (eq reason :no-forms)))
+        (format nil "WARNING: the file was written but does not parse.~%~A~%~A"
+                (case reason
+                  (:misplaced-comma
+                   "Comma outside a backquote. Run lisp-check-parens for the position.")
+                  (:nesting-limit
+                   "The form is nested too deeply for the reader. Split or flatten it.")
+                  (otherwise
+                   (or (ignore-errors
+                        (let ((diagnosis (diagnose-delimiters content)))
+                          (multiple-value-bind (line column sub-char)
+                              (and (getf diagnosis :ok) (unreadable-dispatch-position content))
+                            (if line
+                                (format-unreadable-dispatch line column sub-char)
+                                (format-delimiter-diagnosis diagnosis :target path)))))
+                       (concatenate 'string
+                                    "The editing tools' reader cannot parse the file as "
+                                    "written; run lisp-check-parens for the position."))))
+                (if (> (length content) *fs-read-max-bytes*)
+                    (format nil "The file is also larger than the fs read cap (~D characters), ~
+                                 so neither lisp-edit-form nor fs-write-file's overwrite path ~
+                                 (allow_unparseable_overwrite) can repair it: split the file ~
+                                 or fix it outside cl-mcp."
+                            *fs-read-max-bytes*)
+                    (format nil "Fix it and write it again with fs-write-file (path=~S, ~
+                                 allow_unparseable_overwrite=true; the file now exists and ~
+                                 does not parse, so the overwrite guard requires the flag)."
+                            path)))))))
 
 (defun %entry-name (path)
   "Return display name for PATH, trimming trailing slash on directories."
@@ -786,28 +761,23 @@ collapsed signatures view that saves ~70% of context window tokens."
   :description "Write text content to a file relative to project root.
 Parent directories are automatically created if they do not exist.
 Use this for creating NEW files or editing non-Lisp files (e.g., markdown, config files).
-For editing EXISTING Lisp source code, you MUST use 'lisp-edit-form' instead
-to preserve structure and comments. The one exception: when an existing .lisp
-file no longer parses (a missing or stray parenthesis), lisp-edit-form cannot
-locate any form in it, so overwriting it here is the repair path -- but only
-with allow_unparseable_overwrite=true, because a file that only looks broken
-to the default reader may be valid under a custom readtable.  So is a file that
-declares no readtable and holds a #< (an object printed unreadably, such as
-#<HASH-TABLE ...>, pasted as source), which no standard readtable reads.
-After writing a .lisp/.asd file its content is checked with the parser the
-overwrite guard uses: the write still succeeds, but if the file does not parse
-the response says so, shows the diagnosis, and reminds you that the next write
-to it needs allow_unparseable_overwrite=true."
+For existing .lisp/.asd files use lisp-edit-form to preserve structure and comments.
+For a confirmed repair only, allow_unparseable_overwrite=true permits replacing a
+file the editors cannot handle (a delimiter error, a comma outside backquote in
+standard syntax, unreadable #<...>, excessive nesting or a bounded decoding error)
+or seeding an empty or comment-only file. Preserve any comments in the new content.
+After writing a .lisp/.asd file, the guard checks the new text. A parse warning
+explains how to repair it. Custom reader syntax may need lisp-edit-form's readtable
+parameter instead."
   :args ((path :type :string :required t
                :description "Relative path under the project root; absolute paths are rejected")
          (content :type :string :required t
                   :description "Text content to write")
          (allow-unparseable-overwrite
           :type :boolean :default nil
-          :description "Permit overwriting an existing .lisp/.asd file that does not parse
-(missing or stray parenthesis). Pass true only when you know the file uses no custom
-reader syntax; otherwise use lisp-edit-form with the readtable parameter. Never
-overrides the guard for a file that parses."))
+          :description "Opt in to repairing a broken .lisp/.asd file or adding its first form.
+Only use with known source and a complete replacement. For custom syntax use
+lisp-edit-form with the readtable parameter."))
   :body
   ;; The overwrite decision reads and parses the file, and the post-write check
   ;; parses it again, so all three steps run under one WITH-FILE-LOCK: without

@@ -14,6 +14,7 @@
                           #:cst-node-value
                           #:cst-node-start
                           #:cst-node-end)
+  (:import-from #:cl-mcp/src/utils/nesting #:lisp-nesting-limit)
   (:import-from #:cl-mcp/src/utils/printing
                 #:circular-p)
   (:import-from #:cl-ppcre
@@ -40,6 +41,7 @@
                 #:diagnose-delimiters
                 #:format-delimiter-diagnosis
                 #:format-overwrite-recovery
+                #:standard-reader-candidate-p
                 #:unreadable-dispatch-position
                 #:format-unreadable-dispatch)
   (:import-from #:cl-mcp/src/project-root
@@ -1100,6 +1102,15 @@ fs-write-file additionally requires the caller to opt in before overwriting."
   (or (typep condition 'end-of-file)
       (typep condition 'stray-right-parenthesis)))
 
+(defun %reader-repair-reason (cause text)
+  "Return the specific non-delimiter failure that permits a whole-file repair.
+The nesting check runs before readtable selection. A misplaced comma is
+evidence only in the absence of custom syntax, as for an unreadable #."
+  (cond ((typep cause 'lisp-nesting-limit) :nesting-limit)
+        ((and (typep cause 'eclector.reader:unquote-not-inside-backquote)
+              (standard-reader-candidate-p text))
+         :misplaced-comma)))
+
 (defun %missing-symbol-failure-p (condition)
   "True when CONDITION is SBCL's reader refusing a package-qualified symbol
 because a package this process has lacks it (\"Symbol X not found in the P
@@ -1162,7 +1173,7 @@ a tool that will refuse."
 
 (defun file-unparseable-message (condition)
   "Return the guidance text for CONDITION, a FILE-UNPARSEABLE-ERROR.
-When the failure is recoverable (a delimiter problem no readtable can fix),
+When the failure is recoverable (a delimiter, comma or nesting failure),
 the text opens with the shared delimiter diagnosis, or the reader error when
 the scan has nothing to add, and ends with an executable recovery path
 (FORMAT-OVERWRITE-RECOVERY: read, hand-apply the fix, fs-write-file, which
@@ -1361,9 +1372,8 @@ process lacks (%MISSING-SYMBOL-FAILURE-P), which happens only under a named
 readtable: the source reader reads such a token as a stand-in."))
   (:report (lambda (c s) (write-string (file-unparseable-message c) s)))
   (:documentation "Signaled when the target file cannot be parsed into top-level forms.
-RECOVERABLE is T when the failure is a delimiter problem (missing or stray
-parenthesis) that no readtable can fix; only then does fs-write-file permit
-overwriting the file, and only then does the message advertise that path.
+RECOVERABLE marks failures that share the delimiter repair instructions:
+a delimiter problem, a standard-reader misplaced comma or the nesting limit.
 READTABLE is the designator the caller supplied, if any: under a custom
 readtable no standard-syntax verdict is attached (DIAGNOSIS is then a plain
 balanced plist and RECOVERABLE is NIL), and the message says so.
@@ -1402,7 +1412,8 @@ the forms it could still show."
                                  (list :ok t)
                                  (diagnose-delimiters text))
                   :recoverable (and (null readtable)
-                                    (%delimiter-failure-p cause))
+                                    (or (%delimiter-failure-p cause)
+                                        (not (null (%reader-repair-reason cause text)))))
                   ;; From the parser, which had actually reached a real
                   ;; top-level (in-readtable ...) form -- not from scanning the
                   ;; text, which cannot tell a declaration from a mention in a
@@ -1414,6 +1425,7 @@ the forms it could still show."
                   :unreadable-dispatch
                   (and (null readtable)
                        (not (%delimiter-failure-p cause))
+                       (not (%reader-repair-reason cause text))
                        (not (typep cause 'readtable-unavailable))
                        (multiple-value-bind (line column sub-char)
                            (unreadable-dispatch-position text)
@@ -1901,6 +1913,11 @@ error lists available forms. TEXT may be an edit that has not been written yet."
             (signal-file-unparseable abs text swallowed
                                     :readtable readtable
                                     :editable-prefix (and nodes t)))
+          ;; No anchor exists. A skipped form still has source, even if
+          ;; none of its definitions are active in this image.
+          (when (and (null readtable) (= (length text) (%skip-blank-and-comments text 0)))
+            (error "The file holds no top-level forms. ~A"
+                   (%rewrite-whole-file-instruction abs)))
           (error "Form ~A ~A not found in ~A.~%~A" form-type form-name
                  (or (%project-relative-path abs) (native-path-namestring abs))
                  ;; Definitions inside wrappers are reachable too (#322).
@@ -1982,14 +1999,14 @@ Check the span and optional form digest against the same bytes once matched."
           (values location rel))))))
 
 (defun %file-unparseable-by-edit-tools-p (pn &optional text)
-  "Return T when the file at PN is broken in a way no readtable can fix:
-PARSE-TOP-LEVEL-FORMS fails (it signals, or its lenient CL-reader pass after
-an IN-READTABLE switch stopped early, reported as a second value) with a
-delimiter failure per %DELIMITER-FAILURE-P. Any other reader failure -- an
+  "Return T when PN is eligible for an explicit whole-file repair.
+A delimiter failure, a misplaced comma in standard syntax, or the source
+nesting limit prevents structural editing. Empty and comment-only files
+have no form to edit. A generic reader failure -- an
 unknown dispatch macro such as #? that may even consume delimiter-looking
 characters as data -- is not evidence, since the tools' readtable parameter
 may make the file editable, so the overwrite guard must stay in place.
-The one exception is a file whose own (in-readtable ...) names a readtable
+Another case is a file whose own (in-readtable ...) names a readtable
 this process cannot resolve, which PARSE-TOP-LEVEL-FORMS reports as a
 CL-MCP/SRC/CST:READTABLE-UNAVAILABLE: the readtable parameter cannot make that
 file editable either, because it is resolved in this process too and nothing
@@ -1999,13 +2016,15 @@ it had read the declaration as a real top-level form -- so a mention in a
 comment, a string or a quoted list does not open the guard, and neither does
 a declaration further down the file than the reader ever got.
 
-The second value says why: :DELIMITER (the primary value is T), :PARSED (the
+The second value says why: :DELIMITER, :MISPLACED-COMMA, :NESTING-LIMIT or
+:NO-FORMS (the primary value is T), :PARSED (the
 file parses cleanly, so a scan verdict against it is a false positive),
 :READER-LEVEL (it fails, but not on a delimiter, and a readtable this process
 has could still make it editable), :READTABLE-UNAVAILABLE (the primary value
 is T; see above), :MISSING-SYMBOL (the primary value is T: under a named
 readtable SBCL's reader stopped on a qualified symbol a package of this process
-lacks, %MISSING-SYMBOL-FAILURE-P, which no readtable parameter fixes either), :UNREADABLE-DISPATCH (the primary value is T: the file
+lacks, %MISSING-SYMBOL-FAILURE-P, which no readtable parameter fixes either),
+:UNREADABLE-DISPATCH (the primary value is T: the file
 declares no readtable and holds a #<, #) or # and whitespace, which the standard
 makes the reader reject, per UNREADABLE-DISPATCH-POSITION -- an object printed
 unreadably and pasted as source, which no readtable parameter can fix either),
@@ -2020,35 +2039,32 @@ read the file), avoids a second read; otherwise the file is read here, and a rea
 at the fs read cap returns NIL because a cut-off prefix of a valid file
 would look unparseable.
 Installed into cl-mcp/src/fs:*lisp-file-unparseable-hook* so fs-write-file
-permits overwriting only files that are broken this way, and called directly
+permits only the repairs described here, and called directly
 by lisp-check-parens so its next-step hint rests on the same verdict."
   (multiple-value-bind (source truncated)
       (if text (values text nil) (fs-read-file pn))
-    (if truncated
-        (values nil :truncated nil)
-        (handler-case
-            (multiple-value-bind (nodes swallowed)
-                (parse-top-level-forms source :source-path pn)
-              (cond ((null swallowed) (values nil :parsed nil))
-                    ((%delimiter-failure-p swallowed)
-                     (values t :delimiter (and nodes t)))
-                    ((typep swallowed 'readtable-unavailable)
-                     (values t :readtable-unavailable (and nodes t)))
-                    ((%missing-symbol-failure-p swallowed)
-                     (values t :missing-symbol (and nodes t)))
-                    ((unreadable-dispatch-position source)
-                     (values t :unreadable-dispatch (and nodes t)))
-                    (t (values nil :reader-level (and nodes t)))))
-          (readtable-unavailable ()
-            ;; Reached only with a caller-supplied readtable, which this
-            ;; hook never passes; kept so the classification is total.
-            (values t :readtable-unavailable nil))
-          (error (e)
-            (cond ((%delimiter-failure-p e) (values t :delimiter nil))
-                  ((%missing-symbol-failure-p e) (values t :missing-symbol nil))
-                  ((unreadable-dispatch-position source)
-                   (values t :unreadable-dispatch nil))
-                  (t (values nil :reader-level nil))))))))
+    (when truncated
+      (return-from %file-unparseable-by-edit-tools-p (values nil :truncated nil)))
+    ;; An error in the initial pass signals. After a readtable switch it
+    ;; comes back as a second value, alongside the editable prefix.
+    (multiple-value-bind (nodes failure)
+        (handler-case (parse-top-level-forms source :source-path pn)
+          (error (e) (values nil e)))
+      (let ((prefix (and nodes t)))
+        (cond ((null failure)
+               (if (= (length source) (%skip-blank-and-comments source 0))
+                   (values t :no-forms nil)
+                   (values nil :parsed nil)))
+              ((%delimiter-failure-p failure) (values t :delimiter prefix))
+              ((typep failure 'readtable-unavailable) (values t :readtable-unavailable prefix))
+              ((%missing-symbol-failure-p failure) (values t :missing-symbol prefix))
+              (t
+               (let ((reason (or (%reader-repair-reason failure source)
+                                 (and (unreadable-dispatch-position source)
+                                      :unreadable-dispatch))))
+                 (if reason
+                     (values t reason prefix)
+                     (values nil :reader-level prefix)))))))))
 
 ;; Register at load time so fs-write-file's overwrite guard agrees with the
 ;; edit tools about which files are unparseable.

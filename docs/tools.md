@@ -824,8 +824,8 @@ Write text to a file under the project root (directories auto-created).
 Input:
 - `path` (string, required): **must be relative** to the project root
 - `content` (string, required)
-- `allow_unparseable_overwrite` (boolean, default `false`): permit overwriting an
-  existing `.lisp`/`.asd` file that the structural tools cannot parse.
+- `allow_unparseable_overwrite` (boolean, default `false`) requests a guarded repair
+  or the addition of a first form to an empty or comment-only Lisp source file.
 
 Output: `content` (`Wrote PATH (N chars)`), `success`, `path`, `bytes` (a character count).
 After a `.lisp`/`.asd` file is written its content is parsed: the write still succeeds, but
@@ -840,27 +840,37 @@ the group when the server's user is in it. What could not be kept is logged as
 user's owner and `#o666` less its umask. `lisp-edit-form` and `lisp-patch-form` write the same
 way. Running in a container: see the README's *Running in a Container*.
 
-Policy: writes outside the project root are rejected. An existing `.lisp`/`.asd` file is never
-overwritten by default (`existing_lisp_overwrite_forbidden`; use `lisp-edit-form`). With
-`allow_unparseable_overwrite: true` the file is parsed first, and the write is allowed in three
-cases: the parse fails on a delimiter (a missing or stray `)`, or an unterminated string or `#|`
-comment) that no readtable could fix; the file declares no readtable (no `in-readtable` anywhere
-in it), uses no `#` dispatch the standard readtable lacks (such as `#?`), and holds a `#<`, `#)`
-or `#` followed by whitespace, which the standard makes every standard readtable reject -- an
-object printed unreadably, such as `#<HASH-TABLE ...>`, pasted as source (the warning after the
-first write, lisp-check-parens and the edit tools' error name its line and column); **or** the
-parser reached a top-level `(in-readtable ...)` naming a readtable this server process does not
-have — nothing can parse past that point here and the `readtable` argument resolves in this same
-process, so refusing would leave the file with no write path while pointing at `lisp-edit-form`,
-which points back. The evidence is the parser's, not a scan of the text, so a mention in a
-comment, a string or a quoted list does not open the guard, and neither does a declaration past
-the point the reader reached. A file that parses, one that fails at reader level while the
-readtable it needs *is* available here, a truncated read, or an unreadable file is still
-refused. The intended recovery loop is `lisp-check-parens` → `fs-read-file` → `fs-write-file`
-with the flag; `path` must be relative to the project root, and the guidance the tools print
-gives it in that form. The plain refusal (no flag) carries
-`allow_unparseable_overwrite_available: true` in its error data so a client can discover the
-opt-in.
+Writes must stay inside the project root. For an existing `.lisp` or `.asd` file, use
+`lisp-edit-form` or `lisp-patch-form`. A whole-file write requires both an explicit
+`allow_unparseable_overwrite: true` and evidence of one of these cases.
+
+- The parser found a missing or stray parenthesis, an unterminated string or an open
+  block comment.
+- The standard reader encountered a comma outside backquote in active code, or an
+  unreadable dispatch such as `#<HASH-TABLE ...>`, `#)` or `#` followed by whitespace.
+  These checks keep the guard if the text mentions `in-readtable` or contains a
+  dispatch the standard reader lacks, such as `#?`.
+- The parser reached an `in-readtable` declaration that the server cannot resolve,
+  or its named reader cannot resolve a required package symbol.
+- The source exceeds the reader's nesting limit. Split or flatten the offending form.
+- The file is empty or contains only whitespace and comments. Keep the comments when
+  adding the first form. A file containing only inactive feature branches still has
+  source and remains protected.
+- Decoding failed and the entire file fits the read cap even in octets. Save a copy
+  and recover the text in the correct encoding before replacing it with UTF-8.
+
+For example, after creating `probe.lisp` with `(defun probe () ,42)`, check the location
+with `lisp-check-parens`, read the complete source with `fs-read-file` and send the
+corrected text using a relative path.
+
+```json
+{"path":"probe.lisp","content":"(defun probe () 42)\n","allow_unparseable_overwrite":true}
+```
+
+The repaired file is protected again. A truncated read, a generic I/O failure or an
+unknown reader macro cannot justify an overwrite. Use the correct `readtable` for
+custom syntax. The refusal without the flag includes
+`allow_unparseable_overwrite_available: true` in the error data.
 
 Concurrent cl-mcp calls: like `lisp-edit-form` and `lisp-patch-form`, a write holds one
 per-file lock for its whole decide-then-write span, so a concurrent `lisp-edit-form` or
@@ -1122,17 +1132,12 @@ Output:
   A verdict the editing reader contradicts is headlined as a likely false
   positive, with no edit instruction.
 
-- `next_tool` / `fix_code` / `required_args`: for inline `code`, `lisp-edit-form`
-  (which repairs and writes a form). For a `path` that the edit tools' own
-  parser (the same verdict `fs-write-file`'s guard uses) finds to fail on a
-  delimiter no readtable can fix, `fs-write-file` with
-  `allow_unparseable_overwrite`, since the structural tools cannot locate any
-  form in such a file. A file that parses (a symbol such as `a[b`), one that
-  fails for a reader-level reason (an unknown `#?`), or a windowed read
-  keeps the `lisp-edit-form` hint, so the hint never promises an overwrite the
-  guard would refuse. A delimiter-broken file outside the project root gets
-  none of the three: neither `fs-write-file` nor the structural tools can act
-  on it, and the summary says to fix it outside cl-mcp.
+- `next_tool`, `fix_code` and `required_args` indicate how to proceed. An eligible
+  whole-file diagnosis under the project root points to `fs-write-file` with
+  `allow_unparseable_overwrite` for a delimiter problem, unreadable dispatch,
+  misplaced comma or excessive nesting. A window, inline snippet or file outside
+  the project root never receives this overwrite instruction. When structural
+  editing is possible, a delimiter diagnosis can point to `lisp-edit-form`.
 
 Notes:
 - Uses the same read allow-list as `fs-read-file`. Input over 2 MB, or a file

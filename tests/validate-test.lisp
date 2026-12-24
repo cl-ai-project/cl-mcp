@@ -315,6 +315,29 @@
                (format nil "offset ~S" (gethash "offset" (gethash "position" res)))))
       (ignore-errors (delete-file abs)))))
 
+(deftest lisp-check-parens-gives-reader-repair-only-for-the-whole-file
+  (let* ((root (asdf:system-source-directory :cl-mcp))
+         (path "tests/tmp/check-reader-repair.lisp")
+         (abs (merge-pathnames path root))
+         (cl-mcp/src/project-root:*project-root* root))
+    (ensure-directories-exist abs)
+    (unwind-protect
+         (dolist (text (list "(defun probe () ,42)"
+                             (concatenate 'string (make-string 501 :initial-element #\()
+                                          "42" (make-string 501 :initial-element #\)))))
+           (with-open-file (out abs :direction :output :if-exists :supersede)
+             (write-char #\Space out)
+             (write-string text out))
+           (let ((result (lisp-check-parens :path (namestring abs))))
+             (ok (equal "reader-error" (gethash "kind" result)))
+             (ok (equal "fs-write-file" (gethash "next_tool" result)))
+             (ok (equal "overwrite_with_allow_unparseable" (gethash "fix_code" result)))
+             (ok (search path (gethash "diagnosis_text" result)))
+             (ok (search "allow_unparseable_overwrite=true" (gethash "diagnosis_text" result))))
+           (ng (gethash "next_tool" (lisp-check-parens :path (namestring abs) :offset 1)))
+           (ng (gethash "next_tool" (lisp-check-parens :code text))))
+      (ignore-errors (delete-file abs)))))
+
 (deftest lisp-check-parens-guidance-names-a-relative-path-and-the-editable-prefix
   (let* ((root (asdf:system-source-directory :cl-mcp))
          (abs (merge-pathnames "tests/tmp/check-parens-guidance-path.lisp" root))

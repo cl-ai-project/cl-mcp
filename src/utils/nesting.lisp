@@ -13,6 +13,7 @@
            #:+max-lisp-nesting+
            #:json-too-deep-p
            #:lisp-too-deep-p
+           #:lisp-nesting-limit
            #:check-lisp-nesting))
 
 (in-package #:cl-mcp/src/utils/nesting)
@@ -206,13 +207,16 @@ depth, which is all a limit this far from real code needs."
                    (t (skip-token) (complete))))))
     nil))
 
+(define-condition lisp-nesting-limit (simple-error) ()
+  (:documentation "The reader would exceed the source nesting limit under any readtable."))
+
 (defun check-lisp-nesting (text)
-  "Signal an ERROR when reading TEXT would recurse deeper than
-+MAX-LISP-NESTING+ (LISP-TOO-DEEP-P), before
-a reader recurses into it; otherwise return TEXT."
+  "Signal LISP-NESTING-LIMIT before the reader recurses past +MAX-LISP-NESTING+.
+Otherwise return TEXT."
   (when (lisp-too-deep-p text)
-    (error "The source nests lists and prefixes such as ' or #+ more than ~D ~
+    (error 'lisp-nesting-limit
+           :format-control "The source nests lists and prefixes such as ' or #+ more than ~D ~
 levels deep, which is deeper than cl-mcp will read: a reader recursing that ~
 far can exhaust the server's stack.  Split or flatten the form."
-           +max-lisp-nesting+))
+           :format-arguments (list +max-lisp-nesting+)))
   text)

@@ -34,6 +34,7 @@
            #:next-top-level-hint-line
            #:format-bracket-warning
            #:format-overwrite-recovery
+           #:standard-reader-candidate-p
            #:unreadable-dispatch-position
            #:format-unreadable-dispatch
            #:format-relocation-note
@@ -751,6 +752,23 @@ symbol character with no ) typo behind it."
                  target (getf scan :found) (getf scan :expected)
                  (getf scan :line) (getf scan :column) (getf scan :found)))))
 
+(defun standard-reader-candidate-p (text)
+  "True if TEXT neither mentions IN-READTABLE nor uses an undefined # dispatch.
+Scan even comments and strings: they could have another meaning under a custom
+reader. The second value flags a dispatch worth checking with the standard reader."
+  (unless (search "in-readtable" text :test #'char-equal)
+    (loop with standard = (copy-readtable nil)
+          with found = nil
+          for i = (position #\# text) then (position #\# text :start (1+ i))
+          for sub = (and i (position-if-not #'digit-char-p text :start (1+ i)))
+          while (and i sub)
+          do (let ((ch (char text sub)))
+               (cond ((member ch '(#\< #\) #\Space #\Tab #\Newline #\Page #\Return))
+                      (setf found t))
+                     ((null (get-dispatch-macro-character #\# ch standard))
+                      (return nil))))
+          finally (return (values t found)))))
+
 (defun unreadable-dispatch-position (text)
   "Return (values LINE COLUMN SUB-CHAR), 1-based, of the first # in TEXT that
 the standard makes the reader reject in any readtable that keeps its standard
@@ -766,21 +784,7 @@ the reader would read the text after it -- a regular expression, a heredoc --
 as standard syntax, where a #< in it is no evidence of anything."
   ;; Read only when such a # is there at all: the reader recurses, and a form
   ;; nested deep enough to stop the parser would exhaust the stack here.
-  (when (and (not (search "in-readtable" text :test #'char-equal))
-             (loop with standard = (copy-readtable nil)
-                   with found = nil
-                   for i = (position #\# text) then (position #\# text :start (1+ i))
-                   for sub = (and i (position-if-not #'digit-char-p text :start (1+ i)))
-                   while (and i sub)
-                   do (let ((ch (char text sub)))
-                        (cond ((member ch '(#\< #\) #\Space #\Tab #\Newline #\Page #\Return))
-                               (setf found t))
-                              ;; Undefined anywhere in the raw text -- a string
-                              ;; or a comment included, to be safe -- means
-                              ;; custom syntax: no verdict.
-                              ((null (get-dispatch-macro-character #\# ch standard))
-                               (return nil))))
-                   finally (return found)))
+  (when (nth-value 1 (standard-reader-candidate-p text))
     (with-input-from-string (in text)
       (handler-case
           (let ((*readtable* (copy-readtable nil))

@@ -51,8 +51,8 @@
   "Attach machine-readable remediation hints for broken Lisp delimiters.
 The default next step is lisp-edit-form, which repairs and writes a form.
 When OVERWRITABLE -- the file was judged by the edit tools' own parser (the
-same verdict fs-write-file's guard uses) to fail on a delimiter no readtable
-can fix -- the structural tools cannot locate any form in it, so the next
+same verdict fs-write-file's guard uses) to require a whole-file repair --
+the structural tools cannot reach the broken form, so the next
 step is the overwrite path: lisp-read-file (raw mode) to confirm the line,
 fs-read-file for the exact full text, apply the fix, fs-write-file with
 allow_unparseable_overwrite. Keying this on the parser rather than on the
@@ -66,9 +66,10 @@ delimiter-broken file outside the project root, which neither fs-write-file
 nor the structural tools can touch -- nothing is set: the prose is the
 whole answer, and a next_tool would only send the caller into a loop."
   (when (and (not no-tool)
-             (member kind '("extra-close" "mismatch" "unclosed"
-                            "unclosed-string" "unclosed-block-comment")
-                     :test #'string=))
+             (or overwritable
+                 (member kind '("extra-close" "mismatch" "unclosed"
+                                "unclosed-string" "unclosed-block-comment")
+                         :test #'string=)))
     (cond
       (overwritable
        (setf (gethash "fix_code" result) "overwrite_with_allow_unparseable"
@@ -289,6 +290,38 @@ does, so only there the characters before the window are added."
        (if (eql line 1)
            (+ column (second window-start))
            column)))
+
+(defun %reader-repair-guidance (result path text)
+  "Suggest a repair for a whole project file only if the overwrite guard agrees."
+  (when (%under-project-root-p path)
+    (let* ((source (fs-resolve-read-path path))
+           (reason (nth-value 1 (ignore-errors
+                                  (%file-unparseable-by-edit-tools-p source text)))))
+      (when (member reason '(:unreadable-dispatch :misplaced-comma :nesting-limit))
+        (let ((diagnosis
+                (when (eq reason :unreadable-dispatch)
+                  ;; The reader stopped after the #. Point at the # itself.
+                  (multiple-value-bind (line column sub-char) (unreadable-dispatch-position text)
+                    (when line
+                      (let ((pos (gethash "position" result)))
+                        (setf (gethash "line" pos) line
+                              (gethash "column" pos) column
+                              (gethash "offset" pos)
+                              (+ (loop with start = 0
+                                       repeat (1- line)
+                                       do (setf start (1+ (position #\Newline text :start start)))
+                                       finally (return start))
+                                 (1- column))))
+                      (format-unreadable-dispatch line column sub-char))))))
+          (setf (gethash "diagnosis_text" result)
+                (format nil "~@[~A ~]No structural edit of this file is possible: ~
+                             rewrite it whole with fs-write-file (path=~S, ~
+                             allow_unparseable_overwrite=true), reading the exact ~
+                             bytes with fs-read-file first."
+                        diagnosis
+                        (native-path-namestring
+                         (uiop:enough-pathname source (%project-root-truename)))))
+          (%maybe-add-lisp-edit-guidance result "reader-error" :overwritable t))))))
 
 (defun lisp-check-parens (&key path code offset limit)
   "Check balanced parentheses/brackets in CODE or PATH slice.
@@ -531,36 +564,8 @@ it is flagged in \"diagnosis_text\" as a likely artifact of the window."
                                   string or a comment, say), so treat it as a hint ~
                                   only; check the whole file before acting on it."
                              path base-off (length text))))
-             ;; A # no standard readtable reads, in a file that declares no
-             ;; readtable: the overwrite path is open for it, and the only one.
-             (when (and path (not partial) (%under-project-root-p path)
-                        (eq :unreadable-dispatch
-                            (nth-value 1 (ignore-errors
-                                          (%file-unparseable-by-edit-tools-p
-                                           (fs-resolve-read-path path) text)))))
-               (multiple-value-bind (u-line u-column) (unreadable-dispatch-position text)
-                 ;; The headline names the # too, not the character after it
-                 ;; where the reader stopped.
-                 (when u-line
-                   (let ((pos (gethash "position" h)))
-                     (setf (gethash "line" pos) u-line
-                           (gethash "column" pos) u-column
-                           (gethash "offset" pos)
-                           (+ (loop with start = 0
-                                    repeat (1- u-line)
-                                    do (setf start (1+ (position #\Newline text :start start)))
-                                    finally (return start))
-                              (1- u-column))))))
-               (setf (gethash "diagnosis_text" h)
-                     (format nil "~A No structural edit of this file is possible: ~
-                                  rewrite it whole with fs-write-file (path=~S, ~
-                                  allow_unparseable_overwrite=true), reading the exact ~
-                                  bytes with fs-read-file first."
-                             (multiple-value-call #'format-unreadable-dispatch
-                               (unreadable-dispatch-position text))
-                             (native-path-namestring
-                              (uiop:enough-pathname (fs-resolve-read-path path)
-                                                    (%project-root-truename)))))))
+             (when (and path (not partial))
+               (%reader-repair-guidance h path text)))
             (t
              ;; Both checks passed
              (setf (gethash "ok" h) t)))

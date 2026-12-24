@@ -122,7 +122,16 @@ read (so a LIMIT read can be told apart from a whole file)."
                "limit" limit
                "fd" (fd-count))
     (multiple-value-bind (text truncated file-length remaining)
-        (%read-file-string pn offset limit)
+        ;; Name the path outside the stream object (the sanitizer removes
+        ;; that object), and get the external format before the stream closes.
+        (handler-bind
+            ((sb-int:stream-decoding-error
+               (lambda (e)
+                 (error "Cannot decode ~A as ~A. Invalid octets: ~S."
+                        (uiop:native-namestring pn)
+                        (stream-external-format (stream-error-stream e))
+                        (sb-int:character-decoding-error-octets e)))))
+          (%read-file-string pn offset limit))
       (log-event :debug "fs.read.close"
                  "path" (namestring pn)
                  "fd" (fd-count))
@@ -164,11 +173,9 @@ is then never opened.  A file that cannot be opened or read signals as well."
 
 (defvar *lisp-file-unparseable-hook* nil
   "Predicate of two arguments (an absolute pathname and the file's text, which
-%LISP-FILE-UNPARSEABLE-P has read) that
-returns T when the structural editing tools cannot parse that Lisp file in a
-way no readtable can fix. The fs-write-file overwrite guard consults it so
-that overwriting is permitted exactly when lisp-edit-form and
-lisp-patch-form cannot locate any form in the file.
+%LISP-FILE-UNPARSEABLE-P has read) returning T and a reason when the source
+qualifies for an opt-in overwrite. :NO-FORMS means there is no anchor for a
+structural edit even though the file parses, so creation needs no warning.
 cl-mcp/src/lisp-edit-form-core installs a predicate built on its own parser
 (which understands named-readtable declarations); this indirection exists
 because fs cannot import that parser without a dependency cycle. When NIL
