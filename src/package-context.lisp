@@ -112,11 +112,6 @@ never looked up again, and this bounds what such entries keep.")
   source-path
   source-form)
 
-(defstruct synthesized-package-context
-  "Temporary package objects created for a single reader operation."
-  root-package
-  (created-packages nil :type list))
-
 (defun %designator-name (designator)
   "Return DESIGNATOR normalized to an uppercase package-name string."
   (typecase designator
@@ -750,13 +745,6 @@ and root directory."
       (error "Failed to synthesize package ~A in parent process: ~A"
              name e))))
 
-(defun %ensure-package-object (name created-packages-cell)
-  "Return package NAME, creating a temporary stub if needed."
-  (or (find-package name)
-      (let ((pkg (%make-package-with-guard name :use nil)))
-        (push pkg (car created-packages-cell))
-        pkg)))
-
 (defun %safe-use-list (package-names)
   "Return USE entries whose packages already exist in the parent."
   (loop for name in package-names
@@ -764,66 +752,79 @@ and root directory."
         when pkg
           collect (package-name pkg)))
 
-(defun %synthesize-package-context (spec)
-  "Create temporary packages needed to realize SPEC."
-  (let ((created-packages-cell (list nil)))
-    (let ((root
-            (or (find-package (package-spec-name spec))
-                (progn
-                  (dolist (entry (package-spec-local-nicknames spec))
-                    (%ensure-package-object (cdr entry) created-packages-cell))
-                  (let ((pkg (%make-package-with-guard
-                              (package-spec-name spec)
-                              :nicknames (package-spec-nicknames spec)
-                              :use (%safe-use-list (package-spec-use spec)))))
-                    (push pkg (car created-packages-cell))
-                    #+sbcl
-                    (dolist (entry (package-spec-local-nicknames spec))
-                      (sb-ext:add-package-local-nickname
-                       (car entry)
-                       (%ensure-package-object (cdr entry) created-packages-cell)
-                       pkg))
-                    #-sbcl
-                    (when (package-spec-local-nicknames spec)
-                      (error "Package-local nickname synthesis requires SBCL"))
-                    pkg)))))
-      (make-synthesized-package-context
-       :root-package root
-       :created-packages (nreverse (car created-packages-cell))))))
+(defun %shadowing-symbol (name source created)
+  "Find NAME in SOURCE, filling it in only for a stub this read created.
+The second value distinguishes a missing name from the symbol NIL."
+  (multiple-value-bind (symbol status) (when source (find-symbol name source))
+    (cond (status (values symbol t))
+          ((member source created)
+           (let ((new (make-symbol name)))
+             (import new source)
+             (values new t)))
+          (t (values nil nil)))))
 
-(defun %cleanup-synthesized-package-context (context)
-  "Delete temporary packages created for CONTEXT. Before deletion, the
-symbols that each package currently owns are recorded as becoming
-homeless-due-to-teardown so downstream display code can normalize
-them without affecting genuinely uninterned symbols."
-  (dolist (pkg (reverse (synthesized-package-context-created-packages context)))
-    (let ((name (ignore-errors (package-name pkg))))
-      (when (and name (find-package name))
-        (ignore-errors (record-homeless-on-teardown pkg))
-        (ignore-errors (delete-package pkg))))))
+(defun %shadow-declared-names (spec package created)
+  "Apply explicit shadows before :USE. A missing real import stays local."
+  (dolist (option (cddr (package-spec-source-form spec)))
+    (when (consp option)
+      (multiple-value-bind (items source)
+          (case (first option)
+            (:shadow (rest option))
+            (:shadowing-import-from
+             (when (consp (cdr option))
+               (let ((name (%designator-name (second option))))
+                 (values (cddr option) (and name (find-package name)))))))
+        (loop for (item) on items
+              when (typep item '(or symbol string character))
+                do (multiple-value-bind (symbol found)
+                       (%shadowing-symbol (string item) source created)
+                     (if found
+                         (shadowing-import (list symbol) package)
+                         (shadow (string item) package))))))))
+
+(defun %call-with-synthesized-package (spec thunk)
+  "Read under SPEC, undoing temporary packages even if setup itself fails."
+  (let ((created nil))
+    (flet ((create (name &optional nicknames)
+             (let ((pkg (%make-package-with-guard name :nicknames nicknames :use nil)))
+               (push pkg created)
+               pkg)))
+      (unwind-protect
+           ;; A local nickname can refer to the consumer itself, even via a nickname.
+           (let ((root (create (package-spec-name spec) (package-spec-nicknames spec))))
+             #+sbcl
+             (loop for (nickname . name) in (package-spec-local-nicknames spec)
+                   for target = (or (find-package name) (create name))
+                   do (sb-ext:add-package-local-nickname nickname target root))
+             #-sbcl
+             (when (package-spec-local-nicknames spec)
+               (error "Package-local nickname synthesis requires SBCL"))
+             ;; DEFPACKAGE shadows before applying :USE, including for real providers.
+             (%shadow-declared-names spec root created)
+             (use-package (%safe-use-list (package-spec-use spec)) root)
+             (let ((*package* root))
+               (call-with-managed-packages created thunk)))
+        ;; Delete the consumer before its providers. Record its symbols while
+        ;; they still have homes so display code can distinguish uninterned ones.
+        (dolist (pkg (reverse created))
+          (when (package-name pkg)
+            (ignore-errors (record-homeless-on-teardown pkg))
+            (ignore-errors (delete-package pkg))))))))
 
 (defun call-with-package-context (package-name thunk &key source-path)
   "Call THUNK with PACKAGE-NAME available as the current package context.
 If PACKAGE-NAME is absent in the parent image, attempt to reconstruct it from
 project source and bind *PACKAGE* to the synthesized package while THUNK runs."
-  (let ((name (%designator-name package-name)))
+  (let* ((name (%designator-name package-name))
+         (package (and name (find-package name)))
+         (spec (and name (not package) (discover-package-spec name :source-path source-path)))
+         (existing (or package (and spec (find-package (package-spec-name spec))))))
     (cond
-      ((null name)
-       (call-with-lenient-packages thunk))
-      ((find-package name)
-       (let ((*package* (find-package name)))
+      (existing
+       (let ((*package* existing))
          (call-with-lenient-packages thunk)))
-      (t
-       (let ((spec (discover-package-spec name :source-path source-path)))
-         (if (null spec)
-             (call-with-lenient-packages thunk)
-             (let ((context (%synthesize-package-context spec)))
-               (unwind-protect
-                    (let ((*package* (synthesized-package-context-root-package context)))
-                      (call-with-managed-packages
-                       (synthesized-package-context-created-packages context)
-                       thunk))
-                 (%cleanup-synthesized-package-context context)))))))))
+      (spec (%call-with-synthesized-package spec thunk))
+      (t (call-with-lenient-packages thunk)))))
 
 (defun call-with-file-package-context (file-path thunk &key text)
   "Call THUNK with the package context implied by FILE-PATH's IN-PACKAGE form."

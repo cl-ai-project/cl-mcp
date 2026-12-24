@@ -13,6 +13,12 @@
   (:use #:cl)
   (:import-from #:rove
                 #:deftest #:testing #:ok)
+  (:import-from #:eclector.reader)
+  (:import-from #:cl-mcp/src/lisp-read-file #:lisp-read-file)
+  (:import-from #:cl-mcp/src/lisp-edit-form #:lisp-edit-form)
+  (:import-from #:cl-mcp/src/lisp-patch-form #:lisp-patch-form)
+  (:import-from #:cl-mcp/src/code-refs-scan #:scan-text)
+  (:import-from #:cl-mcp/src/code-refs-core #:resolve-scan-forms)
   (:import-from #:cl-mcp/src/project-root
                 #:*project-root*)
   (:import-from #:cl-mcp/src/package-context
@@ -354,6 +360,212 @@ without the test waiting out the one-second margin."
        (error () nil))
      (ok (null (find-package "CL-MCP-TEST-SYNTH-UNWIND"))
       "package deleted after non-local exit")))))
+
+(deftest used-nickname-respects-symbol-identity
+  (call-with-temp-project
+   (lambda (root)
+     (write-source root "fees.lisp"
+                   "(defpackage #:cl-mcp-528-fees (:use #:cl) (:export #:fee))")
+     (dolist (shadow-p '(nil t))
+       (let ((source (write-source
+                      root "blend.lisp"
+                      (format nil "(defpackage #:cl-mcp-528-blend
+  (:use #:cl #:cl-mcp-528-fees)
+  ~:[~;(:shadow #:fee)~]
+  (:local-nicknames (#:af #:cl-mcp-528-fees)))
+(in-package #:cl-mcp-528-blend)" shadow-p))))
+         (dolist (reader (list #'read-from-string #'eclector.reader:read-from-string))
+           (dolist (form '("(fee af:fee)" "(af:fee fee)"
+                           "(fee cl-mcp-528-fees:fee)" "(cl-mcp-528-fees:fee fee)"))
+             (call-with-file-package-context
+              source
+              (lambda ()
+                (destructuring-bind (first second) (funcall reader form)
+                  (ok (eq (not shadow-p) (eq first second))
+                      (format nil "~A, shadow ~S" form shadow-p)))))
+             (ok (not (find-package "CL-MCP-528-BLEND")))
+             (ok (not (find-package "CL-MCP-528-FEES"))))))))))
+
+(deftest used-nicknames-still-conflict-and-unwind
+  (call-with-temp-project
+   (lambda (root)
+     (let ((file (write-source root "blend.lisp"
+                               "(defpackage #:cl-mcp-528-blend
+  (:use #:cl #:cl-mcp-528-fees #:cl-mcp-528-other)
+  (:local-nicknames (#:af #:cl-mcp-528-fees) (#:ao #:cl-mcp-528-other)))
+(in-package #:cl-mcp-528-blend)")))
+       (dolist (form '("(fee af:fee ao:fee)" "(af:fee ao:fee)" "(af:car)"))
+         (ok (handler-case
+                 (progn
+                   (call-with-file-package-context
+                    file (lambda () (eclector.reader:read-from-string form)))
+                   nil)
+               (package-error () t))
+             "a second provider or an inherited CL symbol still conflicts")
+         (dolist (name '("CL-MCP-528-BLEND" "CL-MCP-528-FEES" "CL-MCP-528-OTHER"))
+           (ok (not (find-package name)))))))))
+
+(deftest shadowing-import-from-selects-the-named-provider
+  (call-with-temp-project
+   (lambda (root)
+     (let ((file (write-source root "select.lisp"
+                               "(defpackage #:cl-mcp-528-select
+  (:use #:cl #:cl-mcp-528-fees #:cl-mcp-528-other)
+  (:shadowing-import-from #:cl-mcp-528-other #:fee)
+  (:local-nicknames (#:af #:cl-mcp-528-fees) (#:ao #:cl-mcp-528-other)))
+(in-package #:cl-mcp-528-select)")))
+       (dolist (reader (list #'read-from-string #'eclector.reader:read-from-string))
+         (dolist (form '("(fee af:fee ao:fee)" "(ao:fee af:fee fee)"))
+           (call-with-file-package-context
+            file
+            (lambda ()
+              (destructuring-bind (left other right) (funcall reader form)
+                (ok (eq left right))
+                (ok (not (eq left other)))
+                (ok (eq left (find-symbol "FEE" "AO"))))))
+           (dolist (name '("CL-MCP-528-SELECT" "CL-MCP-528-FEES" "CL-MCP-528-OTHER"))
+             (ok (not (find-package name))))))))))
+
+(deftest nickname-setup-respects-loaded-packages
+  (call-with-temp-project
+   (lambda (root)
+     (assert (notany #'find-package '("CL-MCP-528-USER" "CL-MCP-528-STUB")))
+     (let ((provider (make-package "CL-MCP-528-REAL" :use nil))
+           (own-car (make-symbol "CAR")))
+       (unwind-protect
+            (progn
+              (import own-car provider)
+              (export own-car provider)
+              (dolist (mode '(:conflict :shadow :import))
+                (let ((file (write-source
+                             root "real.lisp"
+                             (format nil "(defpackage #:cl-mcp-528-user
+  (:use #:cl #:cl-mcp-528-real)
+  ~A
+  (:local-nicknames (#:af #:cl-mcp-528-stub) (#:ar #:cl-mcp-528-real)))
+(in-package #:cl-mcp-528-user)"
+                                     (ecase mode
+                                       (:conflict "")
+                                       (:shadow "(:shadow #:car)")
+                                       (:import
+                                        "(:shadowing-import-from #:cl-mcp-528-real #:car)"))))))
+                  (flet ((check ()
+                           (ok (eq provider (find-package "AR")))
+                           (ok (eq own-car (find-symbol "CAR" "AR")))
+                           (ok (eq (if (eq mode :import) provider *package*)
+                                   (symbol-package (find-symbol "CAR"))))
+                           (ok (handler-case (progn (read-from-string "ar:absent") nil)
+                                 (reader-error () t)))
+                           (ok (null (find-symbol "ABSENT" provider)))))
+                    (if (not (eq mode :conflict))
+                        (call-with-file-package-context file #'check)
+                        (ok (handler-case
+                                (progn (call-with-file-package-context file #'check) nil)
+                              (package-error () t))
+                            "conflicting uses without a shadow are refused")))
+                  (ok (not (find-package "CL-MCP-528-USER")))
+                  (ok (not (find-package "CL-MCP-528-STUB")))
+                  (ok (eq provider (find-package "CL-MCP-528-REAL")))
+                  (ok (eq own-car (find-symbol "CAR" provider)))
+                  (ok (null (package-used-by-list provider))))))
+         (dolist (name '("CL-MCP-528-USER" "CL-MCP-528-STUB"))
+           (when (find-package name) (delete-package name)))
+         (delete-package provider))))))
+
+(defun check-nickname-tools (path text)
+  "Check both source tools and return the scan to resolve in a loaded image."
+  (let* ((view (lisp-read-file (namestring path)))
+         (replacement "(defun mix () (+ (fee 3) (af:fee 4)))")
+         (edit (lisp-edit-form :file-path (namestring path) :form-type "defun"
+                               :form-name "mix" :operation "replace" :dry-run t
+                               :content replacement)))
+    (ok (search "(defun mix () ...)" (gethash "content" view)))
+    (ok (gethash "would_change" edit))
+    (ok (equal replacement (gethash "preview_form" edit)))
+    (ok (equal text (uiop:read-file-string path))))
+  (scan-text text "FEE" :path "blend.lisp" :abs-path (namestring path)))
+
+(defun check-nickname-call-sites (scan target &optional (lines '(6 7)))
+  "Check the two calls in MIX against TARGET as a worker would."
+  (multiple-value-bind (forms unresolved) (resolve-scan-forms scan target)
+    (ok (not unresolved))
+    (ok (equal lines
+               (loop for form in forms
+                     append (loop for site in (getf form :sites)
+                                  when (equal "call" (getf site :kind))
+                                    collect (getf site :line)))))))
+
+(defun check-nickname-project (root fees clause first second)
+  "Scan a file before its packages exist, then resolve that scan and an inline one."
+  (let* ((text (format nil "(defpackage #:cl-mcp-528-blend
+  ~A
+  (:local-nicknames (#:af #:cl-mcp-528-fees)))
+(in-package #:cl-mcp-528-blend)
+(defun mix ()
+  (+ (~A 1)
+     (~A 2)))~%"
+                       clause first second))
+         (path (write-source root "blend.lisp" text))
+         (cold (check-nickname-tools path text)))
+    (assert (not (find-package "CL-MCP-528-BLEND")))
+    (assert (not (find-package "CL-MCP-528-FEES")))
+    (unwind-protect
+         (progn
+           (load fees)
+           (load path)
+           (let ((target (find-symbol "FEE" "CL-MCP-528-FEES")))
+             (ok (= 23 (uiop:symbol-call "CL-MCP-528-BLEND" "MIX")))
+             (check-nickname-call-sites cold target)
+             (check-nickname-call-sites (check-nickname-tools path text) target)))
+      (dolist (name '("CL-MCP-528-BLEND" "CL-MCP-528-FEES"))
+        (when (find-package name) (delete-package name))))))
+
+(deftest used-nickname-source-tools-before-and-after-load
+  (call-with-temp-project
+   (lambda (root)
+     (let ((fees (write-source root "fees.lisp"
+                               "(defpackage #:cl-mcp-528-fees (:use #:cl) (:export #:fee))
+(in-package #:cl-mcp-528-fees)
+(defun fee (x) (+ x 10))
+")))
+       (dolist (clause '("(:use #:cl #:cl-mcp-528-fees)"
+                         "(:use #:cl) (:import-from #:cl-mcp-528-fees #:fee)"))
+         (dolist (qualified '("af:fee" "cl-mcp-528-fees:fee"))
+           (check-nickname-project root fees clause "fee" qualified)
+           (check-nickname-project root fees clause qualified "fee")))))))
+
+(deftest self-nickname-survives-repeated-source-operations
+  (call-with-temp-project
+   (lambda (root)
+     (let* ((source "(defpackage #:cl-mcp-528-self
+  (:use #:cl) (:local-nicknames (#:me #:cl-mcp-528-self)))
+(in-package #:cl-mcp-528-self)
+(defun helper (a b) (+ a b))
+(defun target (a b) (me::helper a b))
+")
+            (path (namestring (write-source root "self.lisp" source))))
+       (assert (not (find-package "CL-MCP-528-SELF")))
+       (ok (search "(defun target (a b) ...)" (gethash "content" (lisp-read-file path))))
+       (ok (not (find-package "CL-MCP-528-SELF")))
+       (let ((edit (lisp-edit-form :file-path path :form-type "defun" :form-name "target"
+                                   :operation "replace" :dry-run t
+                                   :content "(defun target (a b) (me::helper b a))")))
+         (ok (gethash "would_change" edit)))
+       (let ((patch (lisp-patch-form :file-path path :form-type "defun" :form-name "target"
+                                     :old-text "helper a b" :new-text "helper b a"
+                                     :dry-run t)))
+         (ok (gethash "would_change" patch))
+         (ok (search "(me::helper b a)" (gethash "preview" patch))))
+       (ok (equal source (uiop:read-file-string path)))
+       (let ((scan (scan-text source "HELPER" :path "self.lisp" :abs-path path)))
+         (assert (not (find-package "CL-MCP-528-SELF")))
+         (unwind-protect
+              (progn
+                (load path)
+                (ok (= 42 (uiop:symbol-call "CL-MCP-528-SELF" "TARGET" 20 22)))
+                (check-nickname-call-sites scan (find-symbol "HELPER" "CL-MCP-528-SELF") '(5)))
+           (when (find-package "CL-MCP-528-SELF")
+             (delete-package "CL-MCP-528-SELF"))))))))
 
 (deftest discovery-survives-unreadable-vendored-file
  (testing "discovery does not abort when a vendored file signals a plain error on read"

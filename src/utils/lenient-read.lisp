@@ -81,6 +81,33 @@ Creates a stub package and invokes the USE-PACKAGE restart."
       (when r
         (invoke-restart r (find-package name))))))
 
+(defun %bare-symbol-in-user (name provider)
+  "Return the temporary symbol read for NAME before PROVIDER:NAME.
+Both packages must belong to the synthesized reader context. A shadowing
+symbol stays local, and a second provider must still conflict with the first."
+  (when (and (member *package* *managed-lenient-packages*)
+             (member provider *managed-lenient-packages*)
+             (member provider (package-use-list *package*)))
+    (multiple-value-bind (symbol status) (find-symbol name *package*)
+      (when (and (eq status :internal)
+                 (eq (symbol-package symbol) *package*)
+                 (not (member symbol (package-shadowing-symbols *package*)))
+                 (notany (lambda (used)
+                           (eq :external (nth-value 1 (find-symbol name used))))
+                         (package-use-list *package*)))
+        symbol))))
+
+(defun %export-stub-symbol (name package)
+  "Make NAME external in the temporary PACKAGE for a single-colon read.
+If a bare token came first, the reader has already put a symbol for it in
+the package using this stub. Export that very symbol so both tokens agree."
+  (multiple-value-bind (symbol status) (find-symbol name package)
+    (unless status
+      (setf symbol (or (%bare-symbol-in-user name package) (make-symbol name)))
+      (import symbol package))
+    (export symbol package)
+    symbol))
+
 (defun %handle-eclector-symbol-missing (condition stubs)
   "Handle Eclector's symbol-does-not-exist condition.
 Only handles the condition if the symbol's package is a stub we created.
@@ -91,12 +118,10 @@ symbol-is-not-external errors on repeated single-colon access."
     (when (and pkg
                (or (member pkg (car stubs) :test #'eq)
                    (member pkg *managed-lenient-packages* :test #'eq)))
-      (let ((sym-name (eclector.reader::desired-symbol-name condition)))
-        (let ((sym (intern sym-name pkg)))
-          (export sym pkg)
-          (let ((r (%find-restart-by-name "USE-VALUE" condition)))
-            (when r
-              (invoke-restart r sym))))))))
+      (let* ((name (eclector.reader::desired-symbol-name condition))
+             (symbol (%export-stub-symbol name pkg))
+             (restart (%find-restart-by-name "USE-VALUE" condition)))
+        (when restart (invoke-restart restart symbol))))))
 
 (defun %handle-eclector-symbol-not-external (condition stubs)
   "Handle Eclector's symbol-is-not-external condition.
@@ -137,7 +162,7 @@ is about a missing package, a missing symbol, or a non-external symbol."
              (when (and pkg
                         (or (member pkg (car stubs) :test #'eq)
                             (member pkg *managed-lenient-packages* :test #'eq)))
-               (export (intern sym-name pkg) pkg)
+               (%export-stub-symbol sym-name pkg)
                (let ((r (%find-restart-by-name "CONTINUE" condition)))
                  (when r (invoke-restart r))))))))
       ;; "The symbol ~S is not external in the ~A package."
@@ -150,7 +175,7 @@ is about a missing package, a missing symbol, or a non-external symbol."
              (when (and pkg
                         (or (member pkg (car stubs) :test #'eq)
                             (member pkg *managed-lenient-packages* :test #'eq)))
-               (export (intern sym-name pkg) pkg)
+               (%export-stub-symbol sym-name pkg)
                (let ((r (%find-restart-by-name "CONTINUE" condition)))
                  (when r (invoke-restart r)))))))))))
 
