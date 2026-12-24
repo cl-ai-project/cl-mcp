@@ -362,8 +362,8 @@ Writes nothing when ERROR-CONTEXT records no stack (a reader error)."
           timed-out)
   "Build the standard repl-eval response hash-table.
 Called by both the inline tool path and the worker handler.
-Returns a hash-table with content, stdout, stderr, and optional
-result_object_id, result_preview, and error_context.
+Returns content, stdout, stderr, the outcome for the tool to publish if
+negotiated, and optional result_object_id, result_preview, and error_context.
 The content text includes stdout/stderr/error-context/object-id
 so that MCP clients rendering only content[].text still see them --
 each displayed frame's locals included (%WRITE-FRAME-LOCALS), with the
@@ -372,9 +372,17 @@ under it.
 
 TIMED-OUT, repl-eval's sixth value, marks the response an error whose
 execution_status is \"execution-unknown\"."
-  (let ((ht (make-ht "stdout" stdout "stderr" stderr))
-        (object-id nil)
-        (effective-limit (or max-output-length *default-max-output-length*)))
+  ;; Classify before clipping the text or projecting the diagnostic. Neither
+  ;; the printed value nor the presence of frames identifies the outcome.
+  (let* ((outcome (cond (timed-out "timeout")
+                        ((getf error-context :diagnostic-capture-failed)
+                         "diagnostics-unavailable")
+                        (error-context "condition")
+                        (t "returned")))
+         (ht (make-ht "stdout" stdout "stderr" stderr
+                      "structuredContent" (make-ht "outcome" outcome)))
+         (object-id nil)
+         (effective-limit (or max-output-length *default-max-output-length*)))
     ;; Determine object-id (needed for text enrichment below)
     (when (and (null error-context) (inspectable-p raw-value))
       (if include-result-preview

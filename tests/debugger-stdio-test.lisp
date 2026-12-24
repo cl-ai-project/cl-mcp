@@ -34,12 +34,13 @@
                      (sb-ext:exit :code 77 :abort t)))))"
       (format nil "(cl-mcp:run :transport :stdio :worker-pool ~S)" pool)))))
 
-(defun send-evaluations (input)
+(defun send-evaluations (input pool)
   "Run both entry paths, check restart lifetime, then recover within one evaluation."
   (write-line "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}" input)
   (write-line "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}" input)
-  (flet ((send (id code)
-           (let* ((arguments (make-ht "code" code "timeout_seconds" 2))
+  (flet ((send (id code &optional (limit 50000))
+           (let* ((arguments (make-ht "code" code "timeout_seconds" 2
+                                     "max_output_length" limit))
                   (params (make-ht "name" "repl-eval" "arguments" arguments)))
              (write-line (response-json (make-ht "jsonrpc" "2.0" "method" "tools/call"
                                                  "id" id "params" params))
@@ -62,7 +63,15 @@
                  (restart-case (read input)
                    (:use-default (value)
                      :report \"Use a backup reading.\"
-                     value))))"))
+                     value))))")
+    (when pool
+      (send 6 "(progn
+                 (define-condition unreadable-diagnostic (condition) ()
+                   (:report (lambda (c s)
+                              (declare (ignore c s))
+                              (error \"secondary\"))))
+                 (invoke-debugger (make-condition 'unreadable-diagnostic)))" 0)
+      (send 7 "(sb-ext:exit :code 73 :abort t)")))
   (close input))
 
 (defun debugger-replies (pool)
@@ -71,7 +80,7 @@
                                     :input :stream :output :stream :error-output :interactive)))
     (unwind-protect
          (sb-ext:with-timeout 90
-           (send-evaluations (uiop:process-info-input child))
+           (send-evaluations (uiop:process-info-input child) pool)
            (values
             (loop for line = (read-line (uiop:process-info-output child) nil)
                   while line for reply = (ignore-errors (parse-response line))
@@ -95,7 +104,23 @@
   "Only the inline INVOKE-DEBUGGER call should reach the host's policy."
   (multiple-value-bind (replies status) (debugger-replies pool)
     (ok (eql 0 status))
-    (ok (equal '(1 2 3 4 5) (mapcar (lambda (r) (json-at r "id")) replies)))
+    (ok (equal (if pool '(1 2 3 4 5 6 7) '(1 2 3 4 5))
+               (mapcar (lambda (r) (json-at r "id")) replies)))
+    (flet ((outcome (n)
+             (json-at (nth (1- n) replies) "result" "structuredContent" "outcome")))
+      (ok (equal "condition" (outcome 2)))
+      (ok (equal (if pool "condition" "returned") (outcome 3)))
+      (ok (equal "returned" (outcome 4)))
+      (when pool
+        (let ((failed (json-at (sixth replies) "result"))
+              (lost (json-at (seventh replies) "result")))
+          (ok (equal "diagnostics-unavailable" (outcome 6)))
+          (ok (equal "...(truncated)" (json-text failed)))
+          (ok (hash-table-p (json-at failed "error_context")))
+          (ok (equal "worker-error" (outcome 7)))
+          (ok (json-at lost "isError"))
+          (ok (equal "execution-unknown"
+                     (json-at lost "structuredContent" "execution_status"))))))
     (check-diagnostic (second replies))
     (if pool
         (check-diagnostic (third replies))

@@ -9,6 +9,7 @@
   (:import-from #:cl-mcp/src/repl-core
                 #:repl-eval
                 #:*default-eval-package*)
+  (:import-from #:cl-mcp/src/state #:protocol-version)
   (:import-from #:cl-mcp/src/tools/helpers
                 #:make-ht #:result #:arg-validation-error)
   (:import-from #:cl-mcp/src/tools/define-tool
@@ -20,6 +21,30 @@
   (:export #:repl-eval #:*default-eval-package*))
 
 (in-package #:cl-mcp/src/repl)
+
+(defun %publish-eval-outcome (reply version)
+  "Expose the evaluator's outcome only to clients that negotiated structured results.
+The proxy can also answer without an evaluator result, e.g. after a worker exit."
+  (let ((report (gethash "result" reply)))
+    (when report
+      (if (and version (string>= version "2025-06-18"))
+          (let ((data (or (gethash "structuredContent" report)
+                          (make-ht "outcome" "worker-error")))
+                (content (gethash "content" report)))
+            ;; Clients that show only structuredContent still need the displayed
+            ;; result, including any separate worker diagnostic. Reuse the bounded
+            ;; text here, outside the worker RPC, without copying the object graph.
+            (setf (gethash "summary" data)
+                  (if (= 1 (length content))
+                      (gethash "text" (elt content 0))
+                      (format nil "~{~A~^~%~}" (map 'list (lambda (item) (gethash "text" item))
+                                                     content))))
+            (dolist (key '("execution_status" "result_object_id"))
+              (when (gethash key report)
+                (setf (gethash key data) (gethash key report))))
+            (setf (gethash "structuredContent" report) data))
+          (remhash "structuredContent" report))))
+  reply)
 
 (define-tool "repl-eval" :description
  "Evaluate Common Lisp forms and return the last value as printed text.
@@ -57,6 +82,10 @@ the response includes:
 
 The preview reduces round-trips by providing immediate insight into the result structure.
 Use 'inspect-object' only when you need to drill deeper than the preview shows.
+
+On MCP 2025-06-18 and later, structuredContent.outcome distinguishes 'returned',
+'condition', 'diagnostics-unavailable', 'timeout' and 'worker-error' even at zero
+output length. Check execution_status before retrying after a timeout or worker error.
 
 When an error occurs, 'error_context' includes stack frames with local variables,
 and the backtrace in the content text lists each displayed frame's locals as
@@ -117,54 +146,56 @@ default to 10)")
    "locals_preview_skip_internal" :default t :description
    "Skip SBCL's own frames when counting for preview eligibility (default: true)"))
  :body
- (with-proxy-dispatch (id "worker/eval"
-                         (make-ht "code" code
-                                  "package" package
-                                  "print_level" print-level
-                                  "print_length" print-length
-                                  "timeout_seconds" timeout-seconds
-                                  "max_output_length" max-output-length
-                                  "safe_read" safe-read
-                                  "include_result_preview" include-result-preview
-                                  "preview_max_depth" preview-max-depth
-                                  "preview_max_elements" preview-max-elements
-                                  "locals_preview_frames" locals-preview-frames
-                                  "locals_preview_max_depth" locals-preview-max-depth
-                                  "locals_preview_max_elements" locals-preview-max-elements
-                                  "locals_preview_skip_internal" locals-preview-skip-internal))
-   ;; Fallback: inline execution (default when *use-worker-pool* is nil)
-   ;;
-   ;; Validated and defaulted here to match what the worker handler does, so
-   ;; the same input means the same thing with and without the worker pool:
-   ;; without this a zero ran unbounded here while the worker rejected it, and
-   ;; an omitted value ran unbounded here while the worker enforced 300 s.
-   (when (and timeout-seconds (not (plusp timeout-seconds)))
-     (error 'arg-validation-error
-            :arg-name "timeout_seconds"
-            :message "timeout_seconds must be a positive number"))
-   ;; Likewise: the worker rejects a negative max_output_length with a message
-   ;; naming the argument, while the inline path would hand it to repl-eval
-   ;; and get a raw TYPE-ERROR off its declaimed ftype instead.  The JSON
-   ;; schema can only say "integer", so the range has to be checked here.
-   (when (and max-output-length
-              (not (and (integerp max-output-length)
-                        (not (minusp max-output-length)))))
-     (error 'arg-validation-error
-            :arg-name "max_output_length"
-            :message "max_output_length must be a non-negative integer"))
-   (multiple-value-bind (printed raw-value stdout stderr error-context timed-out)
-       (repl-eval code :package (or package *package*) :print-level print-level
-        :print-length print-length
-        :timeout-seconds (or timeout-seconds 300)
-        :max-output-length max-output-length :safe-read safe-read
-        :locals-preview-frames locals-preview-frames :locals-preview-max-depth
-        locals-preview-max-depth :locals-preview-max-elements
-        locals-preview-max-elements :locals-preview-skip-internal
-        locals-preview-skip-internal)
-     (result id
-             (build-eval-response printed raw-value stdout stderr error-context
-                                  :include-result-preview include-result-preview
-                                  :preview-max-depth (or preview-max-depth 1)
-                                  :preview-max-elements (or preview-max-elements 8)
-                                  :max-output-length max-output-length
-                                  :timed-out timed-out)))))
+ (%publish-eval-outcome
+  (with-proxy-dispatch (id "worker/eval"
+                          (make-ht "code" code
+                                   "package" package
+                                   "print_level" print-level
+                                   "print_length" print-length
+                                   "timeout_seconds" timeout-seconds
+                                   "max_output_length" max-output-length
+                                   "safe_read" safe-read
+                                   "include_result_preview" include-result-preview
+                                   "preview_max_depth" preview-max-depth
+                                   "preview_max_elements" preview-max-elements
+                                   "locals_preview_frames" locals-preview-frames
+                                   "locals_preview_max_depth" locals-preview-max-depth
+                                   "locals_preview_max_elements" locals-preview-max-elements
+                                   "locals_preview_skip_internal" locals-preview-skip-internal))
+    ;; Fallback: inline execution (default when *use-worker-pool* is nil)
+    ;;
+    ;; Validated and defaulted here to match what the worker handler does, so
+    ;; the same input means the same thing with and without the worker pool:
+    ;; without this a zero ran unbounded here while the worker rejected it, and
+    ;; an omitted value ran unbounded here while the worker enforced 300 s.
+    (when (and timeout-seconds (not (plusp timeout-seconds)))
+      (error 'arg-validation-error
+             :arg-name "timeout_seconds"
+             :message "timeout_seconds must be a positive number"))
+    ;; Likewise: the worker rejects a negative max_output_length with a message
+    ;; naming the argument, while the inline path would hand it to repl-eval
+    ;; and get a raw TYPE-ERROR off its declaimed ftype instead.  The JSON
+    ;; schema can only say "integer", so the range has to be checked here.
+    (when (and max-output-length
+               (not (and (integerp max-output-length)
+                         (not (minusp max-output-length)))))
+      (error 'arg-validation-error
+             :arg-name "max_output_length"
+             :message "max_output_length must be a non-negative integer"))
+    (multiple-value-bind (printed raw-value stdout stderr error-context timed-out)
+        (repl-eval code :package (or package *package*) :print-level print-level
+         :print-length print-length
+         :timeout-seconds (or timeout-seconds 300)
+         :max-output-length max-output-length :safe-read safe-read
+         :locals-preview-frames locals-preview-frames :locals-preview-max-depth
+         locals-preview-max-depth :locals-preview-max-elements
+         locals-preview-max-elements :locals-preview-skip-internal
+         locals-preview-skip-internal)
+      (result id
+              (build-eval-response printed raw-value stdout stderr error-context
+                                   :include-result-preview include-result-preview
+                                   :preview-max-depth (or preview-max-depth 1)
+                                   :preview-max-elements (or preview-max-elements 8)
+                                   :max-output-length max-output-length
+                                   :timed-out timed-out))))
+  (protocol-version state)))
