@@ -496,13 +496,33 @@ Output fields:
   - Structures: `class` name, `slots` array
   - Functions: `name`, `lambda_list` (SBCL only)
 - `meta` includes `truncated` and `max_elements` for collections and the starting
-  `offset` when positive. Sizes describe the whole object. Lists report `length`
-  (a string `">N"` when the end is unknown), arrays report `total_elements`,
-  hash tables report `count`, and instances and structures report `slot_count`.
+  `offset` when positive. Sizes describe the whole object. Hash tables report
+  `count`, and instances and structures report `slot_count`.
 - `hint` (string, only when the object is the class its symbol names or a named generic function): points at `clos-describe`, which describes the class or generic function itself; `inspect-object` shows its internal representation. The text shows it as `Hint:`
 
+The same collection fields appear in `repl-eval`'s `result_preview`. Empty
+`elements` are `[]`. A complete page has `meta.truncated: false`.
+
+**Lists.** `meta.length` counts conses in a proper or dotted list. The dotted
+tail, when reached, has its own row. If the page stops at a new cons after
+visiting N conses, `length` is `">N"` and `truncated` is true. Inspection
+does not scan past the page to look for a cycle.
+
+When the CDR reaches a cons already visited, `length` is `"circular"` and
+`truncated` is false, even if the repeat falls exactly on the page boundary.
+`meta.cycle_start` is the zero-based index from the head, including skipped
+rows, and `meta.cycle_length` counts the conses in the loop. For example,
+`(41 . #1=(42 43 . #1#))` has `cycle_start` 1 and `cycle_length` 2.
+
+**Arrays.** `dimensions` and `meta.total_elements` describe the full storage.
+For a vector with a fill pointer, `meta.active_length` gives the sequence
+length. Paging and truncation use only those active elements. For example,
+`(make-array 9 :initial-element 42 :fill-pointer 2)` has `dimensions` of
+`[9]`, `total_elements` 9 and `active_length` 2. Only two rows can be read.
+
 Nested objects are returned as `object-ref` with their own `id` for further inspection.
-Circular references are detected and marked as `circular-ref`.
+Shared children reuse an id. An element or slot that points to an ancestor
+is marked as `circular-ref`.
 
 Each inspection or result preview can use up to 1000 distinct ids across the
 whole tree, including the root. Repeated and circular references reuse an id.

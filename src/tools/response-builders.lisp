@@ -46,6 +46,31 @@
 
 (in-package #:cl-mcp/src/tools/response-builders)
 
+(defun %inspection-for-json (node)
+  "Preserve NIL booleans and lists for Lisp callers, using false and [] on the wire.
+Walk the finite inspection tree, never the inspected objects. Primitive values
+and references need no copy. Hash entries, slots and dotted tails wrap children."
+  (unless (and (hash-table-p node)
+               (or (gethash "meta" node)
+                   (hash-table-p (gethash "key" node))
+                   (hash-table-p (gethash "value" node))))
+    (return-from %inspection-for-json node))
+  (let ((copy (copy-hash-table node))
+        (meta (gethash "meta" node)))
+    (when meta
+      (multiple-value-bind (flag present) (gethash "truncated" meta)
+        (when (and present (null flag))
+          (setf (gethash "meta" copy) (copy-hash-table meta)
+                (gethash "truncated" (gethash "meta" copy)) (json-bool nil)))))
+    (dolist (key '("elements" "entries" "slots" "dimensions"))
+      (multiple-value-bind (rows present) (gethash key node)
+        (when present
+          (setf (gethash key copy) (or (map 'list #'%inspection-for-json rows) #())))))
+    (dolist (key '("key" "value"))
+      (when (hash-table-p (gethash key node))
+        (setf (gethash key copy) (%inspection-for-json (gethash key node)))))
+    copy))
+
 (defun %build-error-context-ht (error-context)
   "Build a hash-table from an error-context plist for JSON serialization.
 ERROR-CONTEXT is a plist with keys :condition-type, :message, :restarts,
@@ -90,7 +115,7 @@ were recorded (:FRAMES-TRUNCATED), and frames_total then says how many."
                                                    (setf (gethash "object_id_omitted" lht) t))
                                                  (when (getf l :preview)
                                                    (setf (gethash "preview" lht)
-                                                         (getf l :preview)))
+                                                         (%inspection-for-json (getf l :preview))))
                                                  lht))
                                              (getf f :locals))
                                      'vector))))
@@ -360,7 +385,7 @@ execution_status is \"execution-unknown\"."
                               :max-elements preview-max-elements)))
                 (setf object-id (gethash "id" preview))
                 (setf (gethash "result_object_id" ht) object-id)
-                (setf (gethash "result_preview" ht) preview))
+                (setf (gethash "result_preview" ht) (%inspection-for-json preview)))
             (serious-condition ()
               ;; Fall back to simple registration without preview
               (let ((oid (register-object raw-value)))
@@ -1752,10 +1777,10 @@ Returns a response with content added, or an isError payload."
       (make-ht "isError" t
                "content" (text-content
                           (gethash "message" inspection-result)))
-      (progn
-        (setf (gethash "content" inspection-result)
+      (let ((response (%inspection-for-json inspection-result)))
+        (setf (gethash "content" response)
               (text-content (format-inspect-elements inspection-result)))
-        inspection-result)))
+        response)))
 
 (defun %macroexpand-result->ht (result)
   "Convert one MACROEXPAND-FORMS plist into a JSON-ready hash-table."

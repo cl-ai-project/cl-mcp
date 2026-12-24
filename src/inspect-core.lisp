@@ -131,19 +131,27 @@ row at depth one so even a single very large subtree makes progress."
 ;;; Type-specific inspection functions
 
 (defun %inspect-cons (object view depth)
-  "Inspect a list, including a dotted tail. Stop at a repeated CDR."
+  "Count distinct conses and report a repeated CDR by its absolute position."
   (let* ((limit (inspection-max-elements view))
          (meta (make-ht "max_elements" limit "truncated" nil))
          (seen (make-hash-table :test #'eq))
          (count 0)
-         (end-known-p nil))
+         (extent nil))
     (flet ((visit (offset emit)
              (loop with current = object
                    while (consp current)
-                   do (when (or (>= count (+ offset limit)) (gethash current seen))
+                   ;; A repeated cons is already known even at the page boundary.
+                   ;; Do not walk ahead to find a cycle outside this page.
+                   do (let ((start (gethash current seen)))
+                        (when start
+                          (setf extent "circular"
+                                (gethash "cycle_start" meta) start
+                                (gethash "cycle_length" meta) (- count start))
+                          (return)))
+                      (when (>= count (+ offset limit))
                         (setf (gethash "truncated" meta) t)
                         (return))
-                      (setf (gethash current seen) t)
+                      (setf (gethash current seen) count)
                       (when (>= count offset)
                         (funcall emit (%value-repr (car current) view depth)))
                       (incf count)
@@ -151,31 +159,34 @@ row at depth one so even a single very large subtree makes progress."
                    finally
                       ;; A dotted tail can exhaust the id budget after every
                       ;; cons has been counted.
-                      (setf end-known-p t)
+                      (setf extent count)
                       (when (and current (>= count offset))
                         (funcall emit (make-ht "kind" "dotted-tail"
                                                "value" (%value-repr current view depth)))))))
       (let ((elements (%collect-rows object view depth meta #'visit)))
-        (setf (gethash "length" meta)
-              (if end-known-p count (format nil ">~D" count)))
+        (setf (gethash "length" meta) (or extent (format nil ">~D" count)))
         (make-ht "kind" "list" "summary" (safe-prin1 object)
                  "elements" elements "meta" meta)))))
 
 (defun %inspect-array (object view depth)
-  "Inspect an array in row-major order, respecting a vector's fill pointer."
-  (let* ((vector-p (vectorp object))
-         (total (if vector-p (length object) (array-total-size object)))
+  "Report storage dimensions, but visit only active elements in row-major order."
+  (let* ((total (array-total-size object))
+         (pointer (and (vectorp object) (array-has-fill-pointer-p object)
+                       (fill-pointer object)))
+         (active (or pointer total))
          (limit (inspection-max-elements view))
          (meta (make-ht "total_elements" total "max_elements" limit)))
+    (when pointer
+      (setf (gethash "active_length" meta) pointer))
     (flet ((visit (offset emit)
-             (let ((end (min total (+ offset limit))))
-               (setf (gethash "truncated" meta) (< end total))
+             (let ((end (min active (+ offset limit))))
+               (setf (gethash "truncated" meta) (< end active))
                (loop for i from offset below end
                      do (funcall emit (%value-repr (row-major-aref object i) view depth))))))
       (make-ht "kind" "array" "summary" (safe-prin1 object)
                "element_type" (let ((type (array-element-type object)))
                                 (if (eq type t) "T" (prin1-to-string type)))
-               "dimensions" (if vector-p (list total) (array-dimensions object))
+               "dimensions" (array-dimensions object)
                "elements" (%collect-rows object view depth meta #'visit)
                "meta" meta))))
 
@@ -432,6 +443,25 @@ or for a cycle."
 offset=~D max_depth=1 max_elements=~D."
               (gethash "id" next) (gethash "offset" next) (gethash "max_elements" next)))))
 
+(defun %write-collection-status (stream node pad)
+  "Describe a cycle, a fill pointer or the rest of a clipped page."
+  (let* ((meta (gethash "meta" node))
+         (start (and meta (gethash "cycle_start" meta)))
+         (active (and meta (gethash "active_length" meta))))
+    (when start
+      (format stream "~&~ACDR of [~D] points to [~D]"
+              pad (1- (+ start (gethash "cycle_length" meta))) start))
+    (when active
+      (format stream "~&~AActive length ~D, capacity ~D"
+              pad active (gethash "total_elements" meta)))
+    (when (and meta (member (gethash "truncated" meta) '(t yason:true)))
+      (let ((next (inspection-continuation-text node))
+            (total (or active (gethash "total_elements" meta)
+                       (gethash "count" meta) (gethash "length" meta))))
+        (if next
+            (format stream "~&~A... (truncated) ~A" pad next)
+            (format stream "~&~A... (truncated, ~A total)" pad total))))))
+
 (defun %write-inspect-body (stream node indent depth)
   "Write NODE's elements, entries, slots and truncation note to STREAM, each
 line indented INDENT spaces, recursing into a child that was itself expanded.
@@ -495,17 +525,7 @@ its structure under the row it keys reads as the value's."
                                (when (hash-table-p v)
                                  (or (gethash "id" v) (gethash "ref_id" v))))
                        (nested v))))))
-      (let ((meta (gethash "meta" node)))
-        (when (and (hash-table-p meta) (gethash "truncated" meta))
-          ;; Different inspectors use different keys for total count:
-          ;; list="length", vector/array="total_elements", hash-table="count"
-          (let ((total (or (gethash "total_elements" meta)
-                           (gethash "count" meta)
-                           (gethash "length" meta))))
-            (let ((next (inspection-continuation-text node)))
-              (if next
-                  (format stream "~&~A... (truncated) ~A" item-pad next)
-                  (format stream "~&~A... (truncated, ~A total)" item-pad total)))))))))
+      (%write-collection-status stream node item-pad))))
 
 (defun format-inspect-elements (inspection-result &key (header t))
   "Format structured inspection data as human-readable text lines.
