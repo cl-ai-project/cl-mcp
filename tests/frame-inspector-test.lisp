@@ -4,6 +4,10 @@
   (:use #:cl)
   (:import-from #:rove
                 #:deftest #:testing #:ok)
+  (:import-from #:cl-mcp/src/object-registry
+                #:*object-registry* #:make-object-registry #:lookup-object
+                #:registry-count #:+max-registry-size+)
+  (:import-from #:cl-mcp/src/tools/response-builders #:build-eval-response)
   (:import-from #:cl-mcp/src/frame-inspector
                 #:capture-error-context
                 #:capture-debugger-error-context))
@@ -110,6 +114,31 @@
             "a positive locals preview must expose the original secondary condition")))))
 
 #+sbcl
+(defclass registry-clearing-printer () ())
+
+#+sbcl
+(defmethod print-object ((object registry-clearing-printer) stream)
+  (cl-mcp/src/object-registry:clear-registry)
+  (write-string "#<clear>" stream))
+
+#+sbcl
+(deftest a-registry-clear-in-a-local-preview-keeps-the-diagnostic
+  (dolist (ordinary-p '(t nil))
+    (let ((*object-registry* (make-object-registry))
+          (object (make-hash-table)))
+      ;; Only the preview prints the contents of the hash table.
+      (setf (gethash :nested object) (make-instance 'registry-clearing-printer))
+      (let* ((ctx (capture-preview-local object #'error ordinary-p))
+             (local (find "OBJECT" (getf (first (getf ctx :frames)) :locals)
+                          :key (lambda (item) (getf item :name)) :test #'equal)))
+        (ok (equal "preview source" (getf ctx :message)))
+        (ok (stringp (getf local :value)))
+        (ok (getf local :object-id-omitted))
+        (ok (not (getf local :object-id)))
+        (ok (not (getf local :preview)))
+        (ok (not (getf ctx :pending-frame-ids)))))))
+
+#+sbcl
 (deftest ordinary-positive-preview-keeps-recovery-fallbacks
   (dolist (fixture '(diagnostic-preview-printer diagnostic-preview-inspector))
     (let ((object (make-hash-table)))
@@ -160,6 +189,82 @@
                                                  (first (gethash "slots" record))))))
             (ok (equal "circular-ref" (gethash "kind" self)))
             (ok (equal (gethash "id" preview) (gethash "ref_id" self)))))))))
+
+#+sbcl
+(defun capture-wide-locals (debugger-p n)
+  (declare (optimize (debug 3) (speed 0)))
+  (let ((a (coerce (loop for i below 300 collect (list i n :a)) 'vector))
+        (b (coerce (loop for i below 300 collect (list i n :b)) 'vector)))
+    (let ((result
+            (cond ((plusp n) (capture-wide-locals debugger-p (1- n)))
+                  (debugger-p
+                   (capture-debugger-error-context
+                    (make-condition 'simple-error :format-control "test") #'error
+                    :max-frames 4 :locals-preview-frames 3 :preview-max-elements 300))
+                  (t
+                   (capture-error-context
+                    (make-condition 'simple-error :format-control "test")
+                    :max-frames 4 :locals-preview-frames 3 :preview-max-elements 300)))))
+      (values result a b))))
+
+#+sbcl
+(deftest all-frame-locals-share-one-id-budget
+  (dolist (debugger-p '(nil t))
+    (let* ((*object-registry* (make-object-registry))
+           (frames (getf (capture-wide-locals debugger-p 2) :frames))
+           (checked 0)
+           (children 0)
+           (cut nil))
+      (loop for frame in frames
+            for index from 0 below 3
+            do (dolist (local (getf frame :locals))
+                 (let* ((name (getf local :name))
+                        (id (getf local :object-id))
+                        (object (and id (lookup-object id)))
+                        (preview (getf local :preview)))
+                   (when id (ok object "all local ids remain live"))
+                   (when (and object (member name '("A" "B") :test #'equal))
+                     (incf checked)
+                     (ok (equal (aref object 0) (list 0 index (if (equal name "A") :a :b))))
+                     (when preview
+                       (let ((rows (gethash "elements" preview))
+                             (meta (gethash "meta" preview)))
+                         (ok (equal (gethash "id" preview) id))
+                         (ok (loop for row in rows
+                                   for i from 0
+                                   always (eq (aref object i) (lookup-object (gethash "id" row)))))
+                         (incf children (length rows))
+                         (when (gethash "truncated" meta)
+                           (setf cut t)
+                           (ok (equal id (gethash "id" (gethash "continuation" meta)))))))))))
+      (ok (= checked 6) "reserve local handles across frames before expanding any preview")
+      (ok (>= children 600) "the innermost frame still gets its previews")
+      (ok cut)
+      (ok (<= (registry-count) +max-registry-size+)))))
+
+#+sbcl
+(deftest excess-locals-keep-their-text-without-an-expired-id
+  (let* ((*object-registry* (make-object-registry))
+         (first (list :first))
+         (locals (cons (list "FIRST" "(:FIRST)" first nil)
+                       (loop for i from 1 below +max-registry-size+
+                             collect (list "FILLER" "..." (list i) nil))))
+         (frames (list (list :index 0 :function "INNER" :locals locals)
+                       (list :index 1 :function "OUTER"
+                             :locals (list (list "EXCESS" "(:EXCESS)" (list :excess) nil)
+                                           (list "ALIAS" "(:FIRST)" first nil))))))
+    (cl-mcp/src/frame-inspector::%finish-frame-locals frames nil 1 8)
+    (let* ((context (list :condition-type "ERROR" :message "test" :frames frames))
+           (response (build-eval-response "" nil "" "" context))
+           (report (gethash "error_context" response))
+           (outer (aref (gethash "frames" report) 1))
+           (excess (aref (gethash "locals" outer) 0))
+           (alias (aref (gethash "locals" outer) 1)))
+      (ok (equal "(:EXCESS)" (gethash "value" excess)))
+      (ok (null (gethash "object_id" excess)))
+      (ok (gethash "object_id_omitted" excess))
+      (ok (search "object id limit" (gethash "text" (aref (gethash "content" response) 0))))
+      (ok (eq first (lookup-object (gethash "object_id" alias)))))))
 
 (deftest capture-error-context-basic
   (testing "captures condition type and message"

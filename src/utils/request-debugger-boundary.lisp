@@ -9,7 +9,7 @@
                 #:request-debugger-result-status
                 #:request-debugger-result-error)
   (:import-from #:cl-mcp/src/frame-inspector
-                #:capture-debugger-error-context)
+                #:capture-debugger-error-context #:finish-frame-ids)
   (:export #:*request-debugger-boundary-active*
            #:call-with-request-debugger-boundary
            #:request-debugger-result-status
@@ -129,6 +129,7 @@ No original condition is retained or printed, and no user restart is selected.")
           (let ((sb-ext:*invoke-debugger-hook* #'secondary-hook))
             (%escape-debugger
              context (apply #'capture-debugger-error-context condition #'diagnostic-condition
+                            :defer-ids t
                             (request-debugger-capture-options *request-debugger-config*)))))
         (%escape-debugger context nil))))
 
@@ -194,7 +195,7 @@ Ordinary signalling and user recovery are untouched until debugger entry."
           (ecase (%context-state context)
             (:running normal-result)
             (:debugger-unwinding
-             (let ((record (%context-pending context)))
+             (let ((record (finish-frame-ids (%context-pending context))))
                (%make-result :debugger
                              :error (make-condition 'request-debugger-escape-error
                                                     :context record

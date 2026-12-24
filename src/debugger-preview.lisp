@@ -1,6 +1,6 @@
 (defpackage #:cl-mcp/src/debugger-preview
   (:use #:cl)
-  (:import-from #:cl-mcp/src/object-registry #:inspectable-p #:register-object)
+  (:import-from #:cl-mcp/src/object-registry #:inspectable-p #:call-with-inspection-ids)
   (:import-from #:cl-mcp/src/utils/sanitize #:json-number-p)
   (:export #:generate-debugger-preview))
 
@@ -55,20 +55,37 @@
             (setf (gethash "lambda_list" result) (%print-preview lambda-list))))))
     result))
 
-(defun generate-debugger-preview (object &key (max-depth 1) (max-elements 8))
+(defun generate-debugger-preview (object &key (max-depth 1) (max-elements 8) id-for)
   "Collect an object preview only under a debugger diagnostic boundary.
 
 This collector has no printer or inspector recovery handlers: every secondary
 condition must reach the caller's diagnostic handler or secondary debugger hook.
 It depends only on the registry, not on the ordinary inspector's tool graph."
+  (unless id-for
+    (return-from generate-debugger-preview
+      (call-with-inspection-ids
+       (lambda (allocate)
+         (generate-debugger-preview object :max-depth max-depth :max-elements max-elements
+                                           :id-for allocate)))))
   (let ((seen (make-hash-table :test #'eq))
         (active (make-hash-table :test #'eq)))
     (labels
-        ((id-for (value)
+        ((handle (value)
            (or (gethash value seen)
-               (setf (gethash value seen) (register-object value))))
+               (let ((id (funcall id-for value)))
+                 ;; Do not intercept any conditions in the diagnostic path.
+                 ;; A local already has a reserved root. Leave its expansion
+                 ;; to inspect-object if the remaining budget cannot fit it.
+                 (unless id
+                   (let ((root (gethash object seen)))
+                     (return-from generate-debugger-preview
+                       (%table "kind" "object-ref" "id" root "summary" (%print-preview object)
+                               "meta" (%table "truncated" t "continuation"
+                                              (%table "id" root "offset" 0 "max_depth" 1
+                                                      "max_elements" max-elements))))))
+                 (setf (gethash value seen) id))))
          (reference (value &optional circular-p)
-           (let ((id (id-for value)))
+           (let ((id (handle value)))
              (if circular-p
                  (%table "kind" "circular-ref" "ref_id" id
                          "summary" (format nil "<circular to #~A>" id))
@@ -137,7 +154,7 @@ It depends only on the registry, not on the ordinary inspector's tool graph."
                      "class" (%type-name value) "summary" (%print-preview value)
                      "slots" (nreverse slots) "meta" (%table "slot_count" (length slots)))))
          (expand (value depth)
-           (let ((id (id-for value)))
+           (let ((id (handle value)))
              (setf (gethash value active) t)
              (unwind-protect
                   (let ((result

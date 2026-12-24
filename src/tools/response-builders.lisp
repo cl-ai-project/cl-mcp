@@ -13,6 +13,7 @@
                 #:inspectable-p #:register-object)
   (:import-from #:cl-mcp/src/inspect-core
                 #:generate-result-preview
+                #:inspection-continuation-text
                 #:format-inspect-elements)
   (:import-from #:cl-mcp/src/utils/sanitize
                 #:sanitize-for-json)
@@ -85,6 +86,8 @@ were recorded (:FRAMES-TRUNCATED), and frames_total then says how many."
                                                  (when (getf l :object-id)
                                                    (setf (gethash "object_id" lht)
                                                          (getf l :object-id)))
+                                                 (when (getf l :object-id-omitted)
+                                                   (setf (gethash "object_id_omitted" lht) t))
                                                  (when (getf l :preview)
                                                    (setf (gethash "preview" lht)
                                                          (getf l :preview)))
@@ -179,6 +182,9 @@ visible before locals were written here at all."
                   (%clip-local-text (sanitize-for-json (getf local :value))
                                     *locals-value-max-chars*)
                   (getf local :object-id))
+          (case (getf local :object-id-omitted)
+            (:cleared (write-string "  [object registry cleared]" stream))
+            ((t) (write-string "  [object id limit reached]" stream)))
           (let ((preview (getf local :preview)))
             (when (hash-table-p preview)
               (let ((body (format-inspect-elements preview :header nil))
@@ -375,11 +381,19 @@ execution_status is \"execution-unknown\"."
       (setf (gethash "isError" ht) t
             (gethash "execution_status" ht) "execution-unknown"))
     ;; Build enriched text for content[].text so MCP clients see everything
-    (let ((enriched
+    (let* ((preview (gethash "result_preview" ht))
+           (next (and preview (inspection-continuation-text preview)))
+           (marker (when object-id (format nil "[object-id: ~A]~@[~%~A~]" object-id next)))
+           ;; Keep the continuation visible to a text-only client even when
+           ;; the printed value alone would consume the whole display budget.
+           (lead-with-marker (and next
+                                  (> (+ (length printed) 1 (length marker)) effective-limit)))
+           (enriched
             (with-output-to-string (s)
+              (when lead-with-marker (write-line marker s))
               (write-string printed s)
-              (when object-id
-                (format s "~&[object-id: ~A]" object-id))
+              (when (and marker (not lead-with-marker))
+                (format s "~&~A" marker))
               (when (and stdout (plusp (length stdout)))
                 (format s "~&~%;; stdout~%~A" stdout))
               (when (and stderr (plusp (length stderr)))

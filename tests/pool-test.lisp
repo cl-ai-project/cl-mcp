@@ -951,6 +951,31 @@ in the cleanup form regardless of success or failure."
                 (ok (= 3 (length elements))
                     "elements has 3 entries")))))))))
 
+(deftest e2e-inspection-continues-a-preview-through-worker
+  (unless (spawn-available-p)
+    (skip "ros not available"))
+  (let ((*use-worker-pool* t)
+        (*current-session-id* "e2e-inspect-page"))
+    (with-pool ()
+      (let* ((params (%make-eval-params
+                      "(coerce (loop for i below 1001 collect (list i)) 'vector)"))
+             (reply (progn
+                      (setf (gethash "preview_max_elements" params) 1001
+                            (gethash "print_length" params) 3)
+                      (proxy-to-worker 1 "worker/eval" params)))
+             (preview (gethash "result_preview" reply))
+             (next (gethash "continuation" (gethash "meta" preview))))
+        (ok next)
+        (when next
+          (ok (equal (gethash "result_object_id" reply) (gethash "id" next)))
+          (ok (= (length (gethash "elements" preview)) (gethash "offset" next)))
+          (let* ((page (proxy-to-worker 2 "worker/inspect-object" next))
+                 (rows (gethash "elements" page))
+                 (last-id (gethash "id" (aref rows (1- (length rows)))))
+                 (last-row (proxy-to-worker 3 "worker/inspect-object" (make-ht "id" last-id))))
+            (ok (= 1001 (+ (gethash "offset" next) (length rows))))
+            (ok (= 1000 (gethash "value" (aref (gethash "elements" last-row) 0))))))))))
+
 (deftest e2e-a-replaced-workers-object-id-is-stale
   (testing "an object id from a worker that was replaced is refused, not resolved"
     ;; The replacement numbers its objects from 1 again, so under integer ids

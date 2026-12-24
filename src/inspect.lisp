@@ -31,8 +31,9 @@ Use this to drill down into complex data structures like CLOS instances, structu
 An object id is an opaque string such as \"o-4f1c9a0e7b2d58c3a91e06f2d7b48c5e-17\", valid only in the
 worker image that issued it: once that worker is replaced -- a crash, a timeout,
 pool-kill-worker, a cancellation -- its ids are refused as OBJECT_STALE rather
-than resolved to anything else. Only the 1000 most recently registered objects
-are kept; an id evicted from that window is refused as OBJECT_NOT_FOUND."
+than resolved to anything else. The registry holds 1000 ids. Inspecting an id refreshes it.
+An evicted id is refused as OBJECT_NOT_FOUND. When the id limit cuts a page short,
+pass meta.continuation as the arguments of the next inspect-object call."
   :args ((object-id :type :string :json-name "id" :required t
                     :description "Object ID (a string) from repl-eval result_object_id, an [object-id: ...] marker, or a previous inspection")
          (max-depth :type :integer :json-name "max_depth"
@@ -40,13 +41,17 @@ are kept; an id evicted from that window is refused as OBJECT_NOT_FOUND."
 object's own elements, entries or slots are listed and nested objects appear as object-id refs; 0
 behaves like 1)")
          (max-elements :type :integer :json-name "max_elements"
-                       :description "Maximum elements for lists/arrays/hash-tables (default=50)"))
+                       :description "Maximum elements for lists/arrays/hash-tables (default=50)")
+         (offset :type :integer :json-name "offset"
+                 :description "Skip this many elements, entries or slots of the root (default=0)"))
   :body
   (with-proxy-dispatch (id "worker/inspect-object"
                           (make-ht "id" object-id
                                    "max_depth" max-depth
-                                   "max_elements" max-elements))
+                                   "max_elements" max-elements
+                                   "offset" offset))
     (result id (build-inspect-response
                 (inspect-object-by-id object-id
                                       :max-depth (or max-depth 1)
-                                      :max-elements (or max-elements 50))))))
+                                      :max-elements (or max-elements 50)
+                                      :offset (or offset 0))))))

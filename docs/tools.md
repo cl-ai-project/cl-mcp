@@ -386,6 +386,8 @@ Output fields:
 - `result_object_id` (string|null): an opaque id, such as `"o-4f1c9a0e7b2d58c3a91e06f2d7b48c5e-17"`; when the result is a non-primitive object (list, hash-table, CLOS instance, etc.), this ID can be used with `inspect-object` to drill down into its internal structure
 - `result_preview` (object, with `result_object_id`): a lightweight structural preview of the
   result — its kind, type and first elements or slots — shaped like `inspect-object`'s output
+  and subject to the same 1000-id limit. Pass `result_preview.meta.continuation`, when
+  present, to `inspect-object` to continue without evaluating the expression again.
 - `isError` and `execution_status`: when the evaluation timed out, the result is an
   error (`isError: true`) with `execution_status: "execution-unknown"`. It was stopped
   partway, or could not be stopped at all, so whether it did what it was asked, and what it
@@ -420,7 +422,17 @@ Output fields:
   it, nested as deep as `locals_preview_max_depth` reached. A value over 200 characters is cut
   with its full length noted, and a preview over 20 lines likewise: `print_level`/`print_length`
   bound a structure's depth and width but not a string, so one large local would otherwise spend
-  the whole `max_output_length` budget and drop the frames below it
+  the whole `max_output_length` budget and drop the frames below it.
+
+All frames in one error response share the 1000-id limit. The worker reserves
+ids for the non-primitive locals first, then expands previews from the
+innermost frame outwards. If a preview would run out of ids, use the local's
+`object_id` or its preview's `meta.continuation` with `inspect-object`. When
+the locals alone exceed 1000 distinct objects, later locals without an id
+keep their printed value and carry `object_id_omitted: true`. The worker
+publishes these ids after error reporting and unwind cleanups finish.
+If a cleanup clears the registry, the same omission flag marks invalidated
+locals. The original diagnostic and the printed values remain available.
 
 When this request-level debugger boundary is used, condition type/message,
 frames, locals when available, and restarts are captured before unwind.
@@ -457,13 +469,17 @@ Input:
 An id is valid only in the worker image that issued it. Once that worker is
 replaced -- a crash, a timeout, `pool-kill-worker`, a cancellation -- its ids
 are refused as `OBJECT_STALE`, never resolved to an object of the new image.
-An id of the current image whose object was evicted (only the most recent
-1000 are kept) is `OBJECT_NOT_FOUND`; a string that is not an id is
+The registry keeps 1000 ids. The worker registers the page together, placing
+the root last so that inspecting a child leaves room to resume the page.
+Subsequent requests can evict older ids.
+An evicted id of the current image is `OBJECT_NOT_FOUND`. A malformed id is
 `INVALID_OBJECT_ID`. An integer, as an older client sends, is refused before
 any lookup by the argument check: `id must be a string`.
 
 - `max_depth` (integer, optional, default 1): levels of nested objects to expand in place; at 1 the object's own elements, entries or slots are listed and nested objects appear as `object-ref`s. `0` behaves like `1`
 - `max_elements` (integer, optional): Maximum elements for lists/arrays/hash-tables (default=50)
+- `offset` (non-negative integer, default 0) skips that many elements, hash-table entries
+  or slots at the root. Nested objects still start at their first row.
 
 Output fields:
 - `kind`: Object type (`list`, `hash-table`, `array`, `instance`, `structure`, `function`,
@@ -479,13 +495,30 @@ Output fields:
   - CLOS instances: `class` name, `slots` array with `name`/`value` pairs
   - Structures: `class` name, `slots` array
   - Functions: `name`, `lambda_list` (SBCL only)
-- `meta`: `truncated` and `max_elements`, plus `length` for a list (a string `">N"` when
-  truncated), `total_elements` for an array and `count` for a hash-table; `slot_count` for an
-  instance or structure
+- `meta` includes `truncated` and `max_elements` for collections and the starting
+  `offset` when positive. Sizes describe the whole object. Lists report `length`
+  (a string `">N"` when the end is unknown), arrays report `total_elements`,
+  hash tables report `count`, and instances and structures report `slot_count`.
 - `hint` (string, only when the object is the class its symbol names or a named generic function): points at `clos-describe`, which describes the class or generic function itself; `inspect-object` shows its internal representation. The text shows it as `Hint:`
 
 Nested objects are returned as `object-ref` with their own `id` for further inspection.
 Circular references are detected and marked as `circular-ref`.
+
+Each inspection or result preview can use up to 1000 distinct ids across the
+whole tree, including the root. Repeated and circular references reuse an id.
+When a row would exceed the limit, the response stops before that row and sets
+`meta.truncated` to true. Pass `meta.continuation` directly as the arguments
+of the next `inspect-object` call. For example, take a vector of 50 rows,
+each a vector of 50 distinct lists. At depth 2 the first page fits 19 complete rows.
+
+```json
+{"id":"o-4f1c9a0e7b2d58c3a91e06f2d7b48c5e-42","offset":19,"max_depth":1,"max_elements":31}
+```
+
+The next page starts at index 19 and returns child ids at depth 1. Inspect
+those ids to expand individual rows. This also works when the first row alone
+exceeds the limit. Offsets refer to the current contents and iteration order
+of the object. Keep it unchanged between pages.
 
 Primitive elements, hash keys and values, and slot values carry both `value` and
 `printed`. The text rows use `printed` so a string `"A"`, symbol `A`, keyword
