@@ -205,9 +205,13 @@ point)."
             (when debug-source
               (let ((namestring (sb-di:debug-source-namestring debug-source)))
                 (when namestring
+                  ;; An optimized frame can have a file but no known offset.
+                  ;; Asking SBCL for that offset would abort the whole capture.
                   (let* ((tlf-offset
-                           (sb-di:code-location-toplevel-form-offset code-location))
-                         (start-positions (%debug-source-start-positions debug-source))
+                           (unless (sb-di:code-location-unknown-p code-location)
+                             (sb-di:code-location-toplevel-form-offset code-location)))
+                         (start-positions (when tlf-offset
+                                            (%debug-source-start-positions debug-source)))
                          (tlf-char (when (and start-positions tlf-offset
                                               (< tlf-offset (length start-positions)))
                                      (aref start-positions tlf-offset)))

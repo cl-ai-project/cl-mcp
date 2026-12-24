@@ -311,21 +311,45 @@
         (declare (optimize (debug 3) (speed 0)))
         (restart-case (error 'worker-metadata-condition)
           (worker-metadata-recovery () :recovered)))")
-    ;; Some SBCL versions have an unknown code location in the compiler's
-    ;; WITH-SIMPLE-CONDITION-RESTARTS frame for ERROR within RESTART-CASE.
-    ;; The every-secondary-condition policy then returns the safe minimal record.
-    ;; Explicit INVOKE-DEBUGGER above separately requires the full diagnostics.
+    ;; ERROR on a direct CONDITION can put an unknown location in SBCL's
+    ;; WITH-SIMPLE-CONDITION-RESTARTS frame.
     (let* ((result (%assert-local-failure worker "(worker-metadata-frame)"
                                           "WORKER-METADATA-CONDITION"))
            (context (gethash "error_context" result)))
-      (when (hash-table-p context)
-        (let ((message (gethash "message" context)))
-          (ok (member message '("metadata diagnostic"
-                                "Debugger entered; diagnostic capture unavailable.")
-                      :test #'equal))
-          (when (equal message "Debugger entered; diagnostic capture unavailable.")
-            (ok (zerop (length (gethash "frames" context))))
-            (ok (zerop (length (gethash "restarts" context))))))))))
+      (ok (equal "metadata diagnostic" (gethash "message" context)))
+      (ok (find "WORKER-METADATA-FRAME" (gethash "frames" context)
+                :key (lambda (frame) (gethash "function" frame)) :test #'search))
+      (ok (find "WORKER-METADATA-RECOVERY" (gethash "restarts" context)
+                :key (lambda (restart) (gethash "name" restart)) :test #'equal)))))
+
+(deftest pooled-worker-preserves-optimized-diagnostics
+  (with-boundary-worker (worker "debugger-boundary-optimized")
+    (%worker-eval "(defparameter *boundary-state* 73)")
+    (dolist (level '(0 3))
+      ;; At DEBUG 0 SBCL can keep the function and file but lack a form offset.
+      (%assert-success
+       (format nil
+               "(defun worker-optimized-frame (explicit-p)
+                  (declare (optimize (debug ~D) (speed 3) (safety 2)))
+                  (restart-case
+                      (let ((problem (make-condition 'simple-error
+                                                     :format-control \"Missing value\")))
+                        (if explicit-p (invoke-debugger problem) (error problem)))
+                    (:use-default () :report \"Use the default value.\" :recovered)))"
+               level)
+       "worker-optimized-frame")
+      (dolist (code '("(worker-optimized-frame t)" "(worker-optimized-frame nil)"))
+        (let* ((result (%assert-local-failure worker code "SIMPLE-ERROR"))
+               (context (gethash "error_context" result))
+               (frame (find "WORKER-OPTIMIZED-FRAME" (gethash "frames" context)
+                            :key (lambda (f) (gethash "function" f)) :test #'search))
+               (restart (find ":USE-DEFAULT" (gethash "restarts" context)
+                              :key (lambda (r) (gethash "name" r)) :test #'equal)))
+          (ok (equal "Missing value" (gethash "message" context)))
+          (ok (and frame (gethash "source_file" frame))
+              "the user frame keeps its source even without a line or locals")
+          (ok (and restart (equal "Use the default value." (gethash "description" restart))))
+          (%assert-success "(find-restart :use-default)" "nil"))))))
 
 (deftest pooled-worker-survives-report-secondary-error
   (with-boundary-worker (worker "debugger-boundary-report-error")
