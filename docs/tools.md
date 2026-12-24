@@ -4,10 +4,12 @@ Detailed input/output schemas and examples for all cl-mcp tools.
 
 ## Input errors
 
-A missing file, a path that the file tools refuse, an invalid search pattern or an unknown
-HyperSpec symbol yields `isError: true` on MCP 2025-11-25 and later. Read the explanation
-in `content` and correct the argument before retrying. Earlier protocol versions can return
-JSON-RPC `-32602` for these calls. Unexpected failures in a tool handler still use `-32603`.
+The `fs-*` tools, `clgrep-search` and `clhs-lookup` report input errors with
+`isError: true` on MCP 2025-11-25 and later. These include a missing file, a
+directory passed to `fs-read-file`, insufficient permissions, an invalid search pattern
+and an unknown HyperSpec symbol. Read the explanation in `content` before retrying.
+Earlier protocol versions can return JSON-RPC `-32602` for these calls. Unexpected
+failures in a tool handler still use `-32603`.
 
 ## Paths cl-mcp prints
 

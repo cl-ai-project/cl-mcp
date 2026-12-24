@@ -1663,6 +1663,9 @@
       (dolist (version '("2025-06-18" "2025-11-25"))
         (dolist (case '(("fs-read-file" "missing-290.txt" "path" "missing-290.txt")
                         ("fs-read-file" "not permitted" "path" "../outside-290.txt")
+                        ("fs-read-file" "fs-list-directory" "path" "")
+                        ("fs-read-file" "fs-list-directory" "path" "src")
+                        ("fs-read-file" "directory" "path" "src/" "limit" 0)
                         ("fs-read-file" "offset" "path" "README.md" "offset" -1)
                         ("fs-read-file" "limit" "path" "README.md" "limit" -1)
                         ("fs-read-file" "limit" "path" "README.md" "limit" 1048577)
@@ -1680,6 +1683,37 @@
         (let ((cl-mcp/src/project-root:*project-root* nil))
           (check-tool-refusal version "fs-get-project-info" (make-ht)
                               "fs-set-project-root"))))))
+
+(deftest tools-report-filesystem-permission-refusals
+  (if (zerop (sb-posix:geteuid))
+      (skip "Root can bypass the fixture's permission bits")
+      (let* ((base (ensure-directory-pathname
+                    (sb-posix:mkdtemp
+                     (uiop:native-namestring
+                      (merge-pathnames "cl-mcp-permissions-XXXXXX" (uiop:temporary-directory))))))
+             (native (uiop:native-namestring base))
+             (cl-mcp/src/project-root:*project-root* base)
+             (cl-mcp/src/state:*current-session-id* nil)
+             (*use-worker-pool* nil))
+        (unwind-protect
+             (progn
+               (with-open-file (file (merge-pathnames "existing" base)
+                                     :direction :output :if-does-not-exist :create)
+                 (write-string "keep" file))
+               (dolist (version '("2025-06-18" "2025-11-25"))
+                 (sb-posix:chmod native #o500)
+                 (dolist (path '("new" "nested/new"))
+                   (check-tool-refusal version "fs-write-file"
+                                       (make-ht "path" path "content" "unwritable") path))
+                 (sb-posix:chmod native 0)
+                 (check-tool-refusal version "fs-list-directory" (make-ht "path" ".")
+                                     "directory"))
+               (sb-posix:chmod native #o700)
+               (ok (equal "keep" (uiop:read-file-string (merge-pathnames "existing" base))))
+               (ok (not (probe-file (merge-pathnames "new" base))))
+               (ok (not (probe-file (merge-pathnames "nested/" base)))))
+          (sb-posix:chmod native #o700)
+          (uiop:delete-directory-tree base :validate t)))))
 
 (deftest repl-eval-rejects-invalid-ranges-before-dispatch
   (let ((cl-mcp/src/state:*current-session-id* nil))

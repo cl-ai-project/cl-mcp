@@ -115,6 +115,10 @@ read (so a LIMIT read can be told apart from a whole file)."
   (when (and limit (not (integerp limit)))
     (reject-input "limit must be an integer"))
   (let ((pn (fs-resolve-read-path path)))
+    ;; ALLOWED-READ-PATH normalizes an existing directory even without a final slash.
+    (when (uiop:directory-pathname-p pn)
+      (reject-input "Expected a file at ~A. Use fs-list-directory for a directory."
+                    (uiop:native-namestring pn)))
     (log-event :debug "fs.read.open"
                "path" (namestring pn)
                "offset" offset

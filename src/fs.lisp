@@ -601,6 +601,12 @@ listings stay useful."
     (unless (directory-exists-p pn)
       (reject-input "Directory ~A (resolved to ~A) does not exist or is not readable"
                     path (native-path-namestring pn)))
+    ;; SBCL's DIRECTORY can silently return NIL when the directory cannot be
+    ;; opened. Listing names and their types needs both read and search access.
+    (handler-case
+        (sb-posix:access (uiop:native-namestring pn) (logior sb-posix:r-ok sb-posix:x-ok))
+      (sb-posix:syscall-error (e)
+        (reject-input "Cannot list directory ~A. ~A" path e)))
     (let* ((patterns (list #P"*" #P"*.*"))
            (entries
             (loop for pat in patterns
@@ -792,7 +798,8 @@ lisp-edit-form with the readtable parameter."))
   (with-file-lock ((ensure-write-path path))
     (or (%existing-lisp-overwrite-error id path allow-unparseable-overwrite)
         (progn
-          (fs-write-file path content)
+          (handler-case (fs-write-file path content)
+            (file-error (e) (reject-input "Cannot write ~A. ~A" path e)))
           (let* ((warning (%post-write-parse-warning (ensure-write-path path) path content))
                  (payload (make-ht "success" t
                                    "content" (text-content
