@@ -1005,6 +1005,9 @@ lies above this one, the first frame of the backtrace."
     ;; than a fixed byte count.
     (flet ((consed (thunk)
              (sb-ext:gc :full t)
+             ;; The counter covers the whole process. Drain the work this GC
+             ;; queued for earlier suites before measuring either stream.
+             (sb-kernel:run-pending-finalizers)
              (let ((before (sb-ext:get-bytes-consed)))
                (funcall thunk)
                (- (sb-ext:get-bytes-consed) before))))
