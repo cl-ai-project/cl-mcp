@@ -434,12 +434,6 @@ publishes these ids after error reporting and unwind cleanups finish.
 If a cleanup clears the registry, the same omission flag marks invalidated
 locals. The original diagnostic and the printed values remain available.
 
-When this request-level debugger boundary is used, condition type/message,
-frames, locals when available, and restarts are captured before unwind.
-Restart entries are diagnostic snapshots only; they cannot be invoked after
-the response. The worker remaining alive does not make the evaluation
-transactional or restore mutated shared state.
-
 With the worker pool enabled, if the worker process itself exits, the in-flight
 call instead reports a worker crash and no `error_context` is available. If
 the pool supplies a replacement worker, it starts with fresh Lisp state; the
@@ -457,6 +451,49 @@ Response (excerpt):
 ```json
 {"result":{"content":[{"type":"text","text":"3"}]}}
 ```
+
+### Debugging and recovery
+
+Use the default worker pool for unattended evaluations. A pooled SBCL worker
+captures an unhandled error or an explicit `invoke-debugger` entry and ends
+the request. Inline execution (`:worker-pool nil`) leaves the host debugger
+in control. An ordinary `error` can still give you an `error_context` inline,
+but an explicit debugger entry may wait for an attached user, time out or
+exit the host without a reply.
+
+When reading a diagnostic, distinguish three things.
+
+- A local's printed `value` and optional `preview` describe what the worker
+  saw before unwinding. For example, a packet's state might be `:INVALID`.
+- Its `object_id`, when available, refers to the live object. Pass it as
+  `id` to `inspect-object` in the same REPL. An `unwind-protect` cleanup may
+  already have set that same packet's state to `:CLOSED`.
+- The entries in `error_context.restarts` describe choices available during
+  capture. The evaluation has unwound by the time you get the reply. A later
+  call cannot invoke that occurrence of a restart, even in the same worker.
+
+If you know the recovery policy, install a handler in the **same evaluation**.
+This example accepts a missing reading only at the end of this input stream.
+It returns `42` by invoking the restart while it is still active.
+
+```lisp
+(let ((input (make-string-input-stream "")))
+  (handler-bind
+      ((end-of-file
+         (lambda (condition)
+           (when (eq input (stream-error-stream condition))
+             (let ((restart (find-restart :use-default condition)))
+               (when restart (invoke-restart restart 42)))))))
+    (restart-case (read input)
+      (:use-default (value)
+        :report "Use a backup reading."
+        value))))
+```
+
+`handler-bind` responds to a signalled condition. Calling `invoke-debugger`
+directly bypasses that signalling step. Before retrying a failed or timed-out
+call, check what it already changed. Replaying a request can consume another
+record or repeat a write. A surviving worker does not roll back those effects.
 
 ## `inspect-object`
 Drill down into non-primitive objects by ID. Objects are registered when `repl-eval`

@@ -97,6 +97,7 @@
     "cl-mcp/tests/worker-leaked-thread-test"
     "cl-mcp/tests/pool-ownership-test"
     "cl-mcp/tests/debugger-boundary-worker-test"
+    "cl-mcp/tests/debugger-stdio-test"
     "cl-mcp/tests/spec-worker-test"
     "cl-mcp/tests/extension-wire-test"
     "cl-mcp/tests/startup-profile-test"

@@ -166,6 +166,9 @@ describes are not in the agent's tool list.
 
 Start the HTTP server from your REPL and keep using it alongside Claude Code:
 
+This example uses the host's debugger. If you will leave the server unattended,
+use the default worker pool by omitting `:worker-pool nil`.
+
 ```lisp
 (asdf:load-system :cl-mcp)  ; or (ql:quickload :cl-mcp)
 
@@ -321,11 +324,20 @@ structured failure. This preserves the worker for later requests, but it does
 not roll back side effects made before the failure. A process exit such as
 SB-EXT:EXIT remains a real worker crash and follows normal EOF/reaper recovery.
 
-Disable the worker pool with `MCP_NO_WORKER_POOL=1` or the `:worker-pool` keyword:
+**Keep the default worker pool for unattended calls.** Inline execution leaves
+debugger policy to the host, so you can keep using an attached SLIME or SLY
+debugger. An explicit `invoke-debugger` can leave a request waiting for input
+or terminate a noninteractive server before it sends a JSON reply. An evaluation
+timeout cannot guarantee a reply if the host exits.
+
+To use the host image, set `MCP_NO_WORKER_POOL=1` or pass `:worker-pool nil`.
 
 ```lisp
 (cl-mcp:run :transport :stdio :worker-pool nil)
 ```
+
+See [debugging and recovery](docs/tools.md#debugging-and-recovery) for what
+survives a failure and how to select a restart within the evaluation.
 
 ## Environment Variables
 
