@@ -731,6 +731,7 @@ Cleans up server and socket on exit. AUTHENTICATED selects post-auth tests."
         (let* ((response (%send-and-receive stream 400 "worker/inspect-object" params))
                (result (%result-of response)))
           (ok result "response has result")
+          (ok (equal "INVALID_OBJECT_ID" (gethash "code" result)))
           (ok (gethash "isError" result)
               "result has isError for nonexistent object"))))))
 

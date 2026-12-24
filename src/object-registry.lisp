@@ -18,10 +18,12 @@
   (:import-from #:bordeaux-threads
                 #:make-lock
                 #:with-lock-held)
+  (:import-from #:cl-ppcre #:scan)
   (:import-from #:cl-mcp/src/utils/random
                 #:generate-random-hex-string)
   (:export #:*object-registry*
            #:inspectable-p
+           #:object-id-p
            #:register-object
            #:lookup-object
            #:call-with-inspection-ids
@@ -86,17 +88,16 @@ with the lock held."
   "Return the handle naming object NUMBER of GENERATION."
   (format nil "o-~A-~D" generation number))
 
+(defun object-id-p (value)
+  "Whether VALUE has the wire spelling of an object id, independent of its registry."
+  (and (stringp value)
+       (not (null (scan "^o-[0-9a-fA-F]{32}-[1-9][0-9]*\\z" value)))))
+
 (defun %parse-handle (handle)
-  "Return HANDLE's generation and number as two values, or NIL when HANDLE is
-not a handle's shape."
-  (when (and (stringp handle) (> (length handle) 2)
-             (string= "o-" handle :end2 2))
+  "Return HANDLE's generation and number, or NIL for a malformed id."
+  (when (object-id-p handle)
     (let ((dash (position #\- handle :start 2)))
-      (when (and dash (> dash 2))
-        (let ((number (ignore-errors
-                       (parse-integer handle :start (1+ dash)))))
-          (when (and number (plusp number))
-            (values (subseq handle 2 dash) number)))))))
+      (values (subseq handle 2 dash) (parse-integer handle :start (1+ dash))))))
 
 ;;; Registry Operations
 
@@ -150,11 +151,10 @@ The caller holds the lock and has already verified the handle's generation."
 Returns three values: the object (or NIL), a boolean saying whether it was
 found, and why not when it was not:
 
-  :STALE    HANDLE was issued by another generation -- an earlier worker
-            image, or this registry before it was cleared.  The object it
-            named is gone with that state; nothing here stands for it.
-  :EVICTED  HANDLE is this generation's, and its object has since been
-            dropped to make room.
+  :STALE    HANDLE belongs to a different generation, possibly a live
+            worker in another session, an earlier worker or a cleared registry.
+  :UNISSUED This generation has not allocated a number this high.
+  :EVICTED  The number is below the counter but absent from storage.
   :INVALID  HANDLE is not a handle at all -- an integer id from a version
             that numbered objects, say."
   (multiple-value-bind (generation number) (%parse-handle handle)
@@ -163,6 +163,8 @@ found, and why not when it was not:
     (bt:with-lock-held ((object-registry-lock registry))
       (unless (equal generation (object-registry-generation registry))
         (return-from lookup-object (values nil nil :stale)))
+      (when (>= number (object-registry-next-id registry))
+        (return-from lookup-object (values nil nil :unissued)))
       (multiple-value-bind (object found-p)
           (gethash number (object-registry-storage registry))
         (if found-p
@@ -233,6 +235,9 @@ registered later under the same number."
     (fill (object-registry-history registry) nil)
     (setf (object-registry-head registry) 0
           (object-registry-count registry) 0
+          ;; A new generation has no issued numbers. Lower numbers from the
+          ;; previous one must not look like evictions in the new generation.
+          (object-registry-next-id registry) 1
           (object-registry-generation registry) nil)
     t))
 

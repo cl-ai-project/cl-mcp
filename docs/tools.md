@@ -545,15 +545,27 @@ failures (`failures_index` and the `[object-id: …]` markers in its text).
 Input:
 - `id` (string, required): Object ID from `repl-eval`'s `result_object_id`, an `[object-id: ...]` marker, or a previous `inspect-object` call
 
-An id is valid only in the worker image that issued it. Once that worker is
-replaced -- a crash, a timeout, `pool-kill-worker`, a cancellation -- its ids
-are refused as `OBJECT_STALE`, never resolved to an object of the new image.
+Use the id in the session and REPL that issued it. Replacing a worker after a
+crash, timeout, cancellation or `pool-kill-worker` invalidates its ids.
+Clearing the registry also starts a new generation.
 The registry keeps 1000 ids. The worker registers the page together, placing
 the root last so that inspecting a child leaves room to resume the page.
 Subsequent requests can evict older ids.
-An evicted id of the current image is `OBJECT_NOT_FOUND`. A malformed id is
-`INVALID_OBJECT_ID`. An integer, as an older client sends, is refused before
-any lookup by the argument check: `id must be a string`.
+A refused lookup returns `isError: true` and a machine-readable `code`.
+The text in `content` starts with the same code, followed by an explanation.
+Clients on MCP 2025-06-18 or later can also read
+`structuredContent.code` and, when present, `structuredContent.reason`.
+
+| Code | Meaning | Recovery |
+|---|---|---|
+| `OBJECT_STALE` | The generation differs. The id may still be live in another session or REPL. | Return to the issuing REPL or obtain a fresh id. |
+| `OBJECT_NOT_FOUND` | The current generation has no such object. The `reason` is `unissued` for numbers beyond the allocation counter and `evicted` for older unavailable entries. | Check the exact id or obtain a fresh one. |
+| `INVALID_OBJECT_ID` | The string has an invalid spelling. | Copy the opaque string unchanged, including the numeric suffix. |
+
+A negative `offset` returns `INVALID_OFFSET`. If an error occurs while
+inspecting an object after lookup, the code is `INSPECTION_FAILED`.
+An integer ID from an older client fails the argument check before lookup
+with `id must be a string`.
 
 - `max_depth` (integer, optional, default 1): levels of nested objects to expand in place; at 1 the object's own elements, entries or slots are listed and nested objects appear as `object-ref`s. `0` behaves like `1`
 - `max_elements` (integer, optional): Maximum elements for lists/arrays/hash-tables (default=50)
@@ -3030,6 +3042,8 @@ construction is supported; it does not guarantee successful draws or reductions.
   Strings and numbers are literals, arrays become Lisp lists, and JSON null and
   false both denote NIL. Use `{"symbol":"my-app:register"}`, `{"keyword":"new"}`
   or `{"object_id":"…"}` for an existing symbol, keyword or object in this worker.
+  Lookup failures use the same codes as `inspect-object`. For `OBJECT_NOT_FOUND`,
+  the status distinguishes `unissued-object-id` and `evicted-object-id`.
   `check-call` uses caller-owned arguments, so a function can mutate those objects.
   `check-fixture` sets up and cleans up its own state. Both responses report the
   selected case, outcome and failure phase. Pass `selected_case_selector` back as

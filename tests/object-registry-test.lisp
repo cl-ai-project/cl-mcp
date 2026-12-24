@@ -58,6 +58,28 @@
     (let ((registry (make-object-registry)))
       (ok (null (lookup-object 999 registry))))))
 
+(deftest lookup-distinguishes-unissued-and-malformed-ids
+  (let* ((registry (make-object-registry))
+         (first (register-object (list :first) registry))
+         (prefix (subseq first 0 (1+ (position #\- first :from-end t))))
+         (next (concatenate 'string prefix "2")))
+    (flet ((reason (id) (nth-value 2 (lookup-object id registry))))
+      (dolist (suffix '("0" "01" "+1" " 1" "1 " "1a" "1-2"))
+        (ok (eq :invalid (reason (concatenate 'string prefix suffix))) suffix))
+      (ok (eq :invalid (reason "o-abc-1")))
+      (ok (eq :unissued (reason next)))
+      (ok (eq :unissued (reason (concatenate 'string prefix "99999"))))
+      (ok (eq :stale (nth-value 2 (lookup-object next (make-object-registry)))))
+      (ok (= 1 (registry-count registry)))
+      (ok (equal next (register-object (list :second) registry)))
+      (ok (equal '(:second) (lookup-object next registry)))
+      (ok (equal '(:first) (lookup-object first registry)))
+      (clear-registry registry)
+      (let* ((new (register-object (list :new) registry))
+             (new-prefix (subseq new 0 (1+ (position #\- new :from-end t)))))
+        (ok (eq :stale (reason first)))
+        (ok (eq :unissued (reason (concatenate 'string new-prefix "2"))))))))
+
 (deftest clear-registry-removes-all
   (testing "clear-registry removes all objects"
     (let ((registry (make-object-registry)))

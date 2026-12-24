@@ -346,17 +346,23 @@ being LOOKUP-OBJECT's third value."
     (:stale
      (make-ht "error" t
               "code" "OBJECT_STALE"
-              "message" (format nil "Object ~A is stale: it was registered by an ~
-earlier worker image, or before its registry was cleared, and the object it named ~
-went with that state. Run again what gave the id -- evaluate the expression, or ~
-re-run the tests -- for a current object id."
+              "message" (format nil "Object ~A is stale in this session's current worker. ~
+It may belong to another session or REPL, a replaced worker, or a registry that was cleared. ~
+Use the issuing REPL or obtain a new id in this one."
+                                id)))
+    (:unissued
+     (make-ht "error" t
+              "code" "OBJECT_NOT_FOUND"
+              "reason" "unissued"
+              "message" (format nil "Object id ~A was never issued by this registry. ~
+Copy the exact id from the result in this REPL."
                                 id)))
     (:evicted
      (make-ht "error" t
               "code" "OBJECT_NOT_FOUND"
-              "message" (format nil "Object ~A is no longer registered: only the ~
-most recently registered objects are kept. Run again what gave the id -- evaluate ~
-the expression, or re-run the tests -- for a current object id."
+              "reason" "evicted"
+              "message" (format nil "Object ~A is no longer registered. It may have been evicted ~
+to make room for newer objects. Obtain a current id in this REPL."
                                 id)))
     (:invalid
      (make-ht "error" t

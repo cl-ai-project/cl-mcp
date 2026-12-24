@@ -17,8 +17,7 @@
                 #:resolve-check-wrapper #:call-with-check-deadline #:check-wrapper-message)
   (:import-from #:cl-mcp/src/utils/request-debugger-boundary
                 #:request-debugger-escape-error-p #:request-debugger-escape-error-display-text)
-  (:import-from #:cl-mcp/src/object-registry #:*object-registry* #:lookup-object)
-  (:import-from #:cl-ppcre #:scan)
+  (:import-from #:cl-mcp/src/object-registry #:*object-registry* #:lookup-object #:object-id-p)
   (:import-from #:yason)
   (:export #:spec-input-response))
 
@@ -58,9 +57,8 @@
     symbol))
 
 (defun %object-input (id &optional syntax-only)
-  ;; LOOKUP-OBJECT identifies the generation and eviction. Check the wire spelling
-  ;; too, so a permissively parsed integer suffix cannot alias a differently spelled id.
-  (unless (and (stringp id) (scan "^o-[0-9a-fA-F]{32}-[1-9][0-9]*\\z" id))
+  ;; A deadline may permit only syntax validation, without a registry lookup.
+  (unless (object-id-p id)
     (error 'input-problem :status :invalid-arguments :code "INVALID_OBJECT_ID"
                           :format-control "object_id requires a handle from this worker."))
   (when syntax-only (return-from %object-input nil))
@@ -71,6 +69,9 @@
            (error 'input-problem :status :stale-object-id :code "OBJECT_STALE"
                                  :format-control "The object id belongs to another worker or a ~
 previous registry generation. Obtain a current handle in this session."))
+          (:unissued
+           (error 'input-problem :status :unissued-object-id :code "OBJECT_NOT_FOUND"
+                                 :format-control "This registry never issued that object id."))
           (:evicted
            (error 'input-problem :status :evicted-object-id :code "OBJECT_NOT_FOUND"
                                  :format-control "This worker no longer retains the object."))

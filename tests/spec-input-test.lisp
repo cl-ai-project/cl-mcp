@@ -348,6 +348,12 @@
     (let ((cl-mcp/src/object-registry:*object-registry*
             (cl-mcp/src/object-registry::make-object-registry)))
       (let ((handle (register-object (list :old))))
+        (let* ((future (concatenate 'string handle "99999"))
+               (result (input-check "cl-spec:validate" "arguments"
+                                    (vector (make-ht "object_id" future) 1))))
+          (ok (equal "unissued-object-id" (field result "status")))
+          (ok (equal "OBJECT_NOT_FOUND" (field result "code")))
+          (ok (search "never issued" (input-text result))))
         (dotimes (index cl-mcp/src/object-registry::+max-registry-size+)
           (register-object (list index)))
         (let ((result (input-check "cl-spec:validate" "arguments"
