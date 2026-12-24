@@ -7,6 +7,7 @@
   (:use #:cl)
   (:import-from #:rove
                 #:deftest #:testing #:ok)
+  (:import-from #:cl-mcp/tests/clos-identity-helpers #:identity-report #:method-specialized-on)
   (:import-from #:cl-mcp/src/clos-core
                 #:clos-describe-report
                 #:*note-not-finalized*)
@@ -298,27 +299,6 @@ repl-eval's compilation unit would otherwise name the file \"repl-eval\"."
       (ok (notany (lambda (name) (search "COMMON-LISP:NIL" name))
                   (%strings class "precedence_list"))))))
 
-(defparameter *identity-fixture*
-  (asdf/system:system-relative-pathname :cl-mcp "tests/fixtures/clos-identity-fixture.lisp")
-  "CLOS definitions across two packages, exercising identity's package/name
-and EQL tagging apart from clos-fixture's display-string tests.")
-
-(defun %load-identity-fixture ()
-  "Compile and load the identity fixture with its truename as the source
-namestring, as %LOAD-FIXTURE does for the display-string fixture."
-  (let ((truename (truename *identity-fixture*)))
-    (uiop:with-temporary-file (:pathname fasl :type "fasl")
-      (with-compilation-unit (:override t :source-namestring (namestring truename))
-        (handler-bind ((warning #'muffle-warning))
-          (load (compile-file truename :output-file fasl :verbose nil :print nil)))))))
-
-(defun %identity-report (designator &key (limit 50))
-  "Load the identity fixture and return DESIGNATOR's report with the project
-root bound."
-  (%load-identity-fixture)
-  (let ((*project-root* (asdf:system-source-directory :cl-mcp)))
-    (clos-describe-report designator :limit limit)))
-
 (defun %identity (entry)
   "Return ENTRY's identity object."
   (gethash "identity" entry))
@@ -331,21 +311,13 @@ is an EQL specializer and whose datum PREDICATE accepts."
                                   (gethash "specializers" (%identity method))))
         when (and specializer (equal "eql" (gethash "kind" specializer))
                  (funcall predicate (gethash "datum" specializer)))
-          return (gethash "datum" specializer)))
-
-(defun %method-with-specializer-name (methods name)
-  "Return the entry in METHODS whose first specializer is a named class
-matching NAME exactly (case-sensitive), found by identity, not display text."
-  (find-if (lambda (method)
-             (let ((specializer (first (sequence->list
-                                        (gethash "specializers" (%identity method))))))
-               (and specializer (equal "class" (gethash "kind" specializer))
-                    (equal name (gethash "name" specializer)))))
-           methods))
+          return (gethash "datum" specializer)
+        finally (error "No matching EQL datum among methods on lines ~S."
+                       (mapcar (lambda (m) (gethash "line" m)) methods))))
 
 (deftest identity-distinguishes-generic-function-package-and-setf
   (testing "package A's ACT and its SETF function carry package and setf apart"
-    (let* ((report (%identity-report "cl-mcp-identity-a:act"))
+    (let* ((report (identity-report "cl-mcp-identity-a:act"))
            (gfs (%gfs report))
            (act-fn (gethash "generic_function" (%identity (first gfs))))
            (setf-act-fn (gethash "generic_function" (%identity (second gfs)))))
@@ -358,7 +330,7 @@ matching NAME exactly (case-sensitive), found by identity, not display text."
       (ok (equal "ACT" (gethash "name" setf-act-fn)))
       (ok (eq t (gethash "setf" setf-act-fn)))))
   (testing "package B's ACT identity names package B, not A"
-    (let* ((gf (first (%gfs (%identity-report "cl-mcp-identity-b:act"))))
+    (let* ((gf (first (%gfs (identity-report "cl-mcp-identity-b:act"))))
            (fn (gethash "generic_function" (%identity gf))))
       (ok (equal "CL-MCP-IDENTITY-B" (gethash "package" fn)))
       (ok (equal "ACT" (gethash "name" fn)))
@@ -379,7 +351,7 @@ matching NAME exactly (case-sensitive), found by identity, not display text."
       (ok (equal "+" (gethash "name" qualifier))))))
 
 (deftest identity-tags-eql-data-by-kind
-  (let ((methods (%methods (first (%gfs (%identity-report "cl-mcp-identity-a:act"))))))
+  (let ((methods (%methods (first (%gfs (identity-report "cl-mcp-identity-a:act"))))))
     (testing "an integer literal carries its decimal value as text"
       (ok (%eql-datum-of methods (lambda (d) (and (equal "integer" (gethash "kind" d))
                                                   (equal "3" (gethash "value" d)))))))
@@ -410,7 +382,7 @@ matching NAME exactly (case-sensitive), found by identity, not display text."
 
 (deftest identity-marks-unverifiable-eql-data-with-a-reason
   (testing "a string EQL datum is unverifiable, with a one-sentence reason"
-    (let* ((methods (%methods (first (%gfs (%identity-report "cl-mcp-identity-a:act")))))
+    (let* ((methods (%methods (first (%gfs (identity-report "cl-mcp-identity-a:act")))))
            (datum (%eql-datum-of methods (lambda (d) (equal "unverifiable" (gethash "kind" d))))))
       (ok (stringp (gethash "reason" datum)))
       (ok (plusp (length (gethash "reason" datum))))
@@ -419,12 +391,37 @@ matching NAME exactly (case-sensitive), found by identity, not display text."
       (ok (null (gethash "value" datum)))
       (ok (null (gethash "name" datum))))))
 
+(deftest identity-fixture-cleans-up-string-methods-on-return-and-unwind
+  (let ((act "cl-mcp-identity-a:act")
+        (*project-root* (asdf:system-source-directory :cl-mcp)))
+    (flet ((total (report)
+             (gethash "method_count" (first (%gfs report)))))
+      ;; Only the compiled string literal has a new EQL identity each load.
+      (let ((first (total (identity-report act)))
+            (live (total (clos-describe-report act))))
+        (ok (= first (1+ live)) "the snapshot includes the temporary string method")
+        (let ((message (handler-case (progn (identity-report act :limit 1) nil)
+                         (error (e) (princ-to-string e)))))
+          (ok (and message (search "truncated" message) (search "ACT" message))
+              "a short report fails before a missing method reaches GETHASH"))
+        (ok (= live (total (clos-describe-report act))) "the failed report cleaned up too")
+        (ok (= first (total (identity-report act))) "a second load adds only one string")
+        (ok (= live (total (clos-describe-report act))))))))
+
+(deftest identity-lookup-explains-a-missing-specializer
+  (let ((named (handler-case (method-specialized-on nil "MISSING")
+                 (error (e) (princ-to-string e))))
+        (datum (handler-case (%eql-datum-of nil #'identity)
+                 (error (e) (princ-to-string e)))))
+    (ok (and named (search "MISSING" named)))
+    (ok (and datum (search "EQL" datum)))))
+
 (deftest identity-tags-class-specializers-by-package-not-display-string
   (testing "same-named PROBE classes in two packages resolve to different identities"
-    (let* ((a-methods (%methods (first (%gfs (%identity-report "cl-mcp-identity-a:act")))))
-           (b-methods (%methods (first (%gfs (%identity-report "cl-mcp-identity-b:act")))))
-           (a-probe (%method-with-specializer-name a-methods "PROBE"))
-           (b-probe (%method-with-specializer-name b-methods "PROBE")))
+    (let* ((a-methods (%methods (first (%gfs (identity-report "cl-mcp-identity-a:act")))))
+           (b-methods (%methods (first (%gfs (identity-report "cl-mcp-identity-b:act")))))
+           (a-probe (method-specialized-on a-methods "PROBE"))
+           (b-probe (method-specialized-on b-methods "PROBE")))
       (ok a-probe)
       (ok b-probe)
       (ok (equal "CL-MCP-IDENTITY-A"
@@ -434,16 +431,16 @@ matching NAME exactly (case-sensitive), found by identity, not display text."
                  (gethash "package" (first (sequence->list
                                             (gethash "specializers" (%identity b-probe)))))))))
   (testing "|Foo| and |FOO| keep their exact case as distinct specializers"
-    (let* ((methods (%methods (first (%gfs (%identity-report "cl-mcp-identity-a:act")))))
-           (foo (%method-with-specializer-name methods "Foo"))
-           (foo-upper (%method-with-specializer-name methods "FOO")))
+    (let* ((methods (%methods (first (%gfs (identity-report "cl-mcp-identity-a:act")))))
+           (foo (method-specialized-on methods "Foo"))
+           (foo-upper (method-specialized-on methods "FOO")))
       (ok foo)
       (ok foo-upper)
       (ok (not (eq foo foo-upper))))))
 
 (deftest identity-reports-accessor-slot-class-and-access
   (testing "PROBE's reader and writer both carry access, slot, and owning class identity"
-    (let* ((gfs (%gfs (%identity-report "cl-mcp-identity-a:probe-value")))
+    (let* ((gfs (%gfs (identity-report "cl-mcp-identity-a:probe-value")))
            (reader (first (%methods (first gfs))))
            (writer (first (%methods (second gfs))))
            (reader-identity (%identity reader))
@@ -460,7 +457,7 @@ matching NAME exactly (case-sensitive), found by identity, not display text."
 
 (deftest identity-reports-class-identity
   (testing "a class's identity names its package and symbol, not a display string"
-    (let* ((report (%identity-report "cl-mcp-identity-b:probe"))
+    (let* ((report (identity-report "cl-mcp-identity-b:probe"))
            (class (gethash "class" report))
            (identity (%identity class)))
       (ok (equal "class" (gethash "kind" identity)))

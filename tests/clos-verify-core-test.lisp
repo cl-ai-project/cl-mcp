@@ -14,6 +14,8 @@
                 #:deftest #:testing #:ok)
   (:import-from #:cl-mcp/src/clos-verify-core
                 #:verify-entries)
+  (:import-from #:cl-mcp/tests/clos-identity-helpers
+                #:*identity-file* #:identity-report #:method-specialized-on)
   (:import-from #:cl-mcp/src/clos-core
                 #:clos-describe-report)
   (:import-from #:cl-mcp/src/code-refs-scan
@@ -53,9 +55,6 @@
 (defparameter *clos-fixture*
   (asdf/system:system-relative-pathname :cl-mcp "tests/fixtures/clos-fixture.lisp"))
 
-(defparameter *identity-fixture*
-  (asdf/system:system-relative-pathname :cl-mcp "tests/fixtures/clos-identity-fixture.lisp"))
-
 (defparameter *accessor-fixture*
   (asdf/system:system-relative-pathname :cl-mcp "tests/fixtures/clos-accessor-fixture.lisp"))
 
@@ -71,10 +70,6 @@ namestring, as cl-mcp/tests/clos-core-test's fixture loaders do."
 (defun %load-clos-fixture ()
   "Compile and load tests/fixtures/clos-fixture.lisp."
   (%compile-and-load *clos-fixture*))
-
-(defun %load-identity-fixture ()
-  "Compile and load tests/fixtures/clos-identity-fixture.lisp."
-  (%compile-and-load *identity-fixture*))
 
 (defun %load-accessor-fixture ()
   "Compile and load tests/fixtures/clos-accessor-fixture.lisp."
@@ -101,17 +96,6 @@ namestring, as cl-mcp/tests/clos-core-test's fixture loaders do."
 (defun %identity (entry)
   "Return ENTRY's identity object."
   (gethash "identity" entry))
-
-(defun %method-with-specializer-name (methods name)
-  "Return the entry in METHODS whose first specializer is a named class
-matching NAME exactly (case-sensitive), found by identity, not display
-text."
-  (find-if (lambda (method)
-             (let ((specializer (first (sequence->list
-                                        (gethash "specializers" (%identity method))))))
-               (and specializer (equal "class" (gethash "kind" specializer))
-                    (equal name (gethash "name" specializer)))))
-           methods))
 
 (defun %accessor-identity (report gf-name)
   "Return the identity of the sole method of REPORT's generic function whose
@@ -333,8 +317,7 @@ one result's \"status\"."
 
 (deftest verify-entries-rejects-a-generic-function-from-another-package
   (testing "package B's ACT does not match package A's ACT identity"
-    (%load-identity-fixture)
-    (let* ((identity (%identity (first (%gfs (%report "cl-mcp-identity-a:act")))))
+    (let* ((identity (%identity (first (%gfs (identity-report "cl-mcp-identity-a:act")))))
            (path (%write-tmp "verify-core-other-package.lisp"
                              (format nil "~{~A~%~}"
                                     (list "(in-package #:cl-mcp-identity-b)"
@@ -350,11 +333,10 @@ one result's \"status\"."
 
 (deftest verify-entries-distinguishes-escaped-symbol-case
   (testing "|Foo| and |FOO| resolve to distinct specializer identities"
-    (%load-identity-fixture)
-    (let* ((methods (%methods (first (%gfs (%report "cl-mcp-identity-a:act")))))
-           (foo-identity (%identity (%method-with-specializer-name methods "Foo")))
-           (foo-upper-identity (%identity (%method-with-specializer-name methods "FOO")))
-           (path (namestring (truename *identity-fixture*)))
+    (let* ((methods (%methods (first (%gfs (identity-report "cl-mcp-identity-a:act")))))
+           (foo-identity (%identity (method-specialized-on methods "Foo")))
+           (foo-upper-identity (%identity (method-specialized-on methods "FOO")))
+           (path (namestring (truename *identity-file*)))
            (foo-candidates (%candidates-for path "(defmethod act ((x |Foo|))"))
            (foo-upper-candidates (%candidates-for path "(defmethod act ((x |FOO|))")))
       (ok foo-identity)
@@ -386,8 +368,8 @@ one result's \"status\"."
                               (first (%gfs (%report "cl-mcp-verify-escape-test:touch")))))
                     ;; Found by identity: the live specializer class names are
                     ;; the 3-character A\B and the 2-character AB.
-                    (backslash (%identity (%method-with-specializer-name methods "A\\B")))
-                    (plain (%identity (%method-with-specializer-name methods "AB")))
+                    (backslash (%identity (method-specialized-on methods "A\\B")))
+                    (plain (%identity (method-specialized-on methods "AB")))
                     (backslash-candidates (%candidates-at path 5)) ; ((x |A\\B|))
                     (plain-candidates (%candidates-at path 6)))    ; ((x |A\B|))
                (ok backslash)
@@ -404,13 +386,20 @@ one result's \"status\"."
 ;;; EQL specializers: every tagged kind, plus quoting styles
 ;;; ---------------------------------------------------------------------------
 
+(defun %act-identity (methods needle)
+  "Return the ACT identity at NEEDLE, naming the form and source line on a miss."
+  (let* ((line (%line-of *identity-file* needle))
+         (method (find line methods :key (lambda (m) (gethash "line" m)))))
+    (assert method ()
+            "No ACT method for ~A on line ~D of ~A. Reported method lines: ~S."
+            needle line *identity-file* (mapcar (lambda (m) (gethash "line" m)) methods))
+    (%identity method)))
+
 (deftest verify-entries-judges-eql-data-by-kind
-  (%load-identity-fixture)
-  (let ((path (namestring (truename *identity-fixture*)))
-        (methods (%methods (first (%gfs (%report "cl-mcp-identity-a:act"))))))
+  (let ((path (namestring (truename *identity-file*)))
+        (methods (%methods (first (%gfs (identity-report "cl-mcp-identity-a:act"))))))
     (flet ((identity-at (needle)
-             (%identity (find (%line-of *identity-fixture* needle) methods
-                              :key (lambda (m) (gethash "line" m)))))
+             (%act-identity methods needle))
            (candidates-at (needle)
              (%candidates-for path needle)))
       (testing "a keyword literal matches, an integer identity does not"
@@ -461,10 +450,8 @@ one result's \"status\"."
             "the identity's evaluated value is 7 (an integer); the source form is a variable")))))
 
 (deftest verify-entries-confirms-quote-as-reader-or-operator
-  (%load-identity-fixture)
-  (let* ((methods (%methods (first (%gfs (%report "cl-mcp-identity-a:act")))))
-         (sym-line (%line-of *identity-fixture* "(defmethod act ((x (eql 'sym)))"))
-         (sym-identity (%identity (find sym-line methods :key (lambda (m) (gethash "line" m))))))
+  (let* ((methods (%methods (first (%gfs (identity-report "cl-mcp-identity-a:act")))))
+         (sym-identity (%act-identity methods "(defmethod act ((x (eql 'sym)))")))
     (testing "(quote sym), confirmed as CL:QUOTE, matches the same symbol as 'sym"
       (let* ((path (%write-tmp "verify-core-quote-operator.lisp"
                                (format nil "~{~A~%~}"
@@ -484,15 +471,15 @@ one result's \"status\"."
              (ok (equal "unverified" (%verify1 "q2" sym-identity candidates)))
           (ignore-errors (delete-file path)))))))
 
-(defun %act-identity (methods needle)
-  "Return the identity of the method in METHODS defined on the line of
-tests/fixtures/clos-identity-fixture.lisp on which NEEDLE starts."
-  (%identity (find (%line-of *identity-fixture* needle) methods
-                   :key (lambda (method) (gethash "line" method)))))
+(deftest verify-entries-reports-a-missing-fixture-method
+  (let* ((needle "(defmethod act ((x (eql *probe-var*)))")
+         (message (handler-case (progn (%act-identity nil needle) nil)
+                    (error (e) (princ-to-string e)))))
+    (ok (and message (search needle message) (search "line" message))
+        "a missing method names the source form and line")))
 
 (deftest verify-entries-reads-a-quoted-keyword-t-or-nil-as-that-datum
-  (%load-identity-fixture)
-  (let ((methods (%methods (first (%gfs (%report "cl-mcp-identity-a:act")))))
+  (let ((methods (%methods (first (%gfs (identity-report "cl-mcp-identity-a:act")))))
         (path (%write-tmp "verify-core-quoted-constants.lisp"
                           (format nil "~{~A~%~}"
                                   (list "(in-package #:cl-mcp-identity-a)"
@@ -525,8 +512,7 @@ tests/fixtures/clos-identity-fixture.lisp on which NEEDLE starts."
       (ignore-errors (delete-file path)))))
 
 (deftest verify-entries-confirms-a-quoted-keywords-quote-before-judging-it
-  (%load-identity-fixture)
-  (let ((methods (%methods (first (%gfs (%report "cl-mcp-identity-a:act")))))
+  (let ((methods (%methods (first (%gfs (identity-report "cl-mcp-identity-a:act")))))
         (path (%write-tmp
                "verify-core-quoted-keyword-operator.lisp"
                (format nil "~{~A~%~}"
