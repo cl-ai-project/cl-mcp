@@ -365,6 +365,27 @@ and carriage return.
 
 Output fields:
 - `content`: last value as text
+- `structuredContent` on [MCP 2025-06-18](https://modelcontextprotocol.io/specification/2025-06-18/server/tools#structured-content)
+  and later. Read `outcome` to tell how the evaluation ended, even with
+  `max_output_length=0`. For example, both `(+ 20 22)` and `(error "x")` then
+  display `...(truncated)`. Their outcomes are `returned` and `condition`.
+  The tool can deliver a Lisp diagnostic successfully, so checking `isError` alone
+  does not tell you whether the form returned.
+  - `returned` includes ordinary values such as `nil` and `:timeout`.
+  - `condition` means a Lisp condition was captured, including a reader or package
+    error. See `error_context` for the details.
+  - `diagnostics-unavailable` means the debugger could keep only a fallback
+    record. The absence of a source line or frames alone does not imply this.
+  - `timeout` means the evaluator reached its deadline.
+  - `worker-error` means the proxy could not deliver an evaluation result, for
+    example because the worker exited. For this and `timeout`, check
+    [`execution_status`](#cancellation-and-execution_status) before considering
+    another call. A form may already have changed state.
+
+  For clients that show only structured results, `summary` carries the same
+  display text and `execution_status` and `result_object_id` are included when
+  present. The full diagnostic and object preview stay in their original fields.
+  Earlier protocol versions keep the original response without `structuredContent`.
 - `stdout`: concatenated standard output from evaluation
 - `stderr`: concatenated standard error from evaluation. Warnings are reported here as they are
   outside `repl-eval`. One signalled while the compiler runs (`compile-file`, `compile`, or the

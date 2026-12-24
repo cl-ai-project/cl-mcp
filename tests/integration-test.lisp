@@ -134,6 +134,51 @@ project root for integration tool calls.")
              (gethash "result" (parse (%pjl request))))))
     (check-diagnostic-limits #'evaluate)))
 
+(deftest repl-outcome-follows-negotiation-and-survives-truncation
+  (dolist (version '("2024-11-05" "2025-03-26" "2025-06-18" "2025-11-25"))
+    (let ((state (cl-mcp/src/protocol:make-state)))
+      (setf (cl-mcp/src/protocol:protocol-version state) version)
+      (flet ((evaluate (code limit &optional (package "CL-USER") (timeout 2))
+               (let ((request
+                       (format nil
+                               (concatenate 'string
+                                            "{\"jsonrpc\":\"2.0\",\"id\":106,"
+                                            "\"method\":\"tools/call\",\"params\":"
+                                            "{\"name\":\"repl-eval\",\"arguments\":"
+                                            "{\"code\":~S,\"package\":~S,"
+                                            "\"timeout_seconds\":~A,\"max_output_length\":~D}}}")
+                               code package timeout limit)))
+                 (gethash "result" (parse (%pjl request state))))))
+        (dolist (limit '(0 1 500))
+          (dolist (case '(("(+ 20 22)" "returned")
+                          (":timeout" "returned")
+                          ("(list :item)" "returned")
+                          ("(error \"hidden message\")" "condition")
+                          (")" "condition")
+                          ("42" "condition" "NO-SUCH-OUTCOME-PACKAGE")))
+            (destructuring-bind (code expected &optional (package "CL-USER")) case
+              (let* ((result (evaluate code limit package))
+                     (data (gethash "structuredContent" result))
+                     (text (gethash "text" (aref (gethash "content" result) 0))))
+                (ok (not (gethash "isError" result)))
+                (when (zerop limit) (ok (equal "...(truncated)" text)))
+                (when (equal expected "condition")
+                  (ok (hash-table-p (gethash "error_context" result))))
+                (if (member version '("2025-06-18" "2025-11-25") :test #'equal)
+                    (progn
+                      (ok (equal expected (and data (gethash "outcome" data))))
+                      (when data
+                        (ok (equal text (gethash "summary" data)))
+                        (ok (not (gethash "error_context" data)))
+                        (ok (not (gethash "result_preview" data)))))
+                    (ok (not (nth-value 1 (gethash "structuredContent" result)))))))))
+        (when (equal version "2025-11-25")
+          (let* ((result (evaluate "(sleep 2)" 0 "CL-USER" 0.05))
+                 (data (gethash "structuredContent" result)))
+            (ok (gethash "isError" result))
+            (ok (equal "timeout" (and data (gethash "outcome" data))))
+            (ok (equal "execution-unknown" (and data (gethash "execution_status" data))))))))))
+
 (deftest fs-write-then-readback
   (testing "write file then read it back via tools/call"
     (let* ((path "tests/tmp/integration-write.txt")
