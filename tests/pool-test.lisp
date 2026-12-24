@@ -525,7 +525,7 @@ in the cleanup form regardless of success or failure."
                      (let* ((reply (%call-repl-tool state "pool-kill-worker"
                                                     (make-ht "agent_id" "review")))
                             (result (gethash "result" reply)))
-                       (ok (and result (gethash "killed" result))))
+                       (ok (and result (eq t (gethash "killed" result)))))
                      (ok cl-mcp/src/pool::*runtime-init-disabled*
                          "killing a dedicated worker does not re-arm singleton init")
                      (ok (= 1 cl-mcp/src/pool::*runtime-init-failures*)))
@@ -774,7 +774,7 @@ in the cleanup form regardless of success or failure."
              (let* ((reply (%call-repl-tool state "pool-kill-worker"
                                             (make-ht "agent_id" "review" "reset" t)))
                     (reset (gethash "result" reply)))
-               (ok (and reset (gethash "killed" reset) (gethash "reset" reset))
+               (ok (and reset (eq t (gethash "killed" reset)) (eq t (gethash "reset" reset)))
                    "the dedicated worker was killed and replaced"))
              (let* ((response (gethash "result" (%call-repl-tool state "repl-eval" eval-args)))
                     (text (gethash "text" (aref (gethash "content" response) 0))))

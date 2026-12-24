@@ -50,8 +50,7 @@
   "Note on a definition whose source file does not parse.")
 
 (defun %true-p (value)
-  "True when VALUE, a JSON boolean, is true.  False arrives as YASON:FALSE
-in-process and as NIL after the worker's JSON round trip."
+  "True for JSON true, false for YASON:FALSE and absent flags."
   (and value (not (eq value 'yason:false))))
 
 (defun clos-report-p (object)

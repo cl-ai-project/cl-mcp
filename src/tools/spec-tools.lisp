@@ -114,7 +114,7 @@ package's external symbols, including re-exports.")
     :description "Only properties carrying this tag. Applies to properties only.")
    (limit :type :integer
     :description "Maximum names of each kind to return (default: 200)")
-   (timeout-seconds :type :number :json-name "timeout_seconds"
+   (timeout-seconds :type :number :positive t
     :description "Deadline for reading the registry, a positive whole number of seconds (default:
 30)"))
   :body
@@ -162,7 +162,7 @@ Examples:
    (include-runtime :type :boolean :json-name "include_runtime" :default t
     :description
     "Join this image's signature, docstring and source location (default: true)")
-   (timeout-seconds :type :number :json-name "timeout_seconds"
+   (timeout-seconds :type :number :positive t
     :description
     "Deadline for reading the registry, a positive whole number of seconds (default: 30). Digesting
 every property about a symbol is bounded work, but not free."))
@@ -235,7 +235,7 @@ Examples:
     :description "Read a single named contract case with its guard, outcome and postconditions.")
    (max-chars :type :integer :json-name "max_chars"
     :description "Maximum characters of body and source form (default: 8000)")
-   (timeout-seconds :type :number :json-name "timeout_seconds"
+   (timeout-seconds :type :number :positive t
     :description "Deadline for reading the registry, a positive whole number of seconds (default:
 30)"))
   :body
@@ -562,9 +562,8 @@ property; replay each with property= and its own seed.")
     :json-name "expect_definition_digest"
     :description
     "Digest from an earlier run; a mismatch is reported rather than ignored")
-   (timeout-seconds :type :number :json-name "timeout_seconds"
-    :description "Budget for the whole call in seconds (default: 60). Give a positive value: a
-budget of 0 or less runs nothing, and every result comes back not-run")
+   (timeout-seconds :type :number :positive t
+    :description "Positive budget for the whole call in seconds (default: 60)")
    (max-value-chars :type :integer :json-name "max_value_chars"
     :description
     "Maximum printed characters per counterexample value (default: 2000)"))
@@ -597,7 +596,8 @@ Read selected_case, outcome, failure_phase and the fixture lifecycle for this on
          (recipe :type :any :description "One input recipe for the contract's fixture")
          (around-function :type :string
           :description "Loaded Lisp function that calls the check thunk once synchronously.")
-         (timeout-seconds :type :integer :description "Whole-call deadline in seconds")
+         (timeout-seconds :type :integer :positive t
+          :description "Whole-call deadline in positive whole seconds")
          (max-value-chars :type :integer :description "Maximum printed characters for a value"))
   :body
   (dispatch-spec-call id "worker/spec-check-input" args #'spec-input-response))
@@ -619,7 +619,8 @@ Completed items survive a timeout and remaining items are marked not-run."
           :description "Optional decimal seed string applied to each item")
          (around-function :type :string
           :description "Loaded Lisp function that calls the whole batch thunk once synchronously.")
-         (timeout-seconds :type :number :description "Shared deadline in seconds")
+         (timeout-seconds :type :number :positive t
+          :description "Shared deadline in positive seconds")
          (max-value-chars :type :integer :description "Maximum printed characters for a value"))
   :body
   (dispatch-spec-call id "worker/spec-check-batch" args #'spec-batch-response))

@@ -54,12 +54,15 @@
            :description nil))
     (list
      (destructuring-bind (name &key json-name type required nullable default enum description
-                                    item-type type-error-hint when-group)
+                                    item-type type-error-hint when-group positive)
          spec
+       (when (and positive (not (member type '(:number :integer))))
+         (error "Only numeric arguments can require a positive value: ~A." name))
        (when (and required when-group)
          (error "Conditionally advertised argument ~A must be optional." name))
        (list :name name
              :when-group when-group
+             :positive positive
              :json-name (or json-name (%symbol-to-json-name name))
              :type (or type :string)
              :required required
@@ -115,6 +118,7 @@
                         (list "type" (if nullable `(vector ,json-type "null") json-type)))
                     ,@(when (eq type :array)
                         `("items" (make-ht ,@(when item-type (list "type" item-type)))))
+                    ,@(when (getf parsed-spec :positive) '("exclusiveMinimum" 0))
                     ,@(when enum `("enum" (vector ,@enum)))
                     ,@(when description `("description" ,description))))))
 
@@ -136,12 +140,13 @@ DESCRIPTION is the tool description string, or a form evaluated when listing too
 ARGS is a list of argument specifications. Each spec can be:
   - A symbol: creates an optional string argument
   - A list: (name &key json-name type required nullable default enum item-type description
-                       type-error-hint)
+                       type-error-hint when-group positive)
     - name: Symbol used in BODY
     - json-name: JSON key (default: snake_case of name)
     - type: :string :integer :number :boolean :array :object :any
     - required: T if required
     - nullable: T to accept JSON null in addition to the declared type
+    - positive: T to require a supplied :integer or :number to be greater than zero
     - default: Default value (for :boolean only)
     - when-group: Advertise this optional argument only while the group is enabled.
       The handler must validate an explicit argument even when it is hidden.
@@ -208,6 +213,15 @@ Example:
                                (%generate-extraction-form spec args-sym))
                              parsed-specs))
                (declare (ignorable ,@(mapcar (lambda (spec) (getf spec :name)) parsed-specs)))
+               ,@(loop for spec in parsed-specs
+                       for var = (getf spec :name)
+                       for key = (getf spec :json-name)
+                       when (getf spec :positive)
+                         collect `(when (and ,var (not (plusp ,var)))
+                                    (error 'arg-validation-error :arg-name ,key
+                                           :message ,(format nil "~A must be a positive ~A" key
+                                                             (%type-to-json-type
+                                                              (getf spec :type))))))
                ,body)
            (arg-validation-error (e)
              (tool-error ,id-sym (validation-message e)

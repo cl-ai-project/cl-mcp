@@ -13,6 +13,7 @@
   (:import-from #:cl-mcp/src/tools/registry #:tool-group-enabled-p)
   (:import-from #:cl-mcp/src/tools/helpers
                 #:make-ht
+                #:json-bool
                 #:result
                 #:text-content)
   (:import-from #:cl-mcp/src/project-scaffold-core
@@ -406,6 +407,6 @@ generated project without further configuration.")
     (invalid-argument-error (e)
       (result id
               (make-ht
-               "created" nil
+               "created" (json-bool nil)
                "error" (princ-to-string e)
                "content" (text-content (princ-to-string e)))))))

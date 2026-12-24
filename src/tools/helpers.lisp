@@ -21,6 +21,7 @@
            #:tool-error
            ;; JSON serialization helpers
            #:json-bool
+           #:json-nulls->nil
            ;; Failures that leave the worker usable
            #:transient-error
            ;; Argument extraction helpers
@@ -89,6 +90,24 @@ would serialize as null.  This helper normalizes the mismatch:
 Typical usage in MCP tool responses:
   (make-ht \"would_change\" (json-bool changed-p))"
   (if value t 'yason:false))
+
+(defun json-nulls->nil (value)
+  "Return VALUE, a worker's answer parsed with its JSON types kept, with every
+:NULL inside it turned into NIL -- the value an inline report holds there, and
+what the report's text builder reads as absent.  Hash-tables and vectors are
+changed in place.  Falses stay YASON:FALSE, which encodes as the false the
+worker wrote."
+  (typecase value
+    (hash-table
+     (maphash (lambda (key child)
+                (setf (gethash key value) (json-nulls->nil child)))
+              value)
+     value)
+    (string value)
+    (vector
+     (dotimes (i (length value) value)
+       (setf (aref value i) (json-nulls->nil (aref value i)))))
+    (t (if (eq value :null) nil value))))
 
 ;;;; Argument Extraction Helpers
 ;;;;

@@ -19,7 +19,7 @@
                 #:place-references-in-source
                 #:add-macro-reached-references)
   (:import-from #:cl-mcp/src/tools/helpers
-                #:make-ht #:result #:arg-validation-error)
+                #:make-ht #:result #:arg-validation-error #:json-nulls->nil)
   (:import-from #:cl-mcp/src/tools/define-tool
                 #:define-tool)
   (:import-from #:cl-mcp/src/tools/response-builders
@@ -100,24 +100,6 @@ An unknown package produces a tool error. A qualified symbol supplies its own pa
                  (symbol-not-describable-name condition)))
               ((or symbol-package-missing arg-validation-error) (condition)
                 (build-tool-refusal-response condition))))))
-
-(defun %json-nulls->nil (value)
-  "Return VALUE, a worker's answer parsed with its JSON types kept, with every
-:NULL inside it turned into NIL -- the value an inline report holds there, and
-what the report's text builder reads as absent.  Hash-tables and vectors are
-changed in place.  Falses stay YASON:FALSE, which encodes as the false the
-worker wrote."
-  (typecase value
-    (hash-table
-     (maphash (lambda (key child)
-                (setf (gethash key value) (%json-nulls->nil child)))
-              value)
-     value)
-    (string value)
-    (vector
-     (dotimes (i (length value) value)
-       (setf (aref value i) (%json-nulls->nil (aref value i)))))
-    (t (if (eq value :null) nil value))))
 
 (defparameter *via-macros-followed* 20
   "Most macros whose expansion names the symbol code-find-references follows to
@@ -213,7 +195,7 @@ decides, so a dependency vendored in .qlot/ is not included")
               (let ((report (%references-report id symbol package project-only)))
                 (when (%error-report-p report)
                   (return-from report report))
-                (setf report (%json-nulls->nil report))
+                (setf report (json-nulls->nil report))
                 (let ((macros (sequence->list (gethash "via_macros" report))))
                   (when macros
                     ;; Both sides are placed before they are compared, so a
@@ -226,7 +208,7 @@ decides, so a dependency vendored in .qlot/ is not included")
                         (return-from report macro-report))
                       (add-macro-reached-references
                        report macro
-                       (place-references-in-source (%json-nulls->nil macro-report)
+                       (place-references-in-source (json-nulls->nil macro-report)
                                                    #'top-level-forms-at :limit nil))))
                   ;; A cap that cut the list says so: a Tests: line missing
                   ;; the tests of an unfollowed macro must not read as whole.

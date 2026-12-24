@@ -217,9 +217,9 @@ colon). Rove and FiveAM only; exclusive with tests")
          (tests :type :array :required nil
                 :description "Run only these specific tests (array of 'package::test-name'). Rove
 and FiveAM only; exclusive with test")
-         (timeout-seconds :type :number :json-name "timeout_seconds" :required nil
-                          :description "Maximum seconds to wait for the test run to complete
-(default: 300; a value of 0 or below means the default). Increase for large test suites."))
+         (timeout-seconds :type :number :positive t
+                          :description "Positive seconds to wait for the test run to complete
+(default: 300). Increase for large test suites."))
   :body
   (%publish-test-report
    (with-proxy-dispatch (id "worker/run-tests"

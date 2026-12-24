@@ -1656,6 +1656,72 @@
                    (null (gethash "execution_status" result))
                    (null (gethash "structuredContent" result))))))))
 
+(deftest tools-preserve-json-booleans
+  (with-test-project-root
+    (let ((*enabled-tool-groups* '(:scaffold)))
+      (flet ((call (name &rest arguments)
+               (let* ((params (make-ht "name" name "arguments" (apply #'make-ht arguments)))
+                      (request (make-ht "jsonrpc" "2.0" "id" 307 "method" "tools/call"
+                                        "params" params))
+                      (line (with-output-to-string (out) (encode request out))))
+                 (gethash "result" (parse (%pjl line) :json-booleans-as-symbols t
+                                                      :json-nulls-as-keyword t)))))
+        (let ((listing (call "fs-list-directory" "path" "src/utils")))
+          (ok (eq 'yason:false (gethash "show_hidden" listing))))
+        (let ((listing (call "fs-list-directory" "path" "src/utils" "show_hidden" t)))
+          (ok (eq 'yason:true (gethash "show_hidden" listing))))
+        (let ((search (call "clgrep-search" "path" "src/utils/strings.lisp"
+                            "pattern" "no-such-pattern-307")))
+          (ok (eq 'yason:false (gethash "limited" search)))
+          (ok (eq 'yason:false (gethash "timed_out" search))))
+        (let* ((eval (call "repl-eval" "code" "(list 1 2)"))
+               (meta (gethash "meta" (gethash "result_preview" eval))))
+          (ok (eq 'yason:false (gethash "truncated" meta))))
+        (let* ((check (call "lisp-check-parens" "code" (format nil "(defun f ()~%  (+ 1 2)~%")))
+               (fix (aref (gethash "likely_fixes" check) 0)))
+          (dolist (name '("before_comment" "truncated" "crlf"))
+            (ok (eq 'yason:false (gethash name fix)) name)))
+        (let ((refusal (call "project-scaffold" "name" "Invalid/name")))
+          (ok (eq 'yason:false (gethash "created" refusal))))
+        (let ((load (call "load-system" "system" "cl-mcp/src/utils/strings"
+                          "force" 'yason:false)))
+          (ok (equal "loaded" (gethash "status" load)))
+          (ok (eq 'yason:false (gethash "forced" load)))
+          (ok (eq 'yason:false (gethash "clear_fasls" load))))))))
+
+(deftest tools-reject-nonpositive-timeouts-before-dispatch
+  (let ((*enabled-tool-groups* '(:cl-spec))
+        (cl-mcp/src/state:*current-session-id* nil)
+        (cases '(("repl-eval" "code" "17")
+                 ("clgrep-search" "pattern" "x" "path" "src/utils/strings.lisp")
+                 ("load-system" "system" "cl-mcp/src/utils/strings" "force" yason:false)
+                 ("run-tests" "system" "cl-mcp/tests/utils/strings-test")
+                 ("spec-list")
+                 ("spec-symbol" "symbol" "cl:car")
+                 ("spec-describe" "kind" "function-spec" "name" "cl:car")
+                 ("spec-check" "function" "cl:car")
+                 ("spec-check-input" "function" "cl:car" "arguments" #(1))
+                 ("spec-check-batch" "functions" #("cl:car")))))
+    (let ((tools (nth-value 2 (%tools-list))))
+      (loop for tool across tools
+            for name = (gethash "name" tool)
+            for properties = (gethash "properties" (gethash "inputSchema" tool))
+            for timeout = (gethash "timeout_seconds" properties)
+            when timeout do
+              (ok (assoc name cases :test #'equal) name)
+              (ok (eql 0 (gethash "exclusiveMinimum" timeout)) name))
+      (loop for (name . args) in cases
+            for tool = (%find-tool-descriptor tools name)
+            do (ok (gethash "timeout_seconds" (gethash "properties" (gethash "inputSchema" tool))))
+               (dolist (*use-worker-pool* '(nil t))
+                 (dolist (version '("2025-06-18" "2025-11-25"))
+                   (dolist (value '(0 -1))
+                     (testing (format nil "~A ~A pool ~S timeout ~D" version name
+                                      *use-worker-pool* value)
+                       (check-tool-refusal version name
+                                           (apply #'make-ht "timeout_seconds" value args)
+                                           "timeout_seconds must be a positive")))))))))
+
 (deftest tools-report-expected-file-and-search-refusals
   (with-test-project-root
     (let ((*use-worker-pool* nil)

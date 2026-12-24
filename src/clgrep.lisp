@@ -332,7 +332,7 @@ it was reached")
          (include-form :type :boolean :json-name "include_form"
                        :description "Add each form's text to the JSON matches (default: false; the
 content text shows signatures either way)")
-         (timeout-seconds :type :number :json-name "timeout_seconds"
+         (timeout-seconds :type :number :positive t
                           :description "After discovery, search for this many seconds and return the
 matches found until then (optional, default 15); the text then says so and the JSON 'timed_out' is
 true. A pattern with nested repetition, such as (a*)*, can backtrack for minutes on one long
@@ -343,10 +343,6 @@ line."))
       (error 'arg-validation-error
              :arg-name "limit"
              :message "limit must be a positive integer"))
-    (when (and timeout-seconds (not (plusp timeout-seconds)))
-      (error 'arg-validation-error
-             :arg-name "timeout_seconds"
-             :message "timeout_seconds must be a positive number"))
     (handler-case
         (%clgrep-search-response id pattern path recursive case-insensitive form-types
                                  limit include-form

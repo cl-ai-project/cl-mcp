@@ -22,7 +22,7 @@
                 #:make-recursive-lock
                 #:with-recursive-lock-held)
   (:import-from #:cl-mcp/src/tools/helpers
-                #:make-ht #:result #:text-content #:rpc-error)
+                #:make-ht #:result #:text-content #:rpc-error #:json-bool)
   (:import-from #:cl-mcp/src/tools/define-tool
                 #:define-tool)
   (:import-from #:cl-mcp/src/utils/paths
@@ -838,7 +838,7 @@ ASDF system")
                                              (format s "~A~%" e)))))
                      "entries" entries
                      "path" path
-                     "show_hidden" show-hidden))))
+                     "show_hidden" (json-bool show-hidden)))))
 
 (define-tool "fs-get-project-info"
   :description "Get this session's project root (relative paths resolve against it),

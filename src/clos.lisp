@@ -13,7 +13,7 @@
   (:import-from #:cl-mcp/src/tools/clos-response-builders
                 #:build-clos-describe-response)
   (:import-from #:cl-mcp/src/tools/helpers
-                #:make-ht #:result #:arg-validation-error)
+                #:make-ht #:result #:arg-validation-error #:json-nulls->nil)
   (:import-from #:cl-mcp/src/tools/define-tool
                 #:define-tool)
   (:import-from #:cl-mcp/src/proxy
@@ -81,10 +81,12 @@ the total is always reported"))
       (result id
               (build-clos-describe-response
                (if *use-worker-pool*
-                   (proxy-to-worker id "worker/clos-describe"
-                                    (make-ht "symbol" symbol
-                                             "package" package
-                                             "limit" limit))
+                   (json-nulls->nil
+                    (proxy-to-worker id "worker/clos-describe"
+                                     (make-ht "symbol" symbol
+                                              "package" package
+                                              "limit" limit)
+                                     :preserve-json-types t))
                    (clos-describe-report symbol :package package :limit limit))
                (lambda (entries)
                  (if *use-worker-pool*

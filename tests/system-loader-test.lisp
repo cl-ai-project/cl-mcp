@@ -108,6 +108,18 @@
       ;; No warning_details key when warnings are zero
       (ok (null (gethash "warning_details" ht))))))
 
+(deftest load-system-timeout-is-an-error
+  (let ((ht (make-hash-table :test #'equal)))
+    (setf (gethash "status" ht) "timeout"
+          (gethash "message" ht) "Load timed out after 1.00 seconds")
+    (let ((result (build-load-system-response "demo" ht)))
+      (ok (eq t (gethash "isError" result)))
+      (ok (equal "timeout" (gethash "status" result)))
+      (ok (equal (gethash "message" result)
+                 (gethash "text" (aref (gethash "content" result) 0))))
+      (ok (not (nth-value 1 (gethash "forced" result))))
+      (ok (not (nth-value 1 (gethash "clear_fasls" result)))))))
+
 (deftest load-system-response-includes-warning-text
   (testing "build-load-system-response inlines warning_details in content text"
     ;; Build a fake load-system core result with warnings captured.

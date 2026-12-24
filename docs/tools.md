@@ -40,6 +40,14 @@ caller. Passing the string back into cl-mcp's own internals instead is the same 
 reverse — a path holding `[` re-read by the pathname reader becomes a wild pathname, which
 `truename` refuses.
 
+## Timeouts
+
+Every tool that accepts `timeout_seconds` requires a positive value. Omit the
+argument for the tool's default. The parent rejects zero and negative values
+before starting the operation or sending it to a worker. As with other argument
+errors, clients on protocol 2025-11-25 or later receive a tool result with
+`isError: true`. Older clients receive JSON-RPC error `-32602`.
+
 ## Cancellation and `execution_status`
 
 With the worker pool, a tool call that runs in a worker is registered under
@@ -693,7 +701,9 @@ Output fields:
   `alexandria:define-constant`; a compile that failed on an error, the file to fix; any other
   error, a fresh worker only if the error is about what this worker holds
 - `system` (string): echoed system name
-- `status` (string) is `"loaded"`, `"timeout"`, or `"error"`. With the default warning policy,
+- `status` (string) is `"loaded"`, `"timeout"`, or `"error"`. On timeout the
+  result also has `isError: true` and keeps the timeout message.
+  With the default warning policy,
   a full `WARNING` signalled while a file compiles (a duplicate definition, a type conflict,
   package variance, a wrong argument count to a function `defun`'d earlier in the same file)
   gives `"error"` and ASDF rejects the compiler output.
@@ -2062,7 +2072,7 @@ Input:
   test to establish ownership. FiveAM checks every live child and possible branch
   of test dependencies before running the suite. A child name left behind by a
   deleted test is ignored once FiveAM has removed its registration.
-- `timeout_seconds` (number, default `300`): give up on the run after this long. The result is
+- `timeout_seconds` (positive number, default `300`) limits the run. On timeout the result is
   then `framework: "timeout"` with `failed: 1` and a `TIMEOUT` entry in `failed_tests`; when the
   run's thread could not be stopped, its reason says to get a fresh worker with
   `pool-kill-worker` before retrying
@@ -2365,7 +2375,7 @@ Output fields:
   the text, when the worker pool is disabled, the session cannot be identified, or no worker is
   bound to the session — or when a spawn still in progress was cancelled instead, which also
   sets `cancelled_spawn`
-- `reset` (boolean|null): whether a replacement was spawned (only present when `killed` is true)
+- `reset` (boolean) reports whether a replacement was spawned. Present when `killed` is true.
 - `cancelled_spawn` (boolean|null): true if a pending spawn was cancelled instead of killing a live worker
 - `isError` (boolean|null): true when the replacement could not start or its initialization failed
 - `worker_id` and `init_state`: when the replacement is bound and its per-worker hook has failed,
@@ -2843,7 +2853,7 @@ construction is supported; it does not guarantee successful draws or reductions.
     `profile` (default `normal`), `trials` (positive integer, max 1,000,000),
     `seed` (decimal digits **as a string**, for example `{"seed":"42"}`),
     `expect_definition_digest`,
-    `timeout_seconds` (number, default 60 — the budget for the whole call),
+    `timeout_seconds` (positive number, default 60 for the whole call),
     `max_value_chars` (positive integer, default 2000)
   - `function` runs the contract. A `symbol` selection does **not** include it
     — `:about` covers properties only — and the response names the contract it
@@ -3043,7 +3053,7 @@ construction is supported; it does not guarantee successful draws or reductions.
   ```
 
   Read each item's `status`, `seed`, `definition_digest` and `replay`. Pass the
-  replay object to `spec-check` to repeat that item. One `timeout_seconds` budget
+  replay object to `spec-check` to repeat that item. One positive `timeout_seconds` budget
   covers the batch. Completed results stay available and selected items that did
   not start have status `not-run`. `selection_complete` indicates whether discovery
   finished before the deadline.

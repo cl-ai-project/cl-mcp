@@ -7,7 +7,7 @@
   (:import-from #:cl-mcp/src/tools/define-tool
                 #:define-tool)
   (:import-from #:cl-mcp/src/tools/helpers
-                #:text-content #:result)
+                #:text-content #:result #:json-bool)
   (:import-from #:cl-mcp/src/pool
                 #:pool-status-info)
   (:export #:pool-status))
@@ -75,4 +75,7 @@ request while one is still running, and the session's state is reset."
                           (when (gethash "init_state" w)
                             (format s " init=~A~@[ (~A)~]" (gethash "init_state" w)
                                     (gethash "last_init_error" w)))))))))
+    ;; Keep the native flags until the text above has tested them.
+    (dolist (key '("pool_running" "init_disabled"))
+      (setf (gethash key info) (json-bool (gethash key info))))
     (result id info)))

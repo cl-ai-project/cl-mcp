@@ -63,8 +63,8 @@
       (let* ((response (%call-kill-worker))
              (result (%result-of response)))
         (ok (hash-table-p result))
-        (ok (null (gethash "killed" result))
-            "killed should be nil")
+        (ok (eq 'yason:false (gethash "killed" result))
+            "killed should be JSON false")
         (ok (search "disabled" (gethash "text"
                                         (aref (gethash "content" result) 0)))
             "message should mention disabled")))))
@@ -83,8 +83,8 @@
              (response (funcall handler state 1 params))
              (result (%result-of response)))
         (ok (hash-table-p result))
-        (ok (null (gethash "killed" result))
-            "killed should be nil")))))
+        (ok (eq 'yason:false (gethash "killed" result))
+            "killed should be JSON false")))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; No-worker test (pool running but no worker bound)
@@ -100,8 +100,8 @@
         (let* ((response (%call-kill-worker :session-id "orphan-session"))
                (result (%result-of response)))
           (ok (hash-table-p result))
-          (ok (null (gethash "killed" result))
-              "killed should be nil when no worker bound"))))))
+          (ok (eq 'yason:false (gethash "killed" result))
+              "killed should be JSON false when no worker bound"))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Kill success tests (require spawning)
@@ -124,8 +124,8 @@
                  (result (%result-of response)))
             (ok (equal t (gethash "killed" result))
                 "killed should be t")
-            (ok (null (gethash "reset" result))
-                "reset should be nil")
+            (ok (eq 'yason:false (gethash "reset" result))
+                "reset should be JSON false")
             ;; Worker should no longer be bound
             (ok (null (find-session-worker "kill-test-session"))
                 "session should have no worker after kill")))))))
@@ -164,8 +164,8 @@
       (let ((cl-mcp/src/pool:*worker-init-config*
               '(:mode "per-worker" :system "asdf" :eval "(sleep 60)")))
         (let ((result (%result-of (%call-kill-worker :session-id "pending-reset" :reset t))))
-          (ok (gethash "reset" result))
-          (ok (gethash "killed" result))
+          (ok (eq t (gethash "reset" result)))
+          (ok (eq t (gethash "killed" result)))
           (ok (search "initializing" (gethash "text" (elt (gethash "content" result) 0))))
           (ok (find-session-worker "pending-reset")))))))
 
@@ -194,8 +194,8 @@
                       (message (gethash "text" (elt (gethash "content" result) 0)))
                       (bound (find-session-worker session)))
                  (ok bound)
-                 (ok (gethash "killed" result))
-                 (ok (gethash "reset" result))
+                 (ok (eq t (gethash "killed" result)))
+                 (ok (eq t (gethash "reset" result)))
                  (ok (gethash "isError" result))
                  (ok (equal "failed" (gethash "init_state" result)))
                  (ok (eql (cl-mcp/src/worker-client:worker-id bound)
@@ -219,7 +219,7 @@
               "first kill should succeed"))
         ;; Second kill
         (let ((r2 (%result-of (%call-kill-worker :session-id "double-kill-session"))))
-          (ok (null (gethash "killed" r2))
+          (ok (eq 'yason:false (gethash "killed" r2))
               "second kill should report no worker"))))))
 
 ;;; ---------------------------------------------------------------------------
@@ -232,8 +232,8 @@
       (let* ((response (%call-kill-worker :session-id ""))
              (result (%result-of response)))
         (ok (hash-table-p result))
-        (ok (null (gethash "killed" result))
-            "killed should be nil")
+        (ok (eq 'yason:false (gethash "killed" result))
+            "killed should be JSON false")
         (ok (search "identify"
                     (gethash "text"
                              (aref (gethash "content" result) 0)))
@@ -268,8 +268,8 @@
                        (result (%result-of response)))
                   (ok (equal t (gethash "killed" result))
                       "killed should be t (worker was killed)")
-                  (ok (null (gethash "reset" result))
-                      "reset should be nil (spawn failed)")
+                  (ok (eq 'yason:false (gethash "reset" result))
+                      "reset should be JSON false (spawn failed)")
                   (ok (equal t (gethash "isError" result))
                       "isError should be t")
                   (ok (search "starting a replacement failed"
