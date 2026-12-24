@@ -1572,6 +1572,22 @@ message it signals, or NIL when it returns normally."
         (ng (search "fs-write-file" content))
         (ok (eq t (gethash "unparseable" (gethash "meta" result))))))))
 
+(deftest lisp-read-file-lists-both-sides-of-a-comma-error
+  (dolist (body '(",42" "[1, 2]"))
+    (with-temp-lisp-file "tests/tmp/read-file-comma.lisp"
+        (format nil "(defun keep () 'mine)~%(defun p () ~A)~%(defun z () 1)~%" body)
+      (lambda (path)
+        (let* ((listing (lisp-read-file path))
+               (text (gethash "content" listing))
+               (expanded (gethash "content" (lisp-read-file path :name-pattern "^keep$"))))
+          (ok (search "Read with recovery" text))
+          (ok (search "(defun keep ()" text))
+          (ok (search "(defun p ()" text))
+          (ok (search "(defun z ()" text))
+          (ok (search "(defun keep () 'mine)" expanded))
+          (ok (eq t (gethash "unparseable" (gethash "meta" listing))))
+          (ng (search "fs-write-file" text)))))))
+
 (deftest lisp-read-file-truncated-read-is-not-diagnosed
   (testing "a valid file larger than the read cap is reported as too large, not as broken"
     (with-temp-lisp-file "tests/tmp/read-file-large-valid.lisp"

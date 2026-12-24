@@ -40,6 +40,7 @@
   (:import-from #:cl-mcp/src/utils/sanitize
                 #:sanitize-for-json
                 #:sanitize-error-message)
+  (:import-from #:cl-mcp/src/utils/nesting #:lisp-nesting-limit)
   (:import-from #:cl-mcp/src/utils/strings
                 #:ensure-trailing-newline)
   (:import-from #:cl-mcp/src/lisp-edit-form-core
@@ -54,7 +55,7 @@
                 #:file-unparseable-message
                 #:file-unparseable-diagnosis
                 #:make-file-unparseable-condition
-                #:file-unparseable-recoverable-p
+                #:%delimiter-failure-p
                 #:file-unparseable-unreadable-dispatch)
   (:import-from #:cl-ppcre
                 #:scan
@@ -890,9 +891,10 @@ and, when the diagnosis names it, \"unparseable_from_line\"."
                 (let ((condition (make-file-unparseable-condition source-path text e
                                                                   :readtable readtable
                                                                   :read-only t)))
-                  ;; For a reader-level failure such as an unknown dispatch macro,
-                  ;; show the recovered listing above the reason the file cannot parse.
-                  (unless (or readtable (file-unparseable-recoverable-p condition))
+                  ;; Recovery can list forms past a comma error even when
+                  ;; the write guard allows a repair. A delimiter failure
+                  ;; loses structure and an over-deep file cannot be read.
+                  (unless (or readtable (%delimiter-failure-p e) (typep e 'lisp-nesting-limit))
                     (let ((past (%format-forms-read-past text 0 source-path name-scanner
                                                          content-scanner
                                                          (%line-number-width

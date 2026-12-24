@@ -786,6 +786,117 @@ of RELATIVE, written with CONTENT by FS-WRITE-FILE first; delete it after."
           ;; not judged.
           (ok err "a readtable of its own may define #<"))))))
 
+(deftest fs-write-file-repairs-standard-reader-and-nesting-failures
+  (let ((path "tests/tmp/write-reader-repair.lisp")
+        (fixed (format nil "(defun probe () 42)~%")))
+    (dolist (case (list (cons "(defun probe () ,42)" "backquote")
+                        (cons "(defun probe () ,@x)" "backquote")
+                        (cons (concatenate 'string (make-string 501 :initial-element #\()
+                                           "42" (make-string 501 :initial-element #\)))
+                              "deep")))
+      (with-scratch-file (path)
+        (multiple-value-bind (text payload err) (%call-fs-write path (car case))
+          (ok (null err))
+          (ok (eq t (gethash "unparseable" payload)))
+          (ok (search (cdr case) text :test #'char-equal) text)
+          (when (find #\, (car case))
+            (ok (search "readtable" text)))
+          (ok (search "allow_unparseable_overwrite=true" text)))
+        (let ((message
+                (handler-case
+                    (lisp-edit-form :file-path path :form-type "defun" :form-name "probe"
+                                    :operation "replace" :content fixed :dry-run t)
+                  (error (e) (princ-to-string e)))))
+          (ok (search "allow_unparseable_overwrite=true" message) message)
+          (ng (search "overwrite path does not apply" message)))
+        (ok (nth-value 2 (%call-fs-write path fixed)) "no repair without the flag")
+        (ok (string= (fs-read-file path) (car case)))
+        (ok (null (nth-value 2 (%call-fs-write path fixed :allow t))))
+        (ok (string= fixed (fs-read-file path)))
+        (ok (nth-value 2 (%call-fs-write path "" :allow t)) "the repaired file is protected")))))
+
+(deftest fs-write-file-protects-forms-and-custom-reader-syntax
+  (let ((path "tests/tmp/write-protected.lisp"))
+    (dolist (source '("(defun probe (x) `(,x))" "(defun probe () #\\,)"
+                      "(defparameter *x* #.(+ 1 2))" "#+(or) (defun probe () 1)"
+                      "#+(or) ,42 3" "#?foo ,42" ",42 #?foo" "(in-readtable :standard) ,42"
+                      "(defun probe () {1, 2})" "$a, b$"
+                      "(defun probe () (cons . x y))"))
+      (with-scratch-file (path)
+        (multiple-value-bind (text payload err) (%call-fs-write path source)
+          (ok (null err))
+          (ng (gethash "unparseable" payload) text))
+        (ok (nth-value 2 (%call-fs-write path "" :allow t)) source)
+        (ok (string= (fs-read-file path) source))))))
+
+(deftest fs-write-file-keeps-bracket-syntax-editable-with-a-readtable
+  (let ((table (copy-readtable nil))
+        (name :cl-mcp-test-comma-brackets)
+        (path "tests/tmp/write-reader-brackets.lisp")
+        (source (format nil "(defun keep () 'mine)~%(defun p () [1, 2])~%")))
+    (set-macro-character #\[ (lambda (stream char)
+                              (declare (ignore char))
+                              (read-delimited-list #\] stream t))
+                         nil table)
+    (set-syntax-from-char #\] #\) table)
+    (set-syntax-from-char #\, #\Space table)
+    (named-readtables:register-readtable name table)
+    (unwind-protect
+         (with-scratch-file (path)
+           (multiple-value-bind (text payload err) (%call-fs-write path source)
+             (ok (null err))
+             (ng (gethash "unparseable" payload) text))
+           (ok (lisp-edit-form :file-path path :form-type "defun" :form-name "p"
+                               :operation "replace" :content "(defun p () 42)"
+                               :readtable name :dry-run t))
+           (ok (nth-value 2 (%call-fs-write path "" :allow t)))
+           (ok (string= source (fs-read-file path))))
+      (named-readtables:unregister-readtable name))))
+
+(deftest fs-write-file-allows-seeding-a-file-with-only-comments
+  (let ((path "tests/tmp/write-seed.asd"))
+    (dolist (source (list "" (format nil "  ~T~%") (format nil ";;; header~%#| #| x |# |#~%")))
+      (with-scratch-file (path)
+        (multiple-value-bind (text payload err) (%call-fs-write path source)
+          (ok (null err))
+          (ng (gethash "unparseable" payload) text))
+        (let* ((form "(defsystem test)")
+               (seed (concatenate 'string source form))
+               (message
+                 (handler-case
+                     (lisp-edit-form :file-path path :form-type "defsystem" :form-name "test"
+                                     :operation "insert_after" :content form :dry-run t)
+                   (error (e) (princ-to-string e)))))
+          (ok (search "allow_unparseable_overwrite=true" message) message)
+          (ok (nth-value 2 (%call-fs-write path seed)))
+          (ok (string= source (fs-read-file path)))
+          (ok (null (nth-value 2 (%call-fs-write path seed :allow t))))
+          (ok (string= seed (fs-read-file path))))))))
+
+(deftest fs-write-file-repairs-a-bounded-decode-failure
+  (let ((path "tests/tmp/write-encoding.lisp")
+        (bytes #(59 233 32 108 10 40 41))
+        (fixed (format nil "; é l~%()")))
+    (with-scratch-file (path)
+      (let ((abs (merge-pathnames path cl-mcp/src/project-root:*project-root*)))
+        (ensure-directories-exist abs)
+        (with-open-file (out abs :direction :output :element-type '(unsigned-byte 8)
+                                 :if-exists :supersede)
+          (write-sequence bytes out)))
+      (let ((message (handler-case (fs-read-file path) (error (e) (princ-to-string e)))))
+        (ok (search path message))
+        (ok (search "UTF-8" message))
+        (ng (search "#<" message) "the file name must survive removal of stream objects"))
+      (ok (nth-value 2 (%call-fs-write path fixed)))
+      (let ((cl-mcp/src/fs::*fs-read-max-bytes* 4))
+        (ok (nth-value 2 (%call-fs-write path fixed :allow t))
+            "a decoding error does not bypass the read cap"))
+      (let ((cl-mcp/src/fs:*lisp-file-unparseable-hook* nil))
+        (ok (nth-value 2 (%call-fs-write path fixed :allow t)) "no hook, no exception"))
+      (ok (equalp bytes (fs-read-source-octets path)))
+      (ok (null (nth-value 2 (%call-fs-write path fixed :allow t))))
+      (ok (string= fixed (fs-read-file path))))))
+
 (deftest fs-write-file-does-not-warn-for-parseable-or-non-lisp-content
   (testing "a balanced .lisp gets the plain summary"
     (with-scratch-file ("tests/tmp/write-warn-ok.lisp")

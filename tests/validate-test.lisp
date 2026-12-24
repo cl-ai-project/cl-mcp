@@ -315,6 +315,40 @@
                (format nil "offset ~S" (gethash "offset" (gethash "position" res)))))
       (ignore-errors (delete-file abs)))))
 
+(deftest lisp-check-parens-gives-reader-repair-only-for-the-whole-file
+  (let* ((root (asdf:system-source-directory :cl-mcp))
+         (path "tests/tmp/check-reader-repair.lisp")
+         (abs (merge-pathnames path root))
+         (cl-mcp/src/project-root:*project-root* root)
+         (deep (concatenate 'string (make-string 501 :initial-element #\()
+                            "42" (make-string 501 :initial-element #\)))))
+    (ensure-directories-exist abs)
+    (flet ((check-file (text)
+             (with-open-file (out abs :direction :output :if-exists :supersede)
+               (write-char #\Space out)
+               (write-string text out))
+             (lisp-check-parens :path (namestring abs))))
+      (unwind-protect
+           (progn
+             (dolist (text (list "(defun probe () ,42)" deep
+                                 (format nil "(in-readtable :standard)~%~A" deep)))
+               (let* ((result (check-file text))
+                      (hint (gethash "diagnosis_text" result)))
+                 (ok (equal "reader-error" (gethash "kind" result)))
+                 (ok (equal "fs-write-file" (gethash "next_tool" result)))
+                 (ok (equal "overwrite_with_allow_unparseable" (gethash "fix_code" result)))
+                 (ok (search path hint))
+                 (ok (search "allow_unparseable_overwrite=true" hint))
+                 (when (find #\, text)
+                   (ok (search "readtable" hint))
+                   (ng (search "No structural edit" hint))))
+               (ng (gethash "next_tool" (lisp-check-parens :path (namestring abs) :offset 1)))
+               (ng (gethash "next_tool" (lisp-check-parens :code text))))
+             (let ((result (check-file "(defun p () [1, 2])")))
+               (ng (gethash "next_tool" result))
+               (ng (gethash "diagnosis_text" result))))
+        (ignore-errors (delete-file abs))))))
+
 (deftest lisp-check-parens-guidance-names-a-relative-path-and-the-editable-prefix
   (let* ((root (asdf:system-source-directory :cl-mcp))
          (abs (merge-pathnames "tests/tmp/check-parens-guidance-path.lisp" root))
