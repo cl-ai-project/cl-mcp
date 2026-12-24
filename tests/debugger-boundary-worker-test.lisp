@@ -1,5 +1,6 @@
 (defpackage #:cl-mcp/tests/debugger-boundary-worker-test
   (:use #:cl)
+  (:import-from #:cl-mcp/tests/diagnostic-helpers #:check-diagnostic-limits)
   (:import-from #:rove #:deftest #:ok #:skip)
   (:import-from #:cl-mcp/src/project-root #:*project-root*)
   (:import-from #:cl-mcp/src/proxy #:*use-worker-pool* #:proxy-to-worker)
@@ -169,25 +170,9 @@
 
 (deftest pooled-repl-eval-structured-diagnostics-ignore-display-limit
   (with-boundary-worker (worker "repl-eval-diagnostic-limits")
-    (dolist (example '(("1" "CL-MCP-NO-SUCH-DIAGNOSTIC-PACKAGE"
-                        "CL-MCP-NO-SUCH-DIAGNOSTIC-PACKAGE" "P")
-                       (")" "CL-USER" "unmatched close parenthesis" "R")
-                       ("(error \"runtime control\")" "CL-USER" "runtime control" "r")))
-      (destructuring-bind (code package diagnostic prefix) example
-        (let* ((baseline (%worker-eval code :options (list "package" package
-                                                           "max_output_length" 500)))
-               (message (gethash "message" (gethash "error_context" baseline))))
-          (ok (and (stringp message) (search diagnostic message)))
-          (ok (%context-type baseline))
-          (dolist (limit '(0 1))
-            (let ((result (%worker-eval code :options (list "package" package
-                                                          "max_output_length" limit))))
-              (ok (equal message (gethash "message" (gethash "error_context" result))))
-              (ok (equal (%context-type baseline) (%context-type result)))
-              (ok (equal (concatenate 'string
-                                      (if (zerop limit) "" prefix)
-                                      "...(truncated)")
-                         (%worker-text result))))))))))
+    (check-diagnostic-limits
+     (lambda (code package limit)
+       (%worker-eval code :options (list "package" package "max_output_length" limit))))))
 
 (deftest pooled-debugger-escape-keeps-captured-output
   (with-boundary-worker (worker "debugger-boundary-output")

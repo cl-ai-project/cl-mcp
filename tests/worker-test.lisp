@@ -4,6 +4,8 @@
 
 (defpackage #:cl-mcp/tests/worker-test
   (:use #:cl)
+  (:import-from #:cl-mcp/tests/framing-upgrade
+                #:unique-source-component #:run-framing-upgrade)
   (:import-from #:rove
                 #:deftest #:testing #:ok
                 #:skip)
@@ -2184,19 +2186,24 @@ exit 1")
             (format nil "the worker must land on the same directory, got ~S"
                     (uiop:native-namestring parsed)))))))
 
+(deftest framing-upgrade-requires-one-source-match
+  (let* ((source (asdf:system-relative-pathname "cl-mcp" "src/wire/framing.lisp"))
+         (children (asdf:component-children (asdf:find-system "cl-mcp/src/wire/framing")))
+         (other (first (asdf:component-children (asdf:find-system "cl-mcp/src/worker-client"))))
+         (match (unique-source-component source (cons other children))))
+    (ok (uiop:pathname-equal source (asdf:component-pathname match)))
+    (dolist (candidates (list (list other) (list other match match)))
+      (let ((message (handler-case (progn (unique-source-component source candidates) nil)
+                       (error (condition) (princ-to-string condition)))))
+        (ok (and message (search (namestring source) message)))
+        (ok (and message (search (asdf:component-name other) message)))
+        (ok (and message (search (namestring (asdf:component-pathname other)) message)))))))
+
 (deftest line-too-long-retains-reinitialized-limits-on-upgrade
-  (let* ((fixture (asdf:system-relative-pathname
-                   "cl-mcp" "tests/fixtures/line-too-long-upgrade.lisp"))
-         (component (asdf:find-component "cl-mcp/src/wire/framing" "lisp"))
-         (fasl (first (asdf:output-files 'asdf:compile-op component))))
-    (multiple-value-bind (output stderr status)
-        (uiop:run-program (list (uiop:native-namestring sb-ext:*runtime-pathname*)
-                                "--noinform" "--no-sysinit" "--no-userinit" "--script"
-                                (uiop:native-namestring fixture) (uiop:native-namestring fasl))
-                          :output :string :error-output :output :ignore-error-status t)
-      (declare (ignore stderr))
-      (ok (eql status 0)
-          (if (eql status 0) "saved conditions report their current limits" output)))))
+  (multiple-value-bind (output stderr status) (run-framing-upgrade)
+    (declare (ignore stderr))
+    (ok (eql status 0)
+        (if (eql status 0) "saved conditions report their current limits" output))))
 
 (defun %call-with-dynamic-space-env (value thunk)
   "Call THUNK with MCP_WORKER_DYNAMIC_SPACE_SIZE set to VALUE (unset when NIL),

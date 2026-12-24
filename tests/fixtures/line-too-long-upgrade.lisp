@@ -7,6 +7,11 @@
                      :export '(#:line-too-long)
                      :intern '(#:limit #:line-too-long-limit))
 
+(let ((expected (second (uiop:command-line-arguments))))
+  (assert (equal expected uiop/version:*uiop-version*) ()
+          "Framing FASL compiled with UIOP ~A, fixture loaded UIOP ~A."
+          expected uiop/version:*uiop-version*))
+
 (defpackage #:cl-mcp/tests/fixtures/line-too-long-upgrade
   (:use #:cl)
   (:import-from #:cl-mcp/src/worker-client #:line-too-long #:limit #:line-too-long-limit))

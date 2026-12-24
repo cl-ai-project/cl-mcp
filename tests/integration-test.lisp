@@ -2,6 +2,8 @@
 
 (defpackage #:cl-mcp/tests/integration-test
   (:use #:cl)
+  (:import-from #:cl-mcp/tests/diagnostic-helpers
+                #:stable-reader-message #:check-diagnostic-limits)
   (:import-from #:rove
                 #:deftest #:testing #:ok)
   (:import-from #:cl-mcp/src/protocol #:process-json-line)
@@ -103,6 +105,22 @@ project root for integration tool calls.")
       (ok (stringp text4))
       (ok (search "4.0.0" text4)))))
 
+(deftest reader-diagnostics-ignore-only-the-stream-identity
+  (flet ((message (id &optional (line 1) (column 0) (position 0))
+           (format nil "unmatched close parenthesis~%Line: ~D, Column: ~D, File-Position: ~D~
+                        ~%Stream: #<SB-IMPL::STRING-INPUT-STREAM {~A}>"
+                   line column position id)))
+    (let ((expected (stable-reader-message (message "A01"))))
+      (ok (equal expected (stable-reader-message (message "B02"))))
+      (dolist (other (list (message "B02" 2)
+                           (message "B02" 1 7)
+                           (message "B02" 1 0 8)
+                           (subseq (message "B02") 0 20)
+                           (concatenate 'string (message "B02") "...(truncated)")))
+        (ok (not (equal expected (stable-reader-message other)))))))
+  (let ((literal "User input {12}: #<OTHER {CAFE}>"))
+    (ok (equal literal (stable-reader-message literal)))))
+
 (deftest repl-eval-structured-diagnostics-ignore-display-limit
   (flet ((evaluate (code package limit)
            (let ((request (format nil
@@ -114,26 +132,7 @@ project root for integration tool calls.")
                                                "\"max_output_length\":~D}}}")
                                   code package limit)))
              (gethash "result" (parse (%pjl request))))))
-    (dolist (example '(("1" "CL-MCP-NO-SUCH-DIAGNOSTIC-PACKAGE"
-                        "CL-MCP-NO-SUCH-DIAGNOSTIC-PACKAGE" "P")
-                       (")" "CL-USER" "unmatched close parenthesis" "R")
-                       ("(error \"runtime control\")" "CL-USER" "runtime control" "r")))
-      (destructuring-bind (code package diagnostic prefix) example
-        (let* ((baseline (gethash "error_context" (evaluate code package 500)))
-               (message (gethash "message" baseline))
-               (condition-type (gethash "condition_type" baseline)))
-          (ok (and (stringp message) (search diagnostic message)))
-          (ok (and (stringp condition-type) (plusp (length condition-type))))
-          (dolist (limit '(0 1))
-            (let* ((result (evaluate code package limit))
-                   (context (gethash "error_context" result))
-                   (text (gethash "text" (aref (gethash "content" result) 0))))
-              (ok (equal message (gethash "message" context)))
-              (ok (equal condition-type (gethash "condition_type" context)))
-              (ok (equal (concatenate 'string
-                                      (if (zerop limit) "" prefix)
-                                      "...(truncated)")
-                         text)))))))))
+    (check-diagnostic-limits #'evaluate)))
 
 (deftest fs-write-then-readback
   (testing "write file then read it back via tools/call"
