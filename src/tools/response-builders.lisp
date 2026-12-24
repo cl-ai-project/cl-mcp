@@ -900,6 +900,13 @@ load-system."
     (remhash "compile_failed" ht)
     (remhash "failure_kind" ht)
     (remhash "failure_detail" ht)
+    (when (equal status "timeout")
+      (setf (gethash "isError" ht) t))
+    ;; The core returns Lisp flags on success. Do not invent flags on a failure.
+    (dolist (key '("forced" "clear_fasls"))
+      (multiple-value-bind (value present) (gethash key ht)
+        (when (and present (null value))
+          (setf (gethash key ht) (json-bool nil)))))
     (setf (gethash "content" ht) (text-content summary))
     ht))
 

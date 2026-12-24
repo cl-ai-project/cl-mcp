@@ -814,7 +814,7 @@ exists to prove such a payload cannot execute."
            (readme (merge-pathnames "README.md" target))
            (notes (merge-pathnames ".notes.txt" target))
            (empty (merge-pathnames "empty/" target)))
-      (ok (gethash "created" (gethash "result" (funcall handler nil 1 args))))
+      (ok (eq t (gethash "created" (gethash "result" (funcall handler nil 1 args)))))
       (let ((edited (make-string (length (alexandria:read-file-into-string readme))
                                  :initial-element #\x)))
         (with-open-file (out readme :direction :output :if-exists :supersede)
@@ -830,7 +830,7 @@ exists to prove such a payload cannot execute."
             (ok (= 2 (gethash "id" response)))
             (ok (hash-table-p result))
             (ok (nth-value 1 (gethash "created" result)))
-            (ok (null (gethash "created" result)))
+            (ok (eq 'yason:false (gethash "created" result)))
             (ok (and (stringp diagnostic) (search "README.md" diagnostic)))
             (ok (and (stringp diagnostic) (search ".notes.txt" diagnostic)))
             (ok (and (stringp diagnostic) (search "empty" diagnostic))))
@@ -1398,7 +1398,7 @@ path, and signals rather than silently doing nothing when the call is absent."
       (let* ((response (funcall handler nil 12 args))
              (result (gethash "result" response)))
         (testing "the call is rejected with a diagnostic naming the field"
-          (ok (null (gethash "created" result)))
+          (ok (eq 'yason:false (gethash "created" result)))
           (ok (search "framework" (gethash "error" result))))
         (testing "and nothing is written for the rejected call"
           (ok (null (uiop:directory-exists-p
@@ -1417,7 +1417,7 @@ path, and signals rather than silently doing nothing when the call is absent."
       (dolist (case '((("SCAFFOLD") "coalton") (("SCAFFOLD" "COALTON") "unknown")))
         (let ((*enabled-tool-groups* (first case)))
           (let ((result (scaffold-request "unavailable" (second case))))
-            (ok (null (gethash "created" result)))
+            (ok (eq 'yason:false (gethash "created" result)))
             (ok (search "language" (or (gethash "error" result) "")))
             (ok (null (uiop:directory-exists-p (merge-pathnames "scaffolds/" root))))))))))
 
@@ -1428,7 +1428,7 @@ path, and signals rather than silently doing nothing when the call is absent."
                         (list (format nil "demo~%") "rove")))
       (with-temp-project-root (root)
         (let ((result (scaffold-request (first case) "coalton" (second case))))
-          (ok (null (gethash "created" result)))
+          (ok (eq 'yason:false (gethash "created" result)))
           (ok (search "name" (or (gethash "error" result) "")))
           (ok (null (uiop:directory-exists-p (merge-pathnames "scaffolds/" root)))))))
     (with-temp-project-root (root)
@@ -1456,7 +1456,7 @@ path, and signals rather than silently doing nothing when the call is absent."
                (result (scaffold-request name "coalton" framework))
                (target (merge-pathnames (format nil "scaffolds/~A/" name) root))
                (manifest (merge-pathnames ".cl-mcp/coalton.json" target)))
-          (ok (gethash "created" result))
+          (ok (eq t (gethash "created" result)))
           (ok (find "src/main.ct" (gethash "files" result) :test #'equal))
           (ok (not (search "## Fixing a regression"
                            (uiop:read-file-string (merge-pathnames "CLAUDE.md" target)))))

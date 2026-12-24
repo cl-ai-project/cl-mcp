@@ -40,6 +40,14 @@ caller. Passing the string back into cl-mcp's own internals instead is the same 
 reverse — a path holding `[` re-read by the pathname reader becomes a wild pathname, which
 `truename` refuses.
 
+## Timeouts
+
+Every tool that accepts `timeout_seconds` requires a positive value. Omit the
+argument for the tool's default. The parent rejects zero and negative values
+before starting the operation or sending it to a worker. As with other argument
+errors, clients on protocol 2025-11-25 or later receive a tool result with
+`isError: true`. Older clients receive JSON-RPC error `-32602`.
+
 ## Cancellation and `execution_status`
 
 With the worker pool, a tool call that runs in a worker is registered under
@@ -693,7 +701,9 @@ Output fields:
   `alexandria:define-constant`; a compile that failed on an error, the file to fix; any other
   error, a fresh worker only if the error is about what this worker holds
 - `system` (string): echoed system name
-- `status` (string) is `"loaded"`, `"timeout"`, or `"error"`. With the default warning policy,
+- `status` (string) is `"loaded"`, `"timeout"`, or `"error"`. On timeout the
+  result also has `isError: true` and keeps the timeout message.
+  With the default warning policy,
   a full `WARNING` signalled while a file compiles (a duplicate definition, a type conflict,
   package variance, a wrong argument count to a function `defun`'d earlier in the same file)
   gives `"error"` and ASDF rejects the compiler output.
@@ -1071,8 +1081,8 @@ Output fields:
   [Paths cl-mcp prints](#paths-cl-mcp-prints)).
 - `mode`: one of `lisp-collapsed`, `raw`, `text-filtered`, `lisp-snippet`,
   `text-snippet` depending on inputs and file type.
-- `meta`: includes `total_forms`/`expanded_forms` for collapsed Lisp, or
-  `total_lines` plus `truncated` flag for slices/filters.
+- `meta` includes `total_forms` and `expanded_forms` for collapsed Lisp.
+  Slices and text filters have a boolean `truncated` flag. A slice also has `total_lines`.
 
 ## `lisp-check-parens`
 Check balanced parentheses/brackets in a file slice or provided code; returns the first mismatch position.
@@ -2062,7 +2072,7 @@ Input:
   test to establish ownership. FiveAM checks every live child and possible branch
   of test dependencies before running the suite. A child name left behind by a
   deleted test is ignored once FiveAM has removed its registration.
-- `timeout_seconds` (number, default `300`): give up on the run after this long. The result is
+- `timeout_seconds` (positive number, default `300`) limits the run. On timeout the result is
   then `framework: "timeout"` with `failed: 1` and a `TIMEOUT` entry in `failed_tests`; when the
   run's thread could not be stopped, its reason says to get a fresh worker with
   `pool-kill-worker` before retrying
@@ -2365,7 +2375,7 @@ Output fields:
   the text, when the worker pool is disabled, the session cannot be identified, or no worker is
   bound to the session — or when a spawn still in progress was cancelled instead, which also
   sets `cancelled_spawn`
-- `reset` (boolean|null): whether a replacement was spawned (only present when `killed` is true)
+- `reset` (boolean) reports whether a replacement was spawned. Present when `killed` is true.
 - `cancelled_spawn` (boolean|null): true if a pending spawn was cancelled instead of killing a live worker
 - `isError` (boolean|null): true when the replacement could not start or its initialization failed
 - `worker_id` and `init_state`: when the replacement is bound and its per-worker hook has failed,
@@ -2767,11 +2777,11 @@ construction is supported; it does not guarantee successful draws or reductions.
   - `specs_listable`, `properties_listable`, `function_specs_listable` and
     `tag_filterable` say whether this cl-spec can enumerate each half, and
     whether it can filter by tag at all — facts about the loaded revision, not
-    about what this call asked for. `filters.tag_applied` says whether the tag
-    actually narrowed this listing. False there is not
-    "this project has none" — and the matching entry in `counts` is `null`,
-    never `0`. `kind=both` lists the halves it can and reports the rest this
-    way rather than failing the whole call.
+    about what this call asked for. `filters.tag_applied` is `null` if the caller
+    supplied no `tag`. With a tag it is `true` if the filter ran and `false`
+    otherwise. In the latter case `counts.properties` is `null`. A count of `0`
+    means the search ran and found no matches. `kind=both` lists the halves it
+    can and reports the rest this way.
   - `tag` names a keyword. A tag no loaded code mentions comes back as
     `tag_resolved: "no-such-keyword"` rather than as an empty result — "nothing
     carries this tag" and "this tag does not exist here" are different answers.
@@ -2843,7 +2853,7 @@ construction is supported; it does not guarantee successful draws or reductions.
     `profile` (default `normal`), `trials` (positive integer, max 1,000,000),
     `seed` (decimal digits **as a string**, for example `{"seed":"42"}`),
     `expect_definition_digest`,
-    `timeout_seconds` (number, default 60 — the budget for the whole call),
+    `timeout_seconds` (positive number, default 60 for the whole call),
     `max_value_chars` (positive integer, default 2000)
   - `function` runs the contract. A `symbol` selection does **not** include it
     — `:about` covers properties only — and the response names the contract it
@@ -3043,7 +3053,7 @@ construction is supported; it does not guarantee successful draws or reductions.
   ```
 
   Read each item's `status`, `seed`, `definition_digest` and `replay`. Pass the
-  replay object to `spec-check` to repeat that item. One `timeout_seconds` budget
+  replay object to `spec-check` to repeat that item. One positive `timeout_seconds` budget
   covers the batch. Completed results stay available and selected items that did
   not start have status `not-run`. `selection_complete` indicates whether discovery
   finished before the deadline.

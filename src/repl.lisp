@@ -48,11 +48,6 @@ The proxy can also answer without an evaluator result, e.g. after a worker exit.
 
 (defun %validate-eval-limits (args)
   "Reject out-of-range limits before dispatch or evaluation. DEFINE-TOOL checked the types."
-  (let ((timeout (gethash "timeout_seconds" args)))
-    (when (and timeout (not (plusp timeout)))
-      (error 'arg-validation-error
-             :arg-name "timeout_seconds"
-             :message "timeout_seconds must be a positive number")))
   (dolist (name '("print_level" "print_length" "max_output_length"
                   "preview_max_depth" "preview_max_elements" "locals_preview_frames"
                   "locals_preview_max_depth" "locals_preview_max_elements"))
@@ -134,7 +129,7 @@ read in the original package. Use separate repl-eval calls or specify the
   (print-length :type :integer :nullable t :json-name "print_length" :description
    "Integer to limit the result's printed list length (omit to print it fully; backtrace locals
 default to 10)")
-  (timeout-seconds :type :number :json-name "timeout_seconds" :description
+  (timeout-seconds :type :number :positive t :description
    "Seconds to wait before timing out evaluation; positive (default: 300)")
   (max-output-length :type :integer :json-name "max_output_length" :description
    "Maximum characters for printed result/stdout/stderr; non-negative, and 0 suppresses output

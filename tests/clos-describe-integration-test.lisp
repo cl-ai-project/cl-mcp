@@ -43,6 +43,8 @@
   (:import-from #:cl-mcp/tests/fixture-directory #:with-fixture-directory)
   (:import-from #:rove
                 #:deftest #:testing #:ok #:skip)
+  (:import-from #:cl-mcp/src/clos)
+  (:import-from #:cl-mcp/src/tools/registry #:get-tool-handler)
   (:import-from #:cl-mcp/src/clos-core
                 #:clos-describe-report)
   (:import-from #:cl-mcp/src/clos-verify-core
@@ -112,15 +114,11 @@ CL-MCP/SRC/CLOS:CLOS-DESCRIBE's pool-disabled path does."
    (lambda (entries) (verify-entries entries))))
 
 (defun %pool-report (designator &key (limit 50))
-  "Return DESIGNATOR's clos-describe report the way CL-MCP/SRC/CLOS does
-when the worker pool is enabled: both RPCs proxied to a real worker, only
-the source-file half of the flow (already exercised by %ANNOTATED-REPORT)
-staying local, exactly as spec 3.6 describes."
-  (build-clos-describe-response
-   (proxy-to-worker 1 "worker/clos-describe"
-                     (make-ht "symbol" designator "package" nil "limit" limit))
-   (lambda (entries)
-     (proxy-to-worker 1 "worker/clos-verify-source" (make-ht "entries" entries)))))
+  "Exercise the registered handler, including how it decodes the worker's JSON."
+  (let ((handler (get-tool-handler "clos-describe")))
+    (gethash "result"
+             (funcall handler (cl-mcp/src/state:make-state) 1
+                      (make-ht "symbol" designator "limit" limit)))))
 
 (defun %gfs (report)
   "Return REPORT's generic function entries as a list."
@@ -384,11 +382,8 @@ matching guards both cases, not just a stale live method)."
 ;;; ---------------------------------------------------------------------------
 
 (defun %falsy-p (value)
-  "True when VALUE is JSON false crossing either boundary this project
-uses: the in-process sentinel YASON:FALSE, or plain NIL once a real JSON
-round trip decodes \"false\" (clos-verify-core.lisp's own %TRUE-P notes the
-same difference for the worker-pool boundary)."
-  (or (null value) (eq value 'yason:false)))
+  "True only for JSON false. NIL would encode as null, including for a missing field."
+  (eq value 'yason:false))
 
 (defun %truthy-p (value)
   "True when VALUE is JSON true: non-NIL and not the YASON:FALSE sentinel."
@@ -464,6 +459,10 @@ definitions.")
                      (pool-big (%one-matching pool-methods "123456789012345678901234567890"))
                      (nopool-nil (find-if (lambda (m) (not (eq m nopool-big))) nopool-methods))
                      (pool-nil (find-if (lambda (m) (not (eq m pool-big))) pool-methods)))
+                (testing "the worker preserves false and the builder can still read a missing class"
+                  (ok (null (gethash "class" pool)))
+                  (ok (%falsy-p (gethash "truncated" (first (%gfs pool)))))
+                  (ok (%falsy-p (gethash "stale" pool-big))))
                 (testing "a bignum EQL datum: same kind and same decimal text either way"
                   (let ((nopool-datum
                          (gethash "datum" (aref (gethash "specializers"

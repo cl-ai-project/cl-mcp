@@ -25,7 +25,7 @@
                 #:fs-read-file
                 #:fs-resolve-read-path)
   (:import-from #:cl-mcp/src/tools/helpers
-                #:make-ht #:result #:rpc-error #:text-content
+                #:make-ht #:result #:rpc-error #:text-content #:json-bool
                 #:arg-validation-error #:validation-message #:tool-error)
   (:import-from #:cl-mcp/src/tools/define-tool
                 #:define-tool)
@@ -1287,12 +1287,17 @@ is used instead of Eclector, which means comments are NOT preserved."))
                               :offset offset
                               :limit limit
                               :readtable (%parse-readtable-designator readtable))))
-        (result id
-                (make-ht "content" (text-content (gethash "content" file-result))
-                         "text" (gethash "content" file-result)
-                         "path" (gethash "path" file-result)
-                         "mode" (gethash "mode" file-result)
-                         "meta" (gethash "meta" file-result))))
+        ;; Preserve the Lisp API's NIL flag and the collapsed view's absent key.
+        (let ((meta (gethash "meta" file-result)))
+          (multiple-value-bind (truncated present-p) (gethash "truncated" meta)
+            (when present-p
+              (setf (gethash "truncated" meta) (json-bool truncated))))
+          (result id
+                  (make-ht "content" (text-content (gethash "content" file-result))
+                           "text" (gethash "content" file-result)
+                           "path" (gethash "path" file-result)
+                           "mode" (gethash "mode" file-result)
+                           "meta" meta))))
     (arg-validation-error (e)
       (tool-error id (validation-message e)
                   :protocol-version (protocol-version state)))

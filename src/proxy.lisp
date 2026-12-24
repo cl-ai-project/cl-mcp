@@ -583,8 +583,8 @@ sent, because it was written against state the session no longer has."
 Returns the worker's JSON-RPC result hash-table directly.
 PRESERVE-JSON-TYPES asks for the result parsed so that it encodes back to the
 JSON the worker wrote -- what a caller relaying it to the client needs.  A
-caller that reads the result itself (clos-describe) leaves it off and gets
-yason's defaults, which it was written against.
+caller that only consumes a result internally can leave it off and get
+yason's defaults.
 
 The request is registered under its transport session and ID for its whole life, first
 of all -- before a worker is found for it -- so a cancellation that arrives

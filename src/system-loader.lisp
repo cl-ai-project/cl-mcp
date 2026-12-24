@@ -12,8 +12,7 @@
   (:import-from #:cl-mcp/src/system-loader-core
                 #:load-system)
   (:import-from #:cl-mcp/src/tools/helpers
-                #:make-ht #:result
-                #:arg-validation-error)
+                #:make-ht #:result)
   (:import-from #:cl-mcp/src/tools/define-tool
                 #:define-tool)
   (:import-from #:cl-mcp/src/tools/response-builders
@@ -127,29 +126,24 @@ Examples:
 load, including package-inferred subsystems. Vendored dependency FASLs are retained (default: false)")
    (dependency-warnings :type :string :json-name "dependency_warnings"
     :description "Use warn to permit full compiler warnings in dependencies. Default: strict.")
-   (timeout-seconds :type :number :json-name "timeout_seconds"
+   (timeout-seconds :type :number :positive t
     :description "Timeout for the operation in seconds; positive (default: 120)"))
   :body
-  (progn
-    (when (and timeout-seconds (not (plusp timeout-seconds)))
-      (error 'arg-validation-error
-             :arg-name "timeout_seconds"
-             :message "timeout_seconds must be a positive number"))
-    (%publish-load-source
-     (with-proxy-dispatch (id "worker/load-system"
-                              (let ((params (make-ht "system" system
-                                                     "force" force
-                                                     "clear_fasls" clear-fasls
-                                                     "dependency_warnings" dependency-warnings
-                                                     "timeout_seconds" timeout-seconds)))
-                                (when *coalton-load-profile*
-                                  (setf (gethash "_coalton_profile" params)
-                                        *coalton-load-profile*))
-                                params))
-       (let ((ht (load-system system
-                              :force force
-                              :clear-fasls clear-fasls
-                              :dependency-warnings dependency-warnings
-                              :timeout-seconds (or timeout-seconds 120))))
-         (result id (build-load-system-response system ht))))
-     (protocol-version state))))
+  (%publish-load-source
+   (with-proxy-dispatch (id "worker/load-system"
+                            (let ((params (make-ht "system" system
+                                                   "force" force
+                                                   "clear_fasls" clear-fasls
+                                                   "dependency_warnings" dependency-warnings
+                                                   "timeout_seconds" timeout-seconds)))
+                              (when *coalton-load-profile*
+                                (setf (gethash "_coalton_profile" params)
+                                      *coalton-load-profile*))
+                              params))
+     (let ((ht (load-system system
+                            :force force
+                            :clear-fasls clear-fasls
+                            :dependency-warnings dependency-warnings
+                            :timeout-seconds (or timeout-seconds 120))))
+       (result id (build-load-system-response system ht))))
+   (protocol-version state)))

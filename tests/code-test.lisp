@@ -834,7 +834,7 @@ scanning FILE's directory."
                          "call_sites" (vector (make-ht "shadowed_by" :null))))
            (report (make-ht "refs" (vector ref) "scan_skipped" :null
                             "truncated" 'yason:false))
-           (result (cl-mcp/src/code::%json-nulls->nil report)))
+           (result (cl-mcp/src/tools/helpers:json-nulls->nil report)))
       (ok (eq report result) "changed in place")
       (ok (null (gethash "form_type" ref)))
       (ok (null (gethash "test" ref)))

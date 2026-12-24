@@ -174,10 +174,17 @@
 
 (deftest invalid-concrete-input-selection-precedes-checking
   (dolist (fields (list nil (list "arguments" #() "recipe" nil)
-                        (list "arguments" #() "timeout_seconds" 0)
                         (list "arguments" #() "max_value_chars" -1)))
     (ok (equal "invalid-arguments"
-               (field (apply #'input-check "cl:car" fields) "status")))))
+               (field (apply #'input-check "cl:car" fields) "status"))))
+  ;; The MCP parent rejects the timeout before the worker can return its own report.
+  (let* ((params (make-ht "function" "cl:car" "arguments" #() "timeout_seconds" 0))
+         (wire (with-output-to-string (out) (yason:encode params out)))
+         (reply (%call "spec-check-input" wire)))
+    (ok (eql -32602 (field reply "error" "code")))
+    (ok (search "timeout_seconds" (field reply "error" "message")))
+    (ok (equal "invalid-arguments"
+               (field (cl-mcp/src/tools/spec-input:spec-input-response params) "status")))))
 
 (deftest invalid-concrete-tokens-never-start-a-call
   (with-self-specs

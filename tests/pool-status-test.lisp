@@ -9,6 +9,7 @@
                 #:skip)
   (:import-from #:cl-mcp/src/proxy
                 #:*use-worker-pool*)
+  (:import-from #:cl-mcp/src/tools/pool-status)
   (:import-from #:cl-mcp/src/tools/registry
                 #:get-tool-handler)
   (:import-from #:cl-mcp/src/state
@@ -31,7 +32,8 @@
            (response (funcall handler state 1 nil)))
       (let ((result (gethash "result" response)))
         (ok (hash-table-p result))
-        (ok (equal (gethash "pool_running" result) nil))
+        (ok (eq 'yason:false (gethash "pool_running" result)))
+        (ok (eq 'yason:false (gethash "init_disabled" result)))
         (ok (equal (gethash "total_workers" result) 0))
         (ok (equal (gethash "standby_count" result) 0))
         (ok (equal (gethash "bound_count" result) 0))

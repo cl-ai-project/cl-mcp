@@ -259,9 +259,9 @@ back either)."
           (gethash "removed" h) (getf fix :removed 0)
           (gethash "column" h) (getf fix :column)
           (gethash "removed_columns" h) (coerce (getf fix :removed-columns) 'vector)
-          (gethash "before_comment" h) (if (getf fix :before-comment) t nil)
-          (gethash "truncated" h) (if (getf fix :truncated) t nil)
-          (gethash "crlf" h) (if (getf fix :crlf) t nil))
+          (gethash "before_comment" h) (json-bool (getf fix :before-comment))
+          (gethash "truncated" h) (json-bool (getf fix :truncated))
+          (gethash "crlf" h) (json-bool (getf fix :crlf)))
     h))
 
 (defun %window-start (path offset)

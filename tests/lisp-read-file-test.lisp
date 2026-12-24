@@ -122,8 +122,11 @@
            (meta (gethash "meta" result)))
       (ok (string= (gethash "mode" result) "raw"))
       (ok (hash-table-p meta))
-      (ok (gethash "truncated" meta))
-      (ok (>= (gethash "total_lines" meta) 3)))))
+      (ok (eq t (gethash "truncated" meta)))
+      (ok (>= (gethash "total_lines" meta) 3))
+      (let ((whole (lisp-read-file "README.md" :collapsed nil :limit (gethash "total_lines" meta))))
+        (ok (null (gethash "truncated" (gethash "meta" whole) :absent))
+            "the Lisp flag is still NIL")))))
 
 (deftest lisp-read-file-content-pattern
   (testing "content-pattern filters non-Lisp text with context"

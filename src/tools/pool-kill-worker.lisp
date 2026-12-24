@@ -7,7 +7,7 @@
   (:import-from #:cl-mcp/src/tools/define-tool
                 #:define-tool)
   (:import-from #:cl-mcp/src/tools/helpers
-                #:make-ht #:text-content #:result)
+                #:make-ht #:text-content #:result #:json-bool)
   (:import-from #:cl-mcp/src/state
                 #:*current-session-id*)
   (:import-from #:cl-mcp/src/proxy
@@ -69,13 +69,13 @@ the next tool call that needs a worker."))
                (make-ht "content"
                         (text-content
                          "Worker pool is disabled. All tools run inline in the parent process.")
-                        "killed" nil)))
+                        "killed" (json-bool nil))))
       ((not (and (stringp session-id) (plusp (length session-id))))
        (result id
                (make-ht "content"
                         (text-content
                          "Cannot identify session. No worker to kill.")
-                        "killed" nil)))
+                        "killed" (json-bool nil))))
       (t
        (multiple-value-bind (kill-result events)
            (kill-session-worker session-id)
@@ -87,7 +87,7 @@ the next tool call that needs a worker."))
                               (%with-resets
                                "No worker is bound to this session."
                                events))
-                             "killed" nil)))
+                             "killed" (json-bool nil))))
            (:placeholder
             (result id
                     (make-ht "content"
@@ -95,7 +95,7 @@ the next tool call that needs a worker."))
                               (%with-resets
                                "Worker spawn was in progress and has been cancelled."
                                events))
-                             "killed" nil
+                             "killed" (json-bool nil)
                              "cancelled_spawn" t)))
            (:killed
             (cond
@@ -138,7 +138,7 @@ the next tool call that needs a worker."))
                                       (princ-to-string e))
                               events))
                             "killed" t
-                            "reset" nil
+                            "reset" (json-bool nil)
                             "isError" t)))))
               (t
                (result id
@@ -149,4 +149,4 @@ the next tool call that needs a worker."))
                           "Worker killed. No worker is bound to this session until a tool call needs one."
                           events))
                         "killed" t
-                        "reset" nil)))))))))))
+                        "reset" (json-bool nil))))))))))))
