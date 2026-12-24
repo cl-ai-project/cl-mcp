@@ -2,6 +2,15 @@
 
 Detailed input/output schemas and examples for all cl-mcp tools.
 
+## Input errors
+
+The `fs-*` tools, `clgrep-search` and `clhs-lookup` report input errors with
+`isError: true` on MCP 2025-11-25 and later. These include a missing file, a
+directory passed to `fs-read-file`, insufficient permissions, an invalid search pattern
+and an unknown HyperSpec symbol. Read the explanation in `content` before retrying.
+Earlier protocol versions can return JSON-RPC `-32602` for these calls. Unexpected
+failures in a tool handler still use `-32603`.
+
 ## Paths cl-mcp prints
 
 Every path a tool reports can be passed straight back to another tool. A path under the project
@@ -331,6 +340,10 @@ can reject rewritten MCP arguments and ask for a new call. [Claude Code hook per
 
 ## `repl-eval`
 Evaluate one or more forms and return the last value as a text item.
+
+Supply non-negative integers for print, output and preview limits. A supplied
+`timeout_seconds` must be positive. The server checks these ranges before dispatching
+to a worker or evaluating any code. Rejected arguments have no evaluation outcome.
 
 Input schema (JSON):
 - `code` (string, required): one or more s‑expressions

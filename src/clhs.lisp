@@ -2,6 +2,7 @@
 
 (uiop:define-package #:cl-mcp/src/clhs
   (:use #:cl)
+  (:import-from #:cl-mcp/src/utils/input-error #:reject-input)
   (:import-from #:cl-mcp/extension-api)
   (:import-from #:cl-mcp/src/log
                 #:log-event)
@@ -273,9 +274,9 @@ the Description sentinel is reached."
              (local-path (%symbol-local-path query))
              (is-local (and local-path (probe-file local-path))))
         (unless url
-          (error "No HyperSpec entry found for '~A'. ~
+          (reject-input "No HyperSpec entry found for '~A'. ~
                   Verify it is a standard Common Lisp symbol or valid section number."
-                 query))
+                        query))
         (let ((result (make-ht "symbol" (string-downcase normalized)
                                "url" url
                                "source" (if is-local "local" "remote"))))

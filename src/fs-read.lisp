@@ -1,5 +1,6 @@
 (uiop:define-package #:cl-mcp/src/fs-read
   (:use #:cl)
+  (:import-from #:cl-mcp/src/utils/input-error #:reject-input)
   (:recycle #:cl-mcp/src/fs-read #:cl-mcp/src/fs)
   (:import-from #:cl-mcp/src/log #:log-event)
   (:import-from #:cl-mcp/src/utils/paths #:allowed-read-path)
@@ -52,11 +53,11 @@ FILE-LENGTH is the total size of the file in octets (NIL if unknown).
 REMAINING-P is T when input remains past the returned text, whatever stopped
 the read (LIMIT or the cap)."
   (when (and offset (< offset 0))
-    (error "offset must be non-negative"))
+    (reject-input "offset must be non-negative"))
   (when (and limit (< limit 0))
-    (error "limit must be non-negative"))
+    (reject-input "limit must be non-negative"))
   (when (and limit (> limit *fs-read-max-bytes*))
-    (error "limit ~D exceeds maximum ~D" limit *fs-read-max-bytes*))
+    (reject-input "limit ~D exceeds maximum ~D" limit *fs-read-max-bytes*))
   (with-open-file (in pn :direction :input :element-type 'character)
     ;; OFFSET counts characters, as LIMIT does: seeking straight to OFFSET
     ;; would land on an octet, which in multibyte text is neither the
@@ -100,7 +101,7 @@ the read (LIMIT or the cap)."
 Signals an error when PATH is outside the allow-list."
   (let ((pn (allowed-read-path path)))
     (unless pn
-      (error "Read not permitted for path ~A" path))
+      (reject-input "Read not permitted for path ~A" path))
     pn))
 
 (defun fs-read-file (path &key offset limit)
@@ -110,12 +111,14 @@ TRUNCATED-P is T when the read was cut at the read cap, FILE-LENGTH is the
 file's size in octets, and REMAINING-P is T when input remains past what was
 read (so a LIMIT read can be told apart from a whole file)."
   (when (and offset (not (integerp offset)))
-    (error "offset must be an integer"))
+    (reject-input "offset must be an integer"))
   (when (and limit (not (integerp limit)))
-    (error "limit must be an integer"))
-  (let ((pn (allowed-read-path path)))
-    (unless pn
-      (error "Read not permitted for path ~A" path))
+    (reject-input "limit must be an integer"))
+  (let ((pn (fs-resolve-read-path path)))
+    ;; ALLOWED-READ-PATH normalizes an existing directory even without a final slash.
+    (when (uiop:directory-pathname-p pn)
+      (reject-input "Expected a file at ~A. Use fs-list-directory for a directory."
+                    (uiop:native-namestring pn)))
     (log-event :debug "fs.read.open"
                "path" (namestring pn)
                "offset" offset
@@ -127,10 +130,10 @@ read (so a LIMIT read can be told apart from a whole file)."
         (handler-bind
             ((sb-int:stream-decoding-error
                (lambda (e)
-                 (error "Cannot decode ~A as ~A. Invalid octets: ~S."
-                        (uiop:native-namestring pn)
-                        (stream-external-format (stream-error-stream e))
-                        (sb-int:character-decoding-error-octets e)))))
+                 (reject-input "Cannot decode ~A as ~A. Invalid octets: ~S."
+                               (uiop:native-namestring pn)
+                               (stream-external-format (stream-error-stream e))
+                               (sb-int:character-decoding-error-octets e)))))
           (%read-file-string pn offset limit))
       (log-event :debug "fs.read.close"
                  "path" (namestring pn)

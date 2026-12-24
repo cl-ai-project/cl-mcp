@@ -83,6 +83,21 @@
 
 ;;; Tests
 
+(define-tool "test-internal-error"
+  :description "Signal a programming error inside a handler."
+  :args ()
+  :body (error "unexpected failure in test handler"))
+
+(deftest define-tool-retains-internal-errors
+  (dolist (version '("2025-06-18" "2025-11-25"))
+    (let ((state (make-state)))
+      (setf (cl-mcp/src/state:protocol-version state) version)
+      (let* ((reply (test-internal-error-handler state 42 (make-ht)))
+             (error (gethash "error" reply)))
+        (ok (null (gethash "result" reply)))
+        (ok (and error (eql -32603 (gethash "code" error))))
+        (ok (and error (search "unexpected failure" (gethash "message" error))))))))
+
 (deftest define-tool-creates-handler
   (testing "define-tool creates a handler function"
     (ok (fboundp 'test-echo-handler))

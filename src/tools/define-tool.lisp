@@ -5,6 +5,7 @@
 
 (defpackage #:cl-mcp/src/tools/define-tool
   (:use #:cl)
+  (:import-from #:cl-mcp/src/utils/input-error #:input-error)
   (:import-from #:cl-mcp/src/state #:protocol-version)
   (:import-from #:cl-mcp/src/tools/helpers
                 #:make-ht
@@ -210,6 +211,9 @@ Example:
                ,body)
            (arg-validation-error (e)
              (tool-error ,id-sym (validation-message e)
+                         :protocol-version (protocol-version ,state-sym)))
+           (input-error (e)
+             (tool-error ,id-sym (sanitize-for-json (sanitize-error-message e))
                          :protocol-version (protocol-version ,state-sym)))
            ;; Not an ERROR, so it passed every handler below: a form nested a
            ;; few thousand deep exhausted the reader's control stack, and the

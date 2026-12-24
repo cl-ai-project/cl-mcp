@@ -5,6 +5,7 @@
 
 (defpackage #:cl-mcp/src/utils/paths
   (:use #:cl)
+  (:import-from #:cl-mcp/src/utils/input-error #:input-error #:reject-input)
   (:import-from #:cl-mcp/src/project-root
                 #:*project-root*)
   (:export #:ensure-project-root
@@ -32,11 +33,10 @@
 This guard function should be called at the beginning of all file operations.
 
 The message is kept short: an error reaching the client is cut at 500
-characters (SANITIZE-ERROR-MESSAGE), after a tool's \"Internal error during
-<tool>: \" prefix, and the part a longer message lost was the advice an agent
-needs most -- that the root belongs to the session."
+characters (SANITIZE-ERROR-MESSAGE). Keep the advice that the root belongs
+to the session within that limit."
   (unless *project-root*
-    (error "Project root is not set for this session. Call fs-set-project-root ~
+    (reject-input "Project root is not set for this session. Call fs-set-project-root ~
 with your current working directory: {\"path\": \"/absolute/path/to/your/project\"}. ~
 The root belongs to the session, so set it again after a reconnect unless the ~
 server was started with MCP_PROJECT_ROOT. (Server process working directory, ~
@@ -145,7 +145,7 @@ symlink-based path traversal."
 
 (declaim (ftype (function ((or string pathname)) pathname) ensure-write-path))
 
-(define-condition write-path-refused (simple-error)
+(define-condition write-path-refused (input-error)
   ((path :initarg :path :reader write-path-refused-path
          :documentation "The argument ENSURE-WRITE-PATH was given, a string or a
 pathname, exactly as the caller passed it.  WRITE-PATH-REFUSED-PATH reads it.")
@@ -384,11 +384,11 @@ Signals an error if PATH is outside project root."
                      (canonical-path path))))
     (when (and must-exist
                (null (handler-case (truename target) (file-error () nil))))
-      (error "Path does not exist: ~A" target))
+      (reject-input "Path does not exist: ~A" target))
     (or (funcall check target)
-        (error "Path ~A is outside project root ~A and outside the source ~
+        (reject-input "Path ~A is outside project root ~A and outside the source ~
                 directory of every registered ASDF system"
-               target base))))
+                      target base))))
 
 (defun resolve-readable-tree (path)
   "Return the existing search path and the physical read roots for this walk.

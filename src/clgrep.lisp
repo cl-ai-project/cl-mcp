@@ -3,6 +3,7 @@
 
 (defpackage #:cl-mcp/src/clgrep
   (:use #:cl)
+  (:import-from #:cl-mcp/src/utils/input-error #:reject-input)
   (:import-from #:cl-mcp/src/log #:log-event)
   (:import-from #:cl-mcp/src/utils/paths
                 #:native-path-namestring
@@ -107,7 +108,7 @@ contains:
   :form            - The full top-level form text (only if INCLUDE-FORM is true)"
   (when (or (null pattern)
             (zerop (length (string-trim '(#\Space #\Tab) pattern))))
-    (error "Pattern cannot be empty"))
+    (reject-input "Pattern cannot be empty"))
   (multiple-value-bind (search-path roots)
       (sb-sys:without-interrupts (resolve-readable-tree path))
     (let ((skipped 0))

@@ -1634,6 +1634,117 @@
                         (let ((error (gethash "error" reply)))
                           (ok (and error (eql -32602 (gethash "code" error))))))))))))))))
 
+(defun check-tool-refusal (version name arguments message)
+  "Check the public error envelope and ensure no worker result was published."
+  (let ((state (cl-mcp/src/protocol:make-state))
+        (request (make-ht "jsonrpc" "2.0" "id" 290 "method" "tools/call"
+                          "params" (make-ht "name" name "arguments" arguments))))
+    (setf (cl-mcp/src/state:protocol-version state) version)
+    (let* ((line (with-output-to-string (out) (encode request out)))
+           (reply (parse (process-json-line line state)))
+           (text (%tool-call-message reply))
+           (result (gethash "result" reply))
+           (error (gethash "error" reply)))
+      (ok (eql 290 (gethash "id" reply)))
+      (ok (and text (search message text :test #'char-equal)))
+      (ok (and text (not (search "internal error" text :test #'char-equal))
+               (not (search "worker error" text :test #'char-equal))))
+      (if error
+          (ok (and (string= version "2025-06-18") (null result)
+                   (eql -32602 (gethash "code" error))))
+          (ok (and result (eq t (gethash "isError" result))
+                   (null (gethash "execution_status" result))
+                   (null (gethash "structuredContent" result))))))))
+
+(deftest tools-report-expected-file-and-search-refusals
+  (with-test-project-root
+    (let ((*use-worker-pool* nil)
+          (cl-mcp/src/state:*current-session-id* nil))
+      (dolist (version '("2025-06-18" "2025-11-25"))
+        (dolist (case '(("fs-read-file" "missing-290.txt" "path" "missing-290.txt")
+                        ("fs-read-file" "not permitted" "path" "../outside-290.txt")
+                        ("fs-read-file" "fs-list-directory" "path" "")
+                        ("fs-read-file" "fs-list-directory" "path" "src")
+                        ("fs-read-file" "directory" "path" "src/" "limit" 0)
+                        ("fs-read-file" "offset" "path" "README.md" "offset" -1)
+                        ("fs-read-file" "limit" "path" "README.md" "limit" -1)
+                        ("fs-read-file" "limit" "path" "README.md" "limit" 1048577)
+                        ("fs-list-directory" "not permitted" "path" "../outside-290/")
+                        ("fs-list-directory" "does not exist" "path" "missing-290/")
+                        ("fs-set-project-root" "does not exist" "path" "missing-290/")
+                        ("fs-set-project-root" "empty" "path" " ")
+                        ("fs-write-file" "relative" "path" "/" "content" "x")
+                        ("clgrep-search" "empty" "pattern" "")
+                        ("clgrep-search" "regex" "pattern" "(unclosed")
+                        ("clgrep-search" "does not exist" "pattern" "x" "path" "missing-290/")))
+          (destructuring-bind (tool fragment &rest args) case
+            (testing (format nil "~A ~A ~S" version tool args)
+              (check-tool-refusal version tool (apply #'make-ht args) fragment))))
+        (let ((cl-mcp/src/project-root:*project-root* nil))
+          (check-tool-refusal version "fs-get-project-info" (make-ht)
+                              "fs-set-project-root"))))))
+
+(deftest tools-report-filesystem-permission-refusals
+  (if (zerop (sb-posix:geteuid))
+      (skip "Root can bypass the fixture's permission bits")
+      (let* ((base (ensure-directory-pathname
+                    (sb-posix:mkdtemp
+                     (uiop:native-namestring
+                      (merge-pathnames "cl-mcp-permissions-XXXXXX" (uiop:temporary-directory))))))
+             (native (uiop:native-namestring base))
+             (cl-mcp/src/project-root:*project-root* base)
+             (cl-mcp/src/state:*current-session-id* nil)
+             (*use-worker-pool* nil))
+        (unwind-protect
+             (progn
+               (with-open-file (file (merge-pathnames "existing" base)
+                                     :direction :output :if-does-not-exist :create)
+                 (write-string "keep" file))
+               (dolist (version '("2025-06-18" "2025-11-25"))
+                 (sb-posix:chmod native #o500)
+                 (dolist (path '("new" "nested/new"))
+                   (check-tool-refusal version "fs-write-file"
+                                       (make-ht "path" path "content" "unwritable") path))
+                 (sb-posix:chmod native 0)
+                 (check-tool-refusal version "fs-list-directory" (make-ht "path" ".")
+                                     "directory"))
+               (sb-posix:chmod native #o700)
+               (ok (equal "keep" (uiop:read-file-string (merge-pathnames "existing" base))))
+               (ok (not (probe-file (merge-pathnames "new" base))))
+               (ok (not (probe-file (merge-pathnames "nested/" base)))))
+          (sb-posix:chmod native #o700)
+          (uiop:delete-directory-tree base :validate t)))))
+
+(deftest repl-eval-rejects-invalid-ranges-before-dispatch
+  (let ((cl-mcp/src/state:*current-session-id* nil))
+    (dolist (*use-worker-pool* '(nil t))
+      (dolist (version '("2025-06-18" "2025-11-25"))
+        (dolist (name '("timeout_seconds" "max_output_length" "print_level" "print_length"
+                        "preview_max_depth" "preview_max_elements" "locals_preview_frames"
+                        "locals_preview_max_depth" "locals_preview_max_elements"))
+          (testing (format nil "~A ~A pool ~S" version name *use-worker-pool*)
+            (check-tool-refusal version "repl-eval" (make-ht "code" "17" name -1) name)))
+        (check-tool-refusal version "repl-eval" (make-ht "code" "17" "timeout_seconds" 0)
+                            "timeout_seconds")))))
+
+(deftest repl-eval-accepts-zero-print-and-preview-limits
+  (let ((state (cl-mcp/src/state:make-state))
+        (args (make-ht "code" "(list 17)" "timeout_seconds" 5)))
+    (setf (cl-mcp/src/state:protocol-version state) "2025-11-25")
+    (dolist (name '("print_level" "print_length" "max_output_length" "preview_max_depth"
+                    "preview_max_elements" "locals_preview_frames" "locals_preview_max_depth"
+                    "locals_preview_max_elements"))
+      (setf (gethash name args) 0))
+    (let* ((request (make-ht "jsonrpc" "2.0" "id" 291 "method" "tools/call"
+                             "params" (make-ht "name" "repl-eval" "arguments" args)))
+           (line (with-output-to-string (out) (encode request out)))
+           (reply (parse (%pjl line state)))
+           (result (gethash "result" reply))
+           (data (and result (gethash "structuredContent" result))))
+      (ok (null (gethash "error" reply)))
+      (ok (and data (equal "returned" (gethash "outcome" data))))
+      (ok (equal "...(truncated)" (%tool-call-message reply))))))
+
 (deftest tools-call-clgrep-requires-a-positive-limit
   (with-test-project-root
     (flet ((call (arguments)

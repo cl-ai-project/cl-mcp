@@ -91,6 +91,20 @@ installed (e.g. minimal CI Quicklisp dists)."
   (testing "clhs-lookup signals error for unknown symbol"
     (ok (signals (clhs-lookup "not-a-real-cl-symbol-xyz")))))
 
+(deftest clhs-lookup-unknown-symbol-is-a-tool-refusal
+  ;; Force a real lookup miss without depending on a HyperSpec installation.
+  (let* ((cl-mcp/src/clhs::*clhs-symbol-map* (make-hash-table :test #'equal))
+         (state (cl-mcp/src/state:make-state))
+         (args (make-hash-table :test #'equal)))
+    (setf (cl-mcp/src/state:protocol-version state) "2025-11-25"
+          (gethash "query" args) "no-such-symbol-zz")
+    (let* ((reply (cl-mcp/src/clhs::clhs-lookup-handler state 17 args))
+           (result (gethash "result" reply)))
+      (ok (null (gethash "error" reply)))
+      (ok (and result (eq t (gethash "isError" result))))
+      (ok (and result (search "No HyperSpec entry"
+                              (gethash "text" (aref (gethash "content" result) 0))))))))
+
 ;;; ---------------------------------------------------------------------------
 ;;; Section Lookup Tests
 ;;; ---------------------------------------------------------------------------
