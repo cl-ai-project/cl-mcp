@@ -164,10 +164,7 @@ describes are not in the agent's tool list.
 
 #### HTTP transport (recommended)
 
-Start the HTTP server from your REPL and keep using it alongside Claude Code:
-
-This example uses the host's debugger. If you will leave the server unattended,
-use the default worker pool by omitting `:worker-pool nil`.
+Start the HTTP server from your REPL and keep using it alongside Claude Code.
 
 ```lisp
 (asdf:load-system :cl-mcp)  ; or (ql:quickload :cl-mcp)
@@ -182,6 +179,9 @@ use the default worker pool by omitting `:worker-pool nil`.
 ;; Stop the server when done
 (cl-mcp:stop-http-server)
 ```
+
+This example uses the host's debugger. If you will leave the server unattended,
+use the default worker pool by omitting `:worker-pool nil`.
 
 Register it with Claude Code:
 
