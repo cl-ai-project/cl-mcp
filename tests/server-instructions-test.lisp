@@ -81,12 +81,14 @@
     (map 'list (lambda (tool) (gethash "name" tool)) tools)))
 
 (deftest base-instructions-only-without-groups
-  (let ((*enabled-tool-groups* '()))
+  (let ((*enabled-tool-groups* '())
+        (cl-mcp/src/project-root:*project-root* #P"/r/"))
     (ok (eql 0 (search (%base-text) (server-instructions))))
     (ok (not (search "spec-check" (server-instructions))))))
 
 (deftest cl-spec-instructions-follow-the-group
-  (let ((*enabled-tool-groups* (list "CL-SPEC")))
+  (let ((*enabled-tool-groups* (list "CL-SPEC"))
+        (cl-mcp/src/project-root:*project-root* #P"/r/"))
     (let ((text (server-instructions)))
       (ok (eql 0 (search (%base-text) text)) "the base text comes first")
       (ok (search "function=" text))
@@ -144,6 +146,36 @@
       (ok (<= (length (server-instructions)) +instructions-budget+)
           (format nil "~S: ~D characters"
                   groups (length (server-instructions)))))))
+
+(deftest project-root-switches-at-the-instruction-budget
+  (let ((*enabled-tool-groups* '("CL-SPEC"))
+        (cl-mcp/src/project-root:*project-root* #P"/r/"))
+    ;; A cold provider load can initialize the pool setting from the environment.
+    ;; Finish it before measuring either mode and contain that assignment.
+    (let ((*use-worker-pool* nil))
+      (enabled-tool-group-instructions))
+    (dolist (*use-worker-pool* '(t nil))
+      (let* ((sample (server-instructions))
+             (base (%base-text))
+             (suffix (subseq sample (length base)))
+             (boundary (+ (length "/r/") (- +instructions-budget+ (length sample))))
+             (fallback (format nil +base-instructions+
+                               "See fs-get-project-info for the current root.")))
+        (ok (uiop:string-prefix-p base sample))
+        (ok (search (if *use-worker-pool* "worker pool" "shared Lisp image") suffix))
+        (ok (search "function=" suffix))
+        (ok (search "Replay:" suffix))
+        (dolist (delta '(-1 0 1))
+          (let* ((size (+ boundary delta))
+                 (root (format nil "/~A/" (make-string (- size 2) :initial-element #\r)))
+                 (cl-mcp/src/project-root:*project-root* (pathname root))
+                 (text (server-instructions))
+                 (prefix (if (plusp delta) fallback (%base-text))))
+            (ok (equal (concatenate 'string prefix suffix) text))
+            (ok (<= (length text) +instructions-budget+))
+            (if (plusp delta)
+                (ok (not (search root text)))
+                (ok (= (length text) (+ +instructions-budget+ delta))))))))))
 
 (deftest long-project-root-fits-instructions
   (let* ((component (make-string 150 :initial-element #\a))
