@@ -40,6 +40,7 @@
 
 (defpackage #:cl-mcp/tests/clos-describe-integration-test
   (:use #:cl)
+  (:import-from #:cl-mcp/tests/fixture-directory #:with-fixture-directory)
   (:import-from #:rove
                 #:deftest #:testing #:ok #:skip)
   (:import-from #:cl-mcp/src/clos-core
@@ -97,11 +98,6 @@ namestring -- REPL-EVAL's compilation unit would otherwise name the file
     (with-compilation-unit (:override t :source-namestring (namestring truename))
       (handler-bind ((warning #'muffle-warning))
         (load (compile-file truename :verbose nil :print nil))))))
-
-(defun %delete-fixture (path)
-  "Delete PATH and the .fasl %COMPILE-AND-LOAD-PATH left beside it, if any."
-  (ignore-errors (delete-file (compile-file-pathname path)))
-  (ignore-errors (delete-file path)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Report helpers, matching clos-core-test.lisp / clos-response-builders-
@@ -167,13 +163,6 @@ contract for a MISMATCHED or UNVERIFIED entry (spec 3.1)."
 ;;; ---------------------------------------------------------------------------
 ;;; Deftest 1: a real reload, five stale definitions, one round trip
 ;;; ---------------------------------------------------------------------------
-
-(defparameter *fixture-path*
-  (asdf/system:system-relative-pathname
-   :cl-mcp "tests/tmp/clos-describe-integration-fixture.lisp")
-  "Scratch file this test writes, compiles, edits in place and recompiles.
-Never checked in: tests/tmp/ is gitignored, and %DELETE-FIXTURE removes it
-(and its .fasl) again in the test's UNWIND-PROTECT cleanup.")
 
 (defun %fixture-text (&key (shape-specializer "cat") (eql-datum ":old")
                        (doomed-lines (list "(defmethod doomed ((x cat))"
@@ -254,142 +243,141 @@ matching guards both cases, not just a stale live method)."
           combine-specializer accessor-name))
 
 (deftest clos-describe-fails-closed-against-a-reloaded-image
-  (unwind-protect
-       (progn
-         (%write-text *fixture-path* (%fixture-text))
-         (%compile-and-load-path *fixture-path*)
-         ;; Both compiles can land in the same second. When their recorded forms
-         ;; disagree, source lookup falls back to the file, which holds version 2.
-         (%write-text *fixture-path*
-                      (%fixture-text
-                       :shape-specializer "dog"
-                       :eql-datum ":new"
-                       :doomed-lines
-                       (list ";; doomed's defmethod was deleted here on purpose."
-                             ";; (kept as a comment so later lines do not shift.)")))
-         (%compile-and-load-path *fixture-path*)
-         (let ((*project-root* (system-source-directory :cl-mcp)))
-           (testing "a class specializer change: the old CAT method is unedited"
-             (let* ((report (%annotated-report
-                              "cl-mcp-clos-describe-integration-fixture:shape-tag"))
-                    (methods (%methods (first (%gfs report))))
-                    (old (%one-matching methods ":CAT"))
-                    (new (%one-matching methods ":DOG")))
-               (ok (= 2 (length methods)) "both the old and the new method remain")
-               (ok (%unedited-p old))
-               (ok (equal "matched" (gethash "source_match" new)))
-               (ok (equal "defmethod" (gethash "form_type" new)))
-               (ok (stringp (gethash "form_name" new)))))
-           (testing "an EQL specializer change: the old :OLD method is unedited"
-             (let* ((report (%annotated-report
-                              "cl-mcp-clos-describe-integration-fixture:eql-tag"))
-                    (methods (%methods (first (%gfs report))))
-                    (old (%one-matching methods ":OLD"))
-                    (new (%one-matching methods ":NEW")))
-               (ok (= 2 (length methods)) "both the old and the new method remain")
-               (ok (%unedited-p old))
-               (ok (equal "matched" (gethash "source_match" new)))
-               (ok (equal "defmethod" (gethash "form_type" new)))
-               (ok (stringp (gethash "form_name" new)))))
-           (testing "a deleted method: the old method is unedited, with a clear reason"
-             ;; SB-INTROSPECT's recorded offset for a definition points just
-             ;; past the *previous* top-level form and is walked forward
-             ;; past whitespace and comments (CL-MCP/SRC/CODE-CORE:%OFFSET-
-             ;; >LINE) to find "the form it belongs to" -- so replacing
-             ;; doomed's defmethod with a same-length comment does not land
-             ;; on an empty line; it lands on COMBINE, the next real
-             ;; definition, which is exactly as fail-closed: DOOMED's name
-             ;; does not match COMBINE's, so this is MISMATCHED, not the
-             ;; separate "no form starts here" case a truly empty tail of
-             ;; file would produce.
-             (let* ((report (%annotated-report
-                              "cl-mcp-clos-describe-integration-fixture:doomed"))
-                    (methods (%methods (first (%gfs report))))
-                    (old (first methods)))
-               (ok (= 1 (length methods)) "only the orphaned method remains")
-               (ok (%unedited-p old))))
-           (testing "an unchanged method stays matched, and editing it changes only itself"
-             ;; Queried before the further, uncompiled write below: any
-             ;; write to the file bumps its mtime past what this load
-             ;; recorded, which would otherwise mark every entry STALE and
-             ;; downgrade this one from MATCHED, unrelated to whether
-             ;; describe-stable's own text actually changed.
-             (let* ((report (%annotated-report
-                              "cl-mcp-clos-describe-integration-fixture:describe-stable"))
-                    (stable (first (%methods (first (%gfs report))))))
-               (ok (equal "matched" (gethash "source_match" stable)))
-               (ok (equal "defmethod" (gethash "form_type" stable)))
-               (ok (stringp (gethash "form_name" stable)))
-               (let ((before-text (uiop:read-file-string *fixture-path*)))
-                 (multiple-value-bind (updated-text warning would-change)
-                     (lisp-edit-form
-                      :file-path (namestring (truename *fixture-path*))
-                      :form-type (gethash "form_type" stable)
-                      :form-name (gethash "form_name" stable)
-                      :operation "replace"
-                      :content (format nil "~
+  (with-fixture-directory (directory)
+    (let ((source (merge-pathnames "clos-describe-integration-fixture.lisp" directory)))
+      (%write-text source (%fixture-text))
+      (%compile-and-load-path source)
+      ;; Both compiles can land in the same second. When their recorded forms
+      ;; disagree, source lookup falls back to the file, which holds version 2.
+      (%write-text source
+                   (%fixture-text
+                    :shape-specializer "dog"
+                    :eql-datum ":new"
+                    :doomed-lines
+                    (list ";; doomed's defmethod was deleted here on purpose."
+                          ";; (kept as a comment so later lines do not shift.)")))
+      (%compile-and-load-path source)
+      (let ((*project-root* (system-source-directory :cl-mcp)))
+        (testing "a class specializer change: the old CAT method is unedited"
+          (let* ((report (%annotated-report
+                           "cl-mcp-clos-describe-integration-fixture:shape-tag"))
+                 (methods (%methods (first (%gfs report))))
+                 (old (%one-matching methods ":CAT"))
+                 (new (%one-matching methods ":DOG")))
+            (ok (= 2 (length methods)) "both the old and the new method remain")
+            (ok (%unedited-p old))
+            (ok (equal "matched" (gethash "source_match" new)))
+            (ok (equal "defmethod" (gethash "form_type" new)))
+            (ok (stringp (gethash "form_name" new)))))
+        (testing "an EQL specializer change: the old :OLD method is unedited"
+          (let* ((report (%annotated-report
+                           "cl-mcp-clos-describe-integration-fixture:eql-tag"))
+                 (methods (%methods (first (%gfs report))))
+                 (old (%one-matching methods ":OLD"))
+                 (new (%one-matching methods ":NEW")))
+            (ok (= 2 (length methods)) "both the old and the new method remain")
+            (ok (%unedited-p old))
+            (ok (equal "matched" (gethash "source_match" new)))
+            (ok (equal "defmethod" (gethash "form_type" new)))
+            (ok (stringp (gethash "form_name" new)))))
+        (testing "a deleted method: the old method is unedited, with a clear reason"
+          ;; SB-INTROSPECT's recorded offset for a definition points just
+          ;; past the *previous* top-level form and is walked forward
+          ;; past whitespace and comments (CL-MCP/SRC/CODE-CORE:%OFFSET-
+          ;; >LINE) to find "the form it belongs to" -- so replacing
+          ;; doomed's defmethod with a same-length comment does not land
+          ;; on an empty line; it lands on COMBINE, the next real
+          ;; definition, which is exactly as fail-closed: DOOMED's name
+          ;; does not match COMBINE's, so this is MISMATCHED, not the
+          ;; separate "no form starts here" case a truly empty tail of
+          ;; file would produce.
+          (let* ((report (%annotated-report
+                           "cl-mcp-clos-describe-integration-fixture:doomed"))
+                 (methods (%methods (first (%gfs report))))
+                 (old (first methods)))
+            (ok (= 1 (length methods)) "only the orphaned method remains")
+            (ok (%unedited-p old))))
+        (testing "an unchanged method stays matched, and editing it changes only itself"
+          ;; Queried before the further, uncompiled write below: any
+          ;; write to the file bumps its mtime past what this load
+          ;; recorded, which would otherwise mark every entry STALE and
+          ;; downgrade this one from MATCHED, unrelated to whether
+          ;; describe-stable's own text actually changed.
+          (let* ((report (%annotated-report
+                           "cl-mcp-clos-describe-integration-fixture:describe-stable"))
+                 (stable (first (%methods (first (%gfs report))))))
+            (ok (equal "matched" (gethash "source_match" stable)))
+            (ok (equal "defmethod" (gethash "form_type" stable)))
+            (ok (stringp (gethash "form_name" stable)))
+            (let ((before-text (uiop:read-file-string source)))
+              (multiple-value-bind (updated-text warning would-change)
+                  (lisp-edit-form
+                   :file-path (namestring (truename source))
+                   :form-type (gethash "form_type" stable)
+                   :form-name (gethash "form_name" stable)
+                   :operation "replace"
+                   :content (format nil "~
 (defmethod describe-stable ((x cat) stream)
   (declare (ignore stream))
   :stable-edited)")
-                      :dry-run nil)
-                   (declare (ignore updated-text warning))
-                   (ok would-change "lisp-edit-form reports a real change"))
-                 (let* ((after-text (uiop:read-file-string *fixture-path*))
-                        (before-forms (%top-level-texts before-text))
-                        (after-forms (%top-level-texts after-text))
-                        (diff-indices
-                         (loop for i from 0
-                               for b in before-forms
-                               for a in after-forms
-                               unless (string= b a) collect i)))
-                   (ok (= (length before-forms) (length after-forms))
-                       "no top-level form was added or removed")
-                   (ok (= 1 (length diff-indices))
-                       "exactly one top-level form's text changed")
-                   (when diff-indices
-                     (ok (search ":stable-edited" (nth (first diff-indices) after-forms))
-                         "the changed form is the intended describe-stable method")
-                     (ok (search ":stable)" (nth (first diff-indices) before-forms))
-                         "...which used to read :stable"))))))
-           ;; COMBINE's inline DEFGENERIC (:method ...) option and WIDGET's
-           ;; DEFCLASS accessor are both metaobject-protocol-managed: SBCL
-           ;; removes the superseded method as part of reloading either
-           ;; form, so there is never a moment with both an old and a new
-           ;; one live at once (unlike a plain DEFMETHOD, confirmed above).
-           ;; A third file version, written but never recompiled, still
-           ;; reproduces the fail-closed case that matters in practice: the
-           ;; live image's identity (still version 2's) no longer matches
-           ;; what is now on disk (version 3) -- an edit made after the last
-           ;; reload, which is exactly what STALE and this whole feature
-           ;; also guard against.  (Rewriting the whole file here also reverts
-           ;; describe-stable's just-verified edit above, harmlessly: nothing
-           ;; queries it again.)
-           (%write-text *fixture-path*
-                        (%fixture-text
-                         :shape-specializer "dog"
-                         :eql-datum ":new"
-                         :doomed-lines
-                         (list ";; doomed's defmethod was deleted here on purpose."
-                               ";; (kept as a comment so later lines do not shift.)")
-                         :combine-specializer "string"
-                         :accessor-name "widget-size-2"))
-           (testing "a DEFGENERIC inline method edited after the last reload is unedited"
-             (let* ((report (%annotated-report
-                              "cl-mcp-clos-describe-integration-fixture:combine"))
-                    (methods (%methods (first (%gfs report))))
-                    (old (%one-matching methods "INTEGER")))
-               (ok (= 2 (length methods))
-                   "the image still only has the reloaded INTEGER and NUMBER methods")
-               (ok (%unedited-p old))))
-           (testing "an accessor renamed after the last reload is unedited"
-             (let* ((report (%annotated-report
-                              "cl-mcp-clos-describe-integration-fixture:widget"))
-                    (methods (%methods (gethash "class" report))))
-               (ok (= 2 (length methods))
-                   "the image still only has the reloaded WIDGET-SIZE accessor")
-               (dolist (method methods)
-                 (ok (%unedited-p method)))))))
-    (%delete-fixture *fixture-path*)))
+                   :dry-run nil)
+                (declare (ignore updated-text warning))
+                (ok would-change "lisp-edit-form reports a real change"))
+              (let* ((after-text (uiop:read-file-string source))
+                     (before-forms (%top-level-texts before-text))
+                     (after-forms (%top-level-texts after-text))
+                     (diff-indices
+                      (loop for i from 0
+                            for b in before-forms
+                            for a in after-forms
+                            unless (string= b a) collect i)))
+                (ok (= (length before-forms) (length after-forms))
+                    "no top-level form was added or removed")
+                (ok (= 1 (length diff-indices))
+                    "exactly one top-level form's text changed")
+                (when diff-indices
+                  (ok (search ":stable-edited" (nth (first diff-indices) after-forms))
+                      "the changed form is the intended describe-stable method")
+                  (ok (search ":stable)" (nth (first diff-indices) before-forms))
+                      "...which used to read :stable"))))))
+        ;; COMBINE's inline DEFGENERIC (:method ...) option and WIDGET's
+        ;; DEFCLASS accessor are both metaobject-protocol-managed: SBCL
+        ;; removes the superseded method as part of reloading either
+        ;; form, so there is never a moment with both an old and a new
+        ;; one live at once (unlike a plain DEFMETHOD, confirmed above).
+        ;; A third file version, written but never recompiled, still
+        ;; reproduces the fail-closed case that matters in practice: the
+        ;; live image's identity (still version 2's) no longer matches
+        ;; what is now on disk (version 3) -- an edit made after the last
+        ;; reload, which is exactly what STALE and this whole feature
+        ;; also guard against.  (Rewriting the whole file here also reverts
+        ;; describe-stable's just-verified edit above, harmlessly: nothing
+        ;; queries it again.)
+        (%write-text source
+                     (%fixture-text
+                      :shape-specializer "dog"
+                      :eql-datum ":new"
+                      :doomed-lines
+                      (list ";; doomed's defmethod was deleted here on purpose."
+                            ";; (kept as a comment so later lines do not shift.)")
+                      :combine-specializer "string"
+                      :accessor-name "widget-size-2"))
+        (testing "a DEFGENERIC inline method edited after the last reload is unedited"
+          (let* ((report (%annotated-report
+                           "cl-mcp-clos-describe-integration-fixture:combine"))
+                 (methods (%methods (first (%gfs report))))
+                 (old (%one-matching methods "INTEGER")))
+            (ok (= 2 (length methods))
+                "the image still only has the reloaded INTEGER and NUMBER methods")
+            (ok (%unedited-p old))))
+        (testing "an accessor renamed after the last reload is unedited"
+          (let* ((report (%annotated-report
+                           "cl-mcp-clos-describe-integration-fixture:widget"))
+                 (methods (%methods (gethash "class" report))))
+            (ok (= 2 (length methods))
+                "the image still only has the reloaded WIDGET-SIZE accessor")
+            (dolist (method methods)
+              (ok (%unedited-p method)))))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Deftest 2: pool vs. no-pool agreement on tricky identity values
@@ -410,14 +398,6 @@ same difference for the worker-pool boundary)."
   "Return the sole method in METHODS whose \"kind\" is KIND (\"reader\" or
 \"writer\")."
   (find kind methods :key (lambda (m) (gethash "kind" m)) :test #'equal))
-
-(defparameter *agreement-fixture-path*
-  (asdf/system:system-relative-pathname
-   :cl-mcp "tests/tmp/clos-describe-agreement-fixture.lisp")
-  "A second, independent scratch file for the pool/no-pool agreement test,
-never edited after its one load -- unlike *FIXTURE-PATH* above, it exists
-only to expose a bignum EQL datum, a NIL EQL datum, a two-specializer
-method and a SETF generic function to both code paths at once.")
 
 (defparameter *agreement-fixture-text*
   "
@@ -453,131 +433,121 @@ definitions.")
   (testing "the same tricky identity values mean the same thing either way"
     (unless (spawn-available-p)
       (skip "ros not available"))
-    (unwind-protect
-         (progn
-           (%write-text *agreement-fixture-path* *agreement-fixture-text*)
-           (%compile-and-load-path *agreement-fixture-path*)
-           (let ((*project-root* (system-source-directory :cl-mcp))
-                 (*use-worker-pool* t)
-                 (*current-session-id* "clos-describe-integration-agreement"))
-             (with-pool ()
-               (let* ((truename (truename *agreement-fixture-path*))
-                      (load-code
-                       (format nil "~
+    (with-fixture-directory (directory)
+      (let ((source (merge-pathnames "clos-describe-agreement-fixture.lisp" directory)))
+        (%write-text source *agreement-fixture-text*)
+        (%compile-and-load-path source)
+        (let ((*project-root* (system-source-directory :cl-mcp))
+              (*use-worker-pool* t)
+              (*current-session-id* "clos-describe-integration-agreement"))
+          (with-pool ()
+            (let* ((truename (truename source))
+                   (load-code
+                    (format nil "~
 (with-compilation-unit (:override t :source-namestring (namestring (truename ~S)))
   (handler-bind ((warning (function muffle-warning)))
     (load (compile-file (truename ~S) :verbose nil :print nil))))
 :loaded"
-                               (namestring truename) (namestring truename)))
-                      (load-result
-                       (proxy-to-worker 1 "worker/eval"
-                                         (make-ht "code" load-code "package" "CL-USER"))))
-                 (ok (not (gethash "isError" load-result))
-                     "the worker compiled and loaded the same fixture file")
-                 (let* ((nopool (%annotated-report
-                                 "cl-mcp-clos-describe-agreement-fixture:wide-tag"))
-                        (pool (%pool-report
-                               "cl-mcp-clos-describe-agreement-fixture:wide-tag"))
-                        (nopool-methods (%methods (first (%gfs nopool))))
-                        (pool-methods (%methods (first (%gfs pool))))
-                        (nopool-big (%one-matching nopool-methods "123456789012345678901234567890"))
-                        (pool-big (%one-matching pool-methods "123456789012345678901234567890"))
-                        (nopool-nil (find-if (lambda (m) (not (eq m nopool-big))) nopool-methods))
-                        (pool-nil (find-if (lambda (m) (not (eq m pool-big))) pool-methods)))
-                   (testing "a bignum EQL datum: same kind and same decimal text either way"
-                     (let ((nopool-datum
-                            (gethash "datum" (aref (gethash "specializers"
-                                                            (gethash "identity" nopool-big))
-                                                    0)))
-                           (pool-datum
-                            (gethash "datum" (aref (gethash "specializers"
-                                                            (gethash "identity" pool-big))
-                                                    0))))
-                       (ok (equal "matched" (gethash "source_match" nopool-big)))
-                       (ok (equal "matched" (gethash "source_match" pool-big)))
-                       (ok (equal "integer" (gethash "kind" nopool-datum)))
-                       (ok (equal "integer" (gethash "kind" pool-datum)))
-                       (ok (equal "123456789012345678901234567890"
-                                  (gethash "value" nopool-datum)))
-                       (ok (equal "123456789012345678901234567890"
-                                  (gethash "value" pool-datum)))))
-                   (testing "a NIL EQL datum: tagged boolean text, not absent info, either way"
-                     (let ((nopool-datum
-                            (gethash "datum" (aref (gethash "specializers"
-                                                            (gethash "identity" nopool-nil))
-                                                    0)))
-                           (pool-datum
-                            (gethash "datum" (aref (gethash "specializers"
-                                                            (gethash "identity" pool-nil))
-                                                    0))))
-                       (ok (equal "matched" (gethash "source_match" nopool-nil)))
-                       (ok (equal "matched" (gethash "source_match" pool-nil)))
-                       (ok (equal "boolean" (gethash "kind" nopool-datum)))
-                       (ok (equal "boolean" (gethash "kind" pool-datum)))
-                       ;; Spec 3.3 tags a NIL EQL datum as the STRING "NIL"
-                       ;; (never a bare JSON boolean), precisely so it is
-                       ;; never mistaken for "no value here" -- a missing
-                       ;; field would read back as Lisp NIL too, but GETHASH
-                       ;; returning the two-letter string "NIL" proves the
-                       ;; field is genuinely present and correctly typed,
-                       ;; identically whether or not a JSON round trip
-                       ;; happened.
-                       (ok (equal "NIL" (gethash "value" nopool-datum)))
-                       (ok (equal "NIL" (gethash "value" pool-datum))))))
-                 (let* ((nopool (%annotated-report
-                                 "cl-mcp-clos-describe-agreement-fixture:combo"))
-                        (pool (%pool-report
-                               "cl-mcp-clos-describe-agreement-fixture:combo"))
-                        (nopool-m (first (%methods (first (%gfs nopool)))))
-                        (pool-m (first (%methods (first (%gfs pool))))))
-                   (testing "a two-specializer method: the same specializer count either way"
-                     (ok (equal "matched" (gethash "source_match" nopool-m)))
-                     (ok (equal "matched" (gethash "source_match" pool-m)))
-                     (ok (= 2 (length (sequence->list
-                                       (gethash "specializers" (gethash "identity" nopool-m))))))
-                     (ok (= 2 (length (sequence->list
-                                       (gethash "specializers" (gethash "identity" pool-m))))))))
-                 (let* ((nopool (%annotated-report
-                                 "cl-mcp-clos-describe-agreement-fixture:widget"))
-                        (pool (%pool-report
-                               "cl-mcp-clos-describe-agreement-fixture:widget"))
-                        (nopool-methods (%methods (gethash "class" nopool)))
-                        (pool-methods (%methods (gethash "class" pool)))
-                        (nopool-reader (%kind-method nopool-methods "reader"))
-                        (pool-reader (%kind-method pool-methods "reader"))
-                        (nopool-writer (%kind-method nopool-methods "writer"))
-                        (pool-writer (%kind-method pool-methods "writer")))
-                     (testing "a SETF generic function's boolean flag: true and false, either way"
-                       (ok (equal "matched" (gethash "source_match" nopool-reader)))
-                       (ok (equal "matched" (gethash "source_match" pool-reader)))
-                       (ok (equal "matched" (gethash "source_match" nopool-writer)))
-                       (ok (equal "matched" (gethash "source_match" pool-writer)))
-                       (ok (%falsy-p (gethash "setf" (gethash "generic_function"
-                                                              (gethash "identity" nopool-reader))))
-                           "a reader's generic function name is not a SETF name, in-process")
-                       (ok (%falsy-p (gethash "setf" (gethash "generic_function"
-                                                              (gethash "identity" pool-reader))))
-                           "...nor worker-proxied")
-                       (ok (%truthy-p (gethash "setf" (gethash "generic_function"
-                                                               (gethash "identity" nopool-writer))))
-                           "a writer's generic function name is a SETF name, in-process")
-                       (ok (%truthy-p (gethash "setf" (gethash "generic_function"
-                                                               (gethash "identity" pool-writer))))
-                           "...worker-proxied too")))))))
-      (%delete-fixture *agreement-fixture-path*))))
+                            (namestring truename) (namestring truename)))
+                   (load-result
+                    (proxy-to-worker 1 "worker/eval"
+                                      (make-ht "code" load-code "package" "CL-USER"))))
+              (ok (not (gethash "isError" load-result))
+                  "the worker compiled and loaded the same fixture file")
+              (let* ((nopool (%annotated-report
+                              "cl-mcp-clos-describe-agreement-fixture:wide-tag"))
+                     (pool (%pool-report
+                            "cl-mcp-clos-describe-agreement-fixture:wide-tag"))
+                     (nopool-methods (%methods (first (%gfs nopool))))
+                     (pool-methods (%methods (first (%gfs pool))))
+                     (nopool-big (%one-matching nopool-methods "123456789012345678901234567890"))
+                     (pool-big (%one-matching pool-methods "123456789012345678901234567890"))
+                     (nopool-nil (find-if (lambda (m) (not (eq m nopool-big))) nopool-methods))
+                     (pool-nil (find-if (lambda (m) (not (eq m pool-big))) pool-methods)))
+                (testing "a bignum EQL datum: same kind and same decimal text either way"
+                  (let ((nopool-datum
+                         (gethash "datum" (aref (gethash "specializers"
+                                                         (gethash "identity" nopool-big))
+                                                 0)))
+                        (pool-datum
+                         (gethash "datum" (aref (gethash "specializers"
+                                                         (gethash "identity" pool-big))
+                                                 0))))
+                    (ok (equal "matched" (gethash "source_match" nopool-big)))
+                    (ok (equal "matched" (gethash "source_match" pool-big)))
+                    (ok (equal "integer" (gethash "kind" nopool-datum)))
+                    (ok (equal "integer" (gethash "kind" pool-datum)))
+                    (ok (equal "123456789012345678901234567890"
+                               (gethash "value" nopool-datum)))
+                    (ok (equal "123456789012345678901234567890"
+                               (gethash "value" pool-datum)))))
+                (testing "a NIL EQL datum: tagged boolean text, not absent info, either way"
+                  (let ((nopool-datum
+                         (gethash "datum" (aref (gethash "specializers"
+                                                         (gethash "identity" nopool-nil))
+                                                 0)))
+                        (pool-datum
+                         (gethash "datum" (aref (gethash "specializers"
+                                                         (gethash "identity" pool-nil))
+                                                 0))))
+                    (ok (equal "matched" (gethash "source_match" nopool-nil)))
+                    (ok (equal "matched" (gethash "source_match" pool-nil)))
+                    (ok (equal "boolean" (gethash "kind" nopool-datum)))
+                    (ok (equal "boolean" (gethash "kind" pool-datum)))
+                    ;; Spec 3.3 tags a NIL EQL datum as the STRING "NIL"
+                    ;; (never a bare JSON boolean), precisely so it is
+                    ;; never mistaken for "no value here" -- a missing
+                    ;; field would read back as Lisp NIL too, but GETHASH
+                    ;; returning the two-letter string "NIL" proves the
+                    ;; field is genuinely present and correctly typed,
+                    ;; identically whether or not a JSON round trip
+                    ;; happened.
+                    (ok (equal "NIL" (gethash "value" nopool-datum)))
+                    (ok (equal "NIL" (gethash "value" pool-datum))))))
+              (let* ((nopool (%annotated-report
+                              "cl-mcp-clos-describe-agreement-fixture:combo"))
+                     (pool (%pool-report
+                            "cl-mcp-clos-describe-agreement-fixture:combo"))
+                     (nopool-m (first (%methods (first (%gfs nopool)))))
+                     (pool-m (first (%methods (first (%gfs pool))))))
+                (testing "a two-specializer method: the same specializer count either way"
+                  (ok (equal "matched" (gethash "source_match" nopool-m)))
+                  (ok (equal "matched" (gethash "source_match" pool-m)))
+                  (ok (= 2 (length (sequence->list
+                                    (gethash "specializers" (gethash "identity" nopool-m))))))
+                  (ok (= 2 (length (sequence->list
+                                    (gethash "specializers" (gethash "identity" pool-m))))))))
+              (let* ((nopool (%annotated-report
+                              "cl-mcp-clos-describe-agreement-fixture:widget"))
+                     (pool (%pool-report
+                            "cl-mcp-clos-describe-agreement-fixture:widget"))
+                     (nopool-methods (%methods (gethash "class" nopool)))
+                     (pool-methods (%methods (gethash "class" pool)))
+                     (nopool-reader (%kind-method nopool-methods "reader"))
+                     (pool-reader (%kind-method pool-methods "reader"))
+                     (nopool-writer (%kind-method nopool-methods "writer"))
+                     (pool-writer (%kind-method pool-methods "writer")))
+                  (testing "a SETF generic function's boolean flag: true and false, either way"
+                    (ok (equal "matched" (gethash "source_match" nopool-reader)))
+                    (ok (equal "matched" (gethash "source_match" pool-reader)))
+                    (ok (equal "matched" (gethash "source_match" nopool-writer)))
+                    (ok (equal "matched" (gethash "source_match" pool-writer)))
+                    (ok (%falsy-p (gethash "setf" (gethash "generic_function"
+                                                           (gethash "identity" nopool-reader))))
+                        "a reader's generic function name is not a SETF name, in-process")
+                    (ok (%falsy-p (gethash "setf" (gethash "generic_function"
+                                                           (gethash "identity" pool-reader))))
+                        "...nor worker-proxied")
+                    (ok (%truthy-p (gethash "setf" (gethash "generic_function"
+                                                            (gethash "identity" nopool-writer))))
+                        "a writer's generic function name is a SETF name, in-process")
+                    (ok (%truthy-p (gethash "setf" (gethash "generic_function"
+                                                            (gethash "identity" pool-writer))))
+                        "...worker-proxied too"))))))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Deftest 3: edit_guard round trip -- accepted once, then rejected reused
 ;;; ---------------------------------------------------------------------------
-
-(defparameter *guard-fixture-path*
-  (asdf/system:system-relative-pathname
-   :cl-mcp "tests/tmp/clos-describe-edit-guard-fixture.lisp")
-  "A third, independent scratch file: clos-describe's own edit_guard (design
-doc section 4.1) is handed to lisp-edit-form for a real edit, then reused
-after that edit already changed the file, to prove both halves of the
-guarantee end to end -- a fresh guard round-trips, and a stale one (already
-spent on a prior edit) is refused, leaving the file untouched.")
 
 (defparameter *guard-fixture-text*
   "
@@ -598,87 +568,79 @@ spent on a prior edit) is refused, leaving the file untouched.")
 ")
 
 (deftest clos-describe-hands-out-an-edit-guard-lisp-edit-form-accepts-and-later-refuses
-  (unwind-protect
-       (progn
-         (%write-text *guard-fixture-path* *guard-fixture-text*)
-         (%compile-and-load-path *guard-fixture-path*)
-         (let* ((*project-root* (system-source-directory :cl-mcp))
-                (truename (namestring (truename *guard-fixture-path*)))
-                (report (%annotated-report "cl-mcp-clos-describe-edit-guard-fixture:tag"))
-                (method (first (%methods (first (%gfs report)))))
-                (guard (gethash "edit_guard" method))
-                (before-text (uiop:read-file-string *guard-fixture-path*)))
-           (testing "a matched method carries an edit_guard usable by lisp-edit-form"
-             (ok (equal "matched" (gethash "source_match" method)))
-             (ok (hash-table-p guard))
-             (ok (equal truename (gethash "abs_path" guard))))
-           (testing "observe -> edit with the guard -> only the intended form changes"
-             (multiple-value-bind (updated-text warning would-change)
-                 (lisp-edit-form
-                  :file-path truename
-                  :form-type (gethash "form_type" method)
-                  :form-name (gethash "form_name" method)
-                  :operation "replace"
-                  :content (format nil "~
+  (with-fixture-directory (directory)
+    (let ((source (merge-pathnames "clos-describe-edit-guard-fixture.lisp" directory)))
+      (%write-text source *guard-fixture-text*)
+      (%compile-and-load-path source)
+      (let* ((*project-root* (system-source-directory :cl-mcp))
+             (truename (namestring (truename source)))
+             (report (%annotated-report "cl-mcp-clos-describe-edit-guard-fixture:tag"))
+             (method (first (%methods (first (%gfs report)))))
+             (guard (gethash "edit_guard" method))
+             (before-text (uiop:read-file-string source)))
+        (testing "a matched method carries an edit_guard usable by lisp-edit-form"
+          (ok (equal "matched" (gethash "source_match" method)))
+          (ok (hash-table-p guard))
+          (ok (equal truename (gethash "abs_path" guard))))
+        (testing "observe -> edit with the guard -> only the intended form changes"
+          (multiple-value-bind (updated-text warning would-change)
+              (lisp-edit-form
+               :file-path truename
+               :form-type (gethash "form_type" method)
+               :form-name (gethash "form_name" method)
+               :operation "replace"
+               :content (format nil "~
 (defmethod tag ((x widget))
   :new)")
-                  :guard guard
-                  :dry-run nil)
-               (declare (ignore updated-text warning))
-               (ok would-change "lisp-edit-form reports a real change"))
-             (let* ((after-text (uiop:read-file-string *guard-fixture-path*))
-                    (before-forms (%top-level-texts before-text))
-                    (after-forms (%top-level-texts after-text))
-                    (diff-indices
-                     (loop for i from 0
-                           for b in before-forms
-                           for a in after-forms
-                           unless (string= b a) collect i)))
-               (ok (= (length before-forms) (length after-forms))
-                   "no top-level form was added or removed")
-               (ok (= 1 (length diff-indices))
-                   "exactly one top-level form's text changed")
-               (when diff-indices
-                 (ok (search ":new)" (nth (first diff-indices) after-forms))
-                     "the changed form is the intended tag method")
-                 (ok (search ":old)" (nth (first diff-indices) before-forms))
-                     "...which used to read :old"))
-               (testing "reusing the same, now-stale guard is refused and the file is untouched"
-                 (let ((text-after-first-edit (uiop:read-file-string *guard-fixture-path*)))
-                   (let ((condition
-                          (handler-case
-                              (progn
-                                (lisp-edit-form
-                                 :file-path truename
-                                 :form-type (gethash "form_type" method)
-                                 :form-name (gethash "form_name" method)
-                                 :operation "replace"
-                                 :content (format nil "~
+               :guard guard
+               :dry-run nil)
+            (declare (ignore updated-text warning))
+            (ok would-change "lisp-edit-form reports a real change"))
+          (let* ((after-text (uiop:read-file-string source))
+                 (before-forms (%top-level-texts before-text))
+                 (after-forms (%top-level-texts after-text))
+                 (diff-indices
+                  (loop for i from 0
+                        for b in before-forms
+                        for a in after-forms
+                        unless (string= b a) collect i)))
+            (ok (= (length before-forms) (length after-forms))
+                "no top-level form was added or removed")
+            (ok (= 1 (length diff-indices))
+                "exactly one top-level form's text changed")
+            (when diff-indices
+              (ok (search ":new)" (nth (first diff-indices) after-forms))
+                  "the changed form is the intended tag method")
+              (ok (search ":old)" (nth (first diff-indices) before-forms))
+                  "...which used to read :old"))
+            (testing "reusing the same, now-stale guard is refused and the file is untouched"
+              (let ((text-after-first-edit (uiop:read-file-string source)))
+                (let ((condition
+                       (handler-case
+                           (progn
+                             (lisp-edit-form
+                              :file-path truename
+                              :form-type (gethash "form_type" method)
+                              :form-name (gethash "form_name" method)
+                              :operation "replace"
+                              :content (format nil "~
 (defmethod tag ((x widget))
   :second-edit)")
-                                 :guard guard
-                                 :dry-run nil)
-                                nil)
-                            (edit-guard-conflict-error (c) c))))
-                     (ok (typep condition 'edit-guard-conflict-error)
-                         "the stale guard is refused, not silently accepted")
-                     (when (typep condition 'edit-guard-conflict-error)
-                       (ok (stringp (getf (edit-guard-conflict condition) :reason)))))
-                   (ok (string= text-after-first-edit
-                                (uiop:read-file-string *guard-fixture-path*))
-                       "the refused edit left the file byte-identical")))))))
-    (%delete-fixture *guard-fixture-path*)))
+                              :guard guard
+                              :dry-run nil)
+                             nil)
+                         (edit-guard-conflict-error (c) c))))
+                  (ok (typep condition 'edit-guard-conflict-error)
+                      "the stale guard is refused, not silently accepted")
+                  (when (typep condition 'edit-guard-conflict-error)
+                    (ok (stringp (getf (edit-guard-conflict condition) :reason)))))
+                (ok (string= text-after-first-edit
+                             (uiop:read-file-string source))
+                    "the refused edit left the file byte-identical")))))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Deftest 4: an accessor is confirmed against the slot option that defines it
 ;;; ---------------------------------------------------------------------------
-
-(defparameter *accessor-fixture-path*
-  (asdf/system:system-relative-pathname
-   :cl-mcp "tests/tmp/clos-describe-integration-accessor-fixture.lisp")
-  "Scratch file the accessor test writes, compiles and then rewrites in
-place without letting its write date advance.  Never checked in: tests/tmp/
-is gitignored, and %DELETE-FIXTURE removes it (and its .fasl) again.")
 
 (defun %accessor-fixture-text (slot-option)
   "Return the source of CL-MCP-CLOS-ACCESSOR-E2E-FIXTURE with GAUGE's sole
@@ -730,46 +692,36 @@ exactly one.  One :ACCESSOR option creates two generic functions, X and
 (deftest clos-describe-does-not-confirm-an-accessor-against-a-writer-only-slot
   (testing "a slot rewritten from :accessor x to :writer x stops confirming the
 live (SETF X) writer, even when the file's write date never advanced"
-    (unwind-protect
-         (progn
-           (%write-text *accessor-fixture-path*
-                        (%accessor-fixture-text ":accessor gauge-level"))
-           (%compile-and-load-path *accessor-fixture-path*)
-           ;; :writer gauge-level defines the plain function GAUGE-LEVEL and
-           ;; no (SETF GAUGE-LEVEL) at all, so the writer method still in the
-           ;; image is a different definition from anything this file now
-           ;; holds -- and nothing but the accessor's own SETF flag says so.
-           (%rewrite-keeping-write-date
-            *accessor-fixture-path* (%accessor-fixture-text ":writer gauge-level"))
-           (let* ((*project-root* (system-source-directory :cl-mcp))
-                  (report (%annotated-report "cl-mcp-clos-accessor-e2e-fixture:gauge"))
-                  (class (gethash "class" report))
-                  (writer (%method-of-generic-function
-                           (%methods class)
-                           "(SETF CL-MCP-CLOS-ACCESSOR-E2E-FIXTURE:GAUGE-LEVEL)")))
-             (ok (%falsy-p (gethash "stale" class))
-                 "the restored write date keeps this out of the stale shortcut")
-             (ok (equal "matched" (gethash "source_match" class))
-                 "the DEFCLASS is still the same class, so the file really was read")
-             (ok (not (equal "matched" (gethash "source_match" writer)))
-                 ":writer gauge-level never defined (SETF GAUGE-LEVEL)")
-             (ok (%unedited-p writer))
-             (ok (null (gethash "edit_guard" writer))
-                 "an entry with no edit information carries no guard either")))
-      (%delete-fixture *accessor-fixture-path*))))
+    (with-fixture-directory (directory)
+      (let ((source (merge-pathnames "clos-describe-integration-accessor-fixture.lisp" directory)))
+        (%write-text source
+                     (%accessor-fixture-text ":accessor gauge-level"))
+        (%compile-and-load-path source)
+        ;; :writer gauge-level defines the plain function GAUGE-LEVEL and
+        ;; no (SETF GAUGE-LEVEL) at all, so the writer method still in the
+        ;; image is a different definition from anything this file now
+        ;; holds -- and nothing but the accessor's own SETF flag says so.
+        (%rewrite-keeping-write-date
+         source (%accessor-fixture-text ":writer gauge-level"))
+        (let* ((*project-root* (system-source-directory :cl-mcp))
+               (report (%annotated-report "cl-mcp-clos-accessor-e2e-fixture:gauge"))
+               (class (gethash "class" report))
+               (writer (%method-of-generic-function
+                        (%methods class)
+                        "(SETF CL-MCP-CLOS-ACCESSOR-E2E-FIXTURE:GAUGE-LEVEL)")))
+          (ok (%falsy-p (gethash "stale" class))
+              "the restored write date keeps this out of the stale shortcut")
+          (ok (equal "matched" (gethash "source_match" class))
+              "the DEFCLASS is still the same class, so the file really was read")
+          (ok (not (equal "matched" (gethash "source_match" writer)))
+              ":writer gauge-level never defined (SETF GAUGE-LEVEL)")
+          (ok (%unedited-p writer))
+          (ok (null (gethash "edit_guard" writer))
+              "an entry with no edit information carries no guard either"))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Deftest 5: a quoted EQL keyword, judged over the real worker RPC
 ;;; ---------------------------------------------------------------------------
-
-(defparameter *quoted-eql-fixture-path*
-  (asdf/system:system-relative-pathname
-   :cl-mcp "tests/tmp/clos-describe-quoted-eql-fixture.lisp")
-  "A fourth scratch file, loaded only in a spawned worker and never edited.
-It exists to put one quoted EQL specializer -- (eql ':ready), whose source
-text reads as a symbol while the live specializer object is the keyword
-:READY -- through the worker-proxied path CL-MCP/SRC/CLOS:CLOS-DESCRIBE
-actually takes, which the in-process unit tests never cross.")
 
 (defparameter *quoted-eql-fixture-text*
   "
@@ -794,61 +746,49 @@ file from disk rather than from any image.")
   (testing "(eql ':ready) in source names the live :READY specializer, worker-proxied"
     (unless (spawn-available-p)
       (skip "ros not available"))
-    (unwind-protect
-         (progn
-           (%write-text *quoted-eql-fixture-path* *quoted-eql-fixture-text*)
-           (let ((*project-root* (system-source-directory :cl-mcp))
-                 (*use-worker-pool* t)
-                 (*current-session-id* "clos-describe-integration-quoted-eql"))
-             (with-pool ()
-               (let* ((truename (truename *quoted-eql-fixture-path*))
-                      (load-code
-                       (format nil "~
+    (with-fixture-directory (directory)
+      (let ((source (merge-pathnames "clos-describe-quoted-eql-fixture.lisp" directory)))
+        (%write-text source *quoted-eql-fixture-text*)
+        (let ((*project-root* (system-source-directory :cl-mcp))
+              (*use-worker-pool* t)
+              (*current-session-id* "clos-describe-integration-quoted-eql"))
+          (with-pool ()
+            (let* ((truename (truename source))
+                   (load-code
+                    (format nil "~
 (with-compilation-unit (:override t :source-namestring (namestring (truename ~S)))
   (handler-bind ((warning (function muffle-warning)))
     (load (compile-file (truename ~S) :verbose nil :print nil))))
 :loaded"
-                               (namestring truename) (namestring truename)))
-                      (load-result
-                       (proxy-to-worker 1 "worker/eval"
-                                        (make-ht "code" load-code "package" "CL-USER"))))
-                 (ok (not (gethash "isError" load-result))
-                     "the worker compiled and loaded the quoted-EQL fixture")
-                 (let* ((report (%pool-report "cl-mcp-clos-quoted-eql-fixture:advance"))
-                        (method (first (%methods (first (%gfs report)))))
-                        (datum (gethash "datum"
-                                        (aref (gethash "specializers"
-                                                       (gethash "identity" method))
-                                              0))))
-                   (ok (equal "keyword" (gethash "kind" datum)))
-                   (ok (equal "READY" (gethash "name" datum))
-                       "the one method described is the :READY one")
-                   (ok (equal "matched" (gethash "source_match" method))
-                       "the quote is read through before the datum's kind is judged")
-                   (ok (null (gethash "source_match_reason" method))
-                       "a matched entry carries no reason")
-                   (ok (equal "defmethod" (gethash "form_type" method)))
-                   (ok (stringp (gethash "form_name" method))
-                       "a matched entry hands out a form_name a mismatched one never would")
-                   (ok (search "advance" (string-downcase
-                                          (or (gethash "form_name" method) "")))
-                       "and that form_name names this method"))))))
-      (%delete-fixture *quoted-eql-fixture-path*))))
+                            (namestring truename) (namestring truename)))
+                   (load-result
+                    (proxy-to-worker 1 "worker/eval"
+                                     (make-ht "code" load-code "package" "CL-USER"))))
+              (ok (not (gethash "isError" load-result))
+                  "the worker compiled and loaded the quoted-EQL fixture")
+              (let* ((report (%pool-report "cl-mcp-clos-quoted-eql-fixture:advance"))
+                     (method (first (%methods (first (%gfs report)))))
+                     (datum (gethash "datum"
+                                     (aref (gethash "specializers"
+                                                    (gethash "identity" method))
+                                           0))))
+                (ok (equal "keyword" (gethash "kind" datum)))
+                (ok (equal "READY" (gethash "name" datum))
+                    "the one method described is the :READY one")
+                (ok (equal "matched" (gethash "source_match" method))
+                    "the quote is read through before the datum's kind is judged")
+                (ok (null (gethash "source_match_reason" method))
+                    "a matched entry carries no reason")
+                (ok (equal "defmethod" (gethash "form_type" method)))
+                (ok (stringp (gethash "form_name" method))
+                    "a matched entry hands out a form_name a mismatched one never would")
+                (ok (search "advance" (string-downcase
+                                       (or (gethash "form_name" method) "")))
+                    "and that form_name names this method")))))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Deftest 6: a hand-written method overriding a generated condition reader
 ;;; ---------------------------------------------------------------------------
-
-(defparameter *reader-override-fixture-path*
-  (asdf/system:system-relative-pathname
-   :cl-mcp "tests/tmp/clos-describe-reader-override-fixture.lisp")
-  "A fifth scratch file: a DEFINE-CONDITION with two readers, one of them
-replaced by a hand-written DEFMETHOD.  SBCL leaves a single method on that
-generic function and it is a plain STANDARD-METHOD -- precisely what a
-genuine condition reader is, since SBCL never makes a DEFINE-CONDITION
-reader a STANDARD-ACCESSOR-METHOD -- so nothing in the image says which of
-the two definitions the live method came from, and only the source forms on
-disk can settle it.")
 
 (defparameter *reader-override-fixture-text*
   "
@@ -873,35 +813,34 @@ disk can settle it.")
 kinds of definition apart in an unchanged file, not about a stale image.")
 
 (deftest clos-describe-points-a-condition-reader-override-at-its-own-defmethod
-  (unwind-protect
-       (progn
-         (%write-text *reader-override-fixture-path* *reader-override-fixture-text*)
-         (%compile-and-load-path *reader-override-fixture-path*)
-         (let ((*project-root* (system-source-directory :cl-mcp)))
-           (testing "the overriding DEFMETHOD is the edit target, not the DEFINE-CONDITION
+  (with-fixture-directory (directory)
+    (let ((source (merge-pathnames "clos-describe-reader-override-fixture.lisp" directory)))
+      (%write-text source *reader-override-fixture-text*)
+      (%compile-and-load-path source)
+      (let ((*project-root* (system-source-directory :cl-mcp)))
+        (testing "the overriding DEFMETHOD is the edit target, not the DEFINE-CONDITION
 whose :reader option it replaced"
-             (let* ((report (%annotated-report
-                              "cl-mcp-clos-reader-override-fixture:probe-code"))
-                    (methods (%methods (first (%gfs report))))
-                    (method (first methods)))
-               (ok (= 1 (length methods)) "the override replaced the generated reader")
-               (ok (equal "reader" (gethash "access" (gethash "identity" method)))
-                   "the image still reports it as an accessor; only the source decides")
-               (ok (equal "matched" (gethash "source_match" method)))
-               (ok (null (gethash "source_match_reason" method)))
-               (ok (equal "defmethod" (gethash "form_type" method)))
-               (ok (search "probe-code"
-                           (string-downcase (or (gethash "form_name" method) "")))
-                   "and the form_name names this method, not the condition")
-               (ok (null (gethash "edit_unit" method))
-                   "a DEFMETHOD is its own edit unit, so editing it changes nothing else")
-               (ok (gethash "edit_guard" method) "a matched entry hands out a guard")))
-           (testing "the untouched reader beside it still resolves to the DEFINE-CONDITION"
-             (let* ((report (%annotated-report
-                              "cl-mcp-clos-reader-override-fixture:probe-tag"))
-                    (method (first (%methods (first (%gfs report))))))
-               (ok (equal "matched" (gethash "source_match" method)))
-               (ok (equal "define-condition" (gethash "form_type" method)))
-               (ok (equal "define-condition" (gethash "edit_unit" method))
-                   "editing there replaces the whole condition, as it always did")))))
-    (%delete-fixture *reader-override-fixture-path*)))
+          (let* ((report (%annotated-report
+                           "cl-mcp-clos-reader-override-fixture:probe-code"))
+                 (methods (%methods (first (%gfs report))))
+                 (method (first methods)))
+            (ok (= 1 (length methods)) "the override replaced the generated reader")
+            (ok (equal "reader" (gethash "access" (gethash "identity" method)))
+                "the image still reports it as an accessor; only the source decides")
+            (ok (equal "matched" (gethash "source_match" method)))
+            (ok (null (gethash "source_match_reason" method)))
+            (ok (equal "defmethod" (gethash "form_type" method)))
+            (ok (search "probe-code"
+                        (string-downcase (or (gethash "form_name" method) "")))
+                "and the form_name names this method, not the condition")
+            (ok (null (gethash "edit_unit" method))
+                "a DEFMETHOD is its own edit unit, so editing it changes nothing else")
+            (ok (gethash "edit_guard" method) "a matched entry hands out a guard")))
+        (testing "the untouched reader beside it still resolves to the DEFINE-CONDITION"
+          (let* ((report (%annotated-report
+                           "cl-mcp-clos-reader-override-fixture:probe-tag"))
+                 (method (first (%methods (first (%gfs report))))))
+            (ok (equal "matched" (gethash "source_match" method)))
+            (ok (equal "define-condition" (gethash "form_type" method)))
+            (ok (equal "define-condition" (gethash "edit_unit" method))
+                "editing there replaces the whole condition, as it always did")))))))

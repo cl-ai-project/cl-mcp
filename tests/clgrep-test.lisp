@@ -2,6 +2,7 @@
 
 (defpackage #:cl-mcp/tests/clgrep-test
   (:use #:cl)
+  (:import-from #:cl-mcp/tests/fixture-directory #:with-fixture-directory)
     (:import-from #:rove
                 #:deftest
                 #:testing
@@ -61,48 +62,45 @@
 (deftest clgrep-search-names-wrapped-and-untyped-forms
   ;; Issue #322: a defclass inside an eval-when was found by no form_types
   ;; filter, and a FiveAM test came back as [NIL] NIL without its line.
-  (let* ((root (asdf:system-source-directory :cl-mcp))
-         (file (merge-pathnames "tests/tmp/clgrep-wrapped.lisp" root)))
-    (ensure-directories-exist file)
-    (with-open-file (out file :direction :output :if-exists :supersede)
-      (format out "(in-package :cl-user)~%~%~
-                   (eval-when (:compile-toplevel :load-toplevel :execute)~%~
-                   ~2@T(defclass wrapped-322 () ())~%~
-                   ~2@T(defun wrapped-322-helper (x) x))~%~%~
-                   (test untyped-322~%~2@T(is (= 1 1)))~%~%~
-                   (defcfun \"int size_of(int type)\" :int)~%~%~
-                   (with-upgradability ()~%~2@T(defun wu-fn-322 (x) x))~%~%~
-                   (progn (test nested-test-322 (is t)))~%~%~
-                   (eval-when (:compile-toplevel) (defclass one-line-322 () ()))~%"))
-    (unwind-protect
-         (let ((*project-root* root))
-           (testing "form_types finds a definition inside a wrapper"
-             (let ((results (clgrep-search "wrapped-322" :path "tests/tmp/clgrep-wrapped.lisp"
-                                           :form-types '("defclass"))))
-               (ok (= 1 (length results)))
-               (ok (equal "wrapped-322" (cdr (assoc :form-name (first results)))))
-               (ok (= 4 (cdr (assoc :form-start-line (first results)))))))
-           (testing "a match inside a wrapped defun is attributed to the defun"
-             (let ((result (first (clgrep-search "helper" :path "tests/tmp/clgrep-wrapped.lisp"))))
-               (ok (equal "defun" (cdr (assoc :form-type result))))
-               (ok (equal "(wrapped-322-helper x)" (cdr (assoc :signature result))))))
-           (testing "an untyped form is named by its second element and has no signature"
-             (let ((result (first (clgrep-search "is \\(" :path "tests/tmp/clgrep-wrapped.lisp"))))
-               (ok (equal "test" (cdr (assoc :form-type result))))
-               (ok (equal "untyped-322" (cdr (assoc :form-name result))))
-               (ok (null (cdr (assoc :signature result))))))
-           (testing "a wrapper with () after its head, an untyped child, a one-line wrapper"
-             (flet ((type-of-hit (pattern)
-                      (cdr (assoc :form-type
-                                  (first (clgrep-search pattern
-                                                        :path "tests/tmp/clgrep-wrapped.lisp"))))))
-               (ok (equal "defun" (type-of-hit "wu-fn-322")) "with-upgradability ()")
-               (ok (equal "test" (type-of-hit "nested-test-322")) "a test inside progn")
-               (ok (equal "defclass" (type-of-hit "one-line-322")) "one line")))
-           (testing "a string name is read whole"
-             (let ((result (first (clgrep-search "size_of" :path "tests/tmp/clgrep-wrapped.lisp"))))
-               (ok (equal "\"int size_of(int type)\"" (cdr (assoc :form-name result)))))))
-      (ignore-errors (delete-file file)))))
+  (with-fixture-directory (*project-root*)
+    (let ((file (merge-pathnames "tests/tmp/clgrep-wrapped.lisp" *project-root*)))
+      (ensure-directories-exist file)
+      (with-open-file (out file :direction :output :if-exists :supersede)
+        (format out "(in-package :cl-user)~%~%~
+                     (eval-when (:compile-toplevel :load-toplevel :execute)~%~
+                     ~2@T(defclass wrapped-322 () ())~%~
+                     ~2@T(defun wrapped-322-helper (x) x))~%~%~
+                     (test untyped-322~%~2@T(is (= 1 1)))~%~%~
+                     (defcfun \"int size_of(int type)\" :int)~%~%~
+                     (with-upgradability ()~%~2@T(defun wu-fn-322 (x) x))~%~%~
+                     (progn (test nested-test-322 (is t)))~%~%~
+                     (eval-when (:compile-toplevel) (defclass one-line-322 () ()))~%"))
+      (testing "form_types finds a definition inside a wrapper"
+        (let ((results (clgrep-search "wrapped-322" :path "tests/tmp/clgrep-wrapped.lisp"
+                                      :form-types '("defclass"))))
+          (ok (= 1 (length results)))
+          (ok (equal "wrapped-322" (cdr (assoc :form-name (first results)))))
+          (ok (= 4 (cdr (assoc :form-start-line (first results)))))))
+      (testing "a match inside a wrapped defun is attributed to the defun"
+        (let ((result (first (clgrep-search "helper" :path "tests/tmp/clgrep-wrapped.lisp"))))
+          (ok (equal "defun" (cdr (assoc :form-type result))))
+          (ok (equal "(wrapped-322-helper x)" (cdr (assoc :signature result))))))
+      (testing "an untyped form is named by its second element and has no signature"
+        (let ((result (first (clgrep-search "is \\(" :path "tests/tmp/clgrep-wrapped.lisp"))))
+          (ok (equal "test" (cdr (assoc :form-type result))))
+          (ok (equal "untyped-322" (cdr (assoc :form-name result))))
+          (ok (null (cdr (assoc :signature result))))))
+      (testing "a wrapper with () after its head, an untyped child, a one-line wrapper"
+        (flet ((type-of-hit (pattern)
+                 (cdr (assoc :form-type
+                             (first (clgrep-search pattern
+                                                   :path "tests/tmp/clgrep-wrapped.lisp"))))))
+          (ok (equal "defun" (type-of-hit "wu-fn-322")) "with-upgradability ()")
+          (ok (equal "test" (type-of-hit "nested-test-322")) "a test inside progn")
+          (ok (equal "defclass" (type-of-hit "one-line-322")) "one line")))
+      (testing "a string name is read whole"
+        (let ((result (first (clgrep-search "size_of" :path "tests/tmp/clgrep-wrapped.lisp"))))
+          (ok (equal "\"int size_of(int type)\"" (cdr (assoc :form-name result)))))))))
 
 (deftest clgrep-search-filters-by-form-type-vector
   (testing "clgrep-search filters by form-types when passed as vector (JSON array)"
@@ -295,22 +293,17 @@
   "Balanced; HEALTHY-ONE matches \"alpha\" and \"list\" on two lines each.")
 
 (defmacro with-broken-fixture ((relative-dir) &body body)
-  "Create RELATIVE-DIR under the cl-mcp project root holding broken.lisp and
-healthy.lisp, bind *project-root* to that root, run BODY, delete the directory."
-  `(let* ((*project-root* (asdf:system-source-directory :cl-mcp))
-          (dir (uiop:ensure-directory-pathname
-                (merge-pathnames ,relative-dir *project-root*))))
-     (ensure-directories-exist dir)
-     (unwind-protect
-          (progn
-            (with-open-file (out (merge-pathnames "broken.lisp" dir)
-                                 :direction :output :if-exists :supersede)
-              (write-string *broken-source* out))
-            (with-open-file (out (merge-pathnames "healthy.lisp" dir)
-                                 :direction :output :if-exists :supersede)
-              (write-string *healthy-source* out))
-            ,@body)
-       (uiop:delete-directory-tree dir :validate t))))
+  "Create the source files under RELATIVE-DIR in a private project root for BODY."
+  `(with-fixture-directory (*project-root*)
+     (let ((dir (merge-pathnames ,relative-dir *project-root*)))
+       (ensure-directories-exist dir)
+       (with-open-file (out (merge-pathnames "broken.lisp" dir)
+                            :direction :output :if-exists :supersede)
+         (write-string *broken-source* out))
+       (with-open-file (out (merge-pathnames "healthy.lisp" dir)
+                            :direction :output :if-exists :supersede)
+         (write-string *healthy-source* out))
+       ,@body)))
 
 (defun %call-clgrep (pattern &rest kvs)
   "Call the clgrep-search tool handler with PATTERN plus KVS argument pairs and
@@ -606,30 +599,26 @@ return (VALUES text payload): the rendered summary and the result hash."
   (testing "a hit under a bracketed directory is not escaped for the pathname reader"
     ;; NAMESTRING wrote cg[br]/x.lisp as cg\[br]/x.lisp, so the path the tool
     ;; displayed named nothing on disk and could not be read back.
-    (let* ((*project-root* (asdf:system-source-directory :cl-mcp))
-           (dir (uiop:parse-native-namestring
-                 (format nil "~Atests/tmp/cgsearch[br]/"
-                         (native-path-namestring *project-root*))
-                 :ensure-directory t))
-           (file (merge-pathnames (uiop:parse-native-namestring "x.lisp") dir)))
-      (ensure-directories-exist dir)
-      (unwind-protect
-           (progn
-             (with-open-file (out file :direction :output :if-exists :supersede)
-               (format out "(defun cgsearch-probe () 42)~%"))
-             (let ((results (clgrep-search "cgsearch-probe" :path "tests/tmp/"
-                                           :recursive t :limit 5)))
-               (ok (plusp (length results)) "the bracketed file must be searched at all")
-               (let ((found (cdr (assoc :file (first results)))))
-                 (ok (search "cgsearch[br]" found)
-                     (format nil "the brackets must survive unescaped, got ~S" found))
-                 (ok (not (find #\\ found))
-                     (format nil "nothing may be escaped into it, got ~S" found))
-                 (ok (probe-file (merge-pathnames
-                                  (uiop:parse-native-namestring found) *project-root*))
-                     (format nil "~S must name the file on disk" found)))))
-        (ignore-errors (delete-file file))
-        (ignore-errors (uiop:delete-empty-directory dir))))))
+    (with-fixture-directory (*project-root*)
+      (let* ((dir (uiop:parse-native-namestring
+                   (format nil "~Atests/tmp/cgsearch[br]/"
+                           (native-path-namestring *project-root*))
+                   :ensure-directory t))
+             (file (merge-pathnames "x.lisp" dir)))
+        (ensure-directories-exist dir)
+        (with-open-file (out file :direction :output :if-exists :supersede)
+          (format out "(defun cgsearch-probe () 42)~%"))
+        (let ((results (clgrep-search "cgsearch-probe" :path "tests/tmp/"
+                                      :recursive t :limit 5)))
+          (ok (plusp (length results)) "the bracketed file must be searched at all")
+          (let ((found (cdr (assoc :file (first results)))))
+            (ok (search "cgsearch[br]" found)
+                (format nil "the brackets must survive unescaped, got ~S" found))
+            (ok (not (find #\\ found))
+                (format nil "nothing may be escaped into it, got ~S" found))
+            (ok (probe-file (merge-pathnames
+                             (uiop:parse-native-namestring found) *project-root*))
+                (format nil "~S must name the file on disk" found))))))))
 
 (defparameter *runaway-source*
   (format nil "(defun runaway ()~%  \"~%~A~%\")~%"
@@ -658,19 +647,14 @@ destroyed on the way out whenever it is still running."
         (ignore-errors (bordeaux-threads:destroy-thread thread))))))
 
 (defmacro with-runaway-fixture ((relative-dir) &body body)
-  "Create RELATIVE-DIR under the cl-mcp project root holding runaway.lisp, bind
-*project-root* to that root, run BODY, delete the directory."
-  `(let* ((*project-root* (asdf:system-source-directory :cl-mcp))
-          (dir (uiop:ensure-directory-pathname
-                (merge-pathnames ,relative-dir *project-root*))))
-     (ensure-directories-exist dir)
-     (unwind-protect
-          (progn
-            (with-open-file (out (merge-pathnames "runaway.lisp" dir)
-                                 :direction :output :if-exists :supersede)
-              (write-string *runaway-source* out))
-            ,@body)
-       (uiop:delete-directory-tree dir :validate t))))
+  "Create the source files under RELATIVE-DIR in a private project root for BODY."
+  `(with-fixture-directory (*project-root*)
+     (let ((dir (merge-pathnames ,relative-dir *project-root*)))
+       (ensure-directories-exist dir)
+       (with-open-file (out (merge-pathnames "runaway.lisp" dir)
+                            :direction :output :if-exists :supersede)
+         (write-string *runaway-source* out))
+       ,@body)))
 
 (deftest clgrep-search-tool-stops-at-its-deadline
   (testing "a pattern that backtracks without end is stopped and says so"

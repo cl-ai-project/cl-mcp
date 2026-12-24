@@ -10,6 +10,7 @@
 
 (defpackage #:cl-mcp/tests/clos-verify-core-test
   (:use #:cl)
+  (:import-from #:cl-mcp/tests/fixture-directory #:with-fixture-directory)
   (:import-from #:rove
                 #:deftest #:testing #:ok)
   (:import-from #:cl-mcp/src/clos-verify-core
@@ -111,14 +112,17 @@ their position in the report."
 ;;; Temp files for source signatures task 2's fixtures don't already cover
 ;;; ---------------------------------------------------------------------------
 
-(defun %write-tmp (name text)
-  "Write TEXT to tests/tmp/NAME in the cl-mcp source tree; return its
-truename namestring."
-  (let ((file (asdf/system:system-relative-pathname :cl-mcp (format nil "tests/tmp/~A" name))))
-    (ensure-directories-exist file)
-    (with-open-file (out file :direction :output :if-exists :supersede :external-format :utf-8)
-      (write-string text out))
-    (namestring (truename file))))
+(defmacro with-verify-source ((path name) lines &body body)
+  "Write LINES under NAME and keep its truename namestring in PATH through BODY."
+  (let ((directory (gensym "DIRECTORY"))
+        (file (gensym "FILE"))
+        (stream (gensym "STREAM")))
+    `(with-fixture-directory (,directory)
+       (let ((,file (merge-pathnames ,name ,directory)))
+         (with-open-file (,stream ,file :direction :output :external-format :utf-8)
+           (format ,stream "~{~A~%~}" ,lines))
+         (let ((,path (namestring (truename ,file))))
+           ,@body)))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; task 2 plist -> the JSON candidate shape verify-entries documents
@@ -270,6 +274,32 @@ identity's booleans may still be YASON:FALSE rather than plain NIL."
 one result's \"status\"."
   (gethash "status" (first (%verify (vector (%entry id identity candidates))))))
 
+(deftest verify-sources-survive-overlapping-readers
+  ;; Hold A between its write and second scan. B uses the same basename
+  ;; and exits nonlocally, just as a failing assertion can cut a test short.
+  (let ((outer nil)
+        (inner nil))
+    (flet ((source-name (file)
+             (let ((candidate (aref (%candidates-at file 2) 0)))
+               (gethash "token" (gethash "name" candidate)))))
+      (with-verify-source (a "verify-core-overlap.lisp")
+          (list "(in-package :cl-user)" "(defgeneric outer-reader (x))")
+        (setf outer a)
+        (ok (string-equal "outer-reader" (source-name a)))
+        (catch 'stop-reader
+          (with-verify-source (b "verify-core-overlap.lisp")
+              (list "(in-package :cl-user)" "(defgeneric inner-reader (x))")
+            (setf inner b)
+            (ok (not (equal a b)))
+            (ok (string-equal "inner-reader" (source-name b)))
+            (ok (string-equal "outer-reader" (source-name a)))
+            (throw 'stop-reader nil)))
+        (ok (not (probe-file inner)))
+        (ok (not (probe-file (uiop:pathname-directory-pathname inner))))
+        (ok (string-equal "outer-reader" (source-name a))))
+      (ok (not (probe-file outer)))
+      (ok (not (probe-file (uiop:pathname-directory-pathname outer)))))))
+
 ;;; ---------------------------------------------------------------------------
 ;;; A plain defmethod
 ;;; ---------------------------------------------------------------------------
@@ -317,15 +347,12 @@ one result's \"status\"."
 
 (deftest verify-entries-rejects-a-generic-function-from-another-package
   (testing "package B's ACT does not match package A's ACT identity"
-    (let* ((identity (%identity (first (%gfs (identity-report "cl-mcp-identity-a:act")))))
-           (path (%write-tmp "verify-core-other-package.lisp"
-                             (format nil "~{~A~%~}"
-                                    (list "(in-package #:cl-mcp-identity-b)"
-                                          "(defgeneric act (x))"))))
-           (candidates (%candidates-at path 2)))
-      (unwind-protect
-           (ok (equal "mismatched" (%verify1 "e1" identity candidates)))
-        (ignore-errors (delete-file path))))))
+    (with-verify-source (path "verify-core-other-package.lisp")
+        (list "(in-package #:cl-mcp-identity-b)"
+              "(defgeneric act (x))")
+      (let ((identity (%identity (first (%gfs (identity-report "cl-mcp-identity-a:act")))))
+            (candidates (%candidates-at path 2)))
+        (ok (equal "mismatched" (%verify1 "e1" identity candidates)))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Escaped case: |Foo| vs |FOO|
@@ -353,34 +380,30 @@ one result's \"status\"."
     ;; that copies the backslash verbatim swaps them, and each method is then
     ;; confirmed against the OTHER method's form -- which neither the CST round
     ;; trip nor the edit guard can catch, since both pin the form already chosen.
-    (let ((path (%write-tmp "verify-core-escaped-bars.lisp"
-                            (format nil "~{~A~%~}"
-                                    (list "(in-package #:cl-mcp-verify-escape-test)"
-                                          "(defclass |A\\\\B| () ())"
-                                          "(defclass |A\\B| () ())"
-                                          "(defgeneric touch (x))"
-                                          "(defmethod touch ((x |A\\\\B|)) 1)"
-                                          "(defmethod touch ((x |A\\B|)) 2)")))))
-      (unwind-protect
-           (progn
-             (%compile-and-load path)
-             (let* ((methods (%methods
-                              (first (%gfs (%report "cl-mcp-verify-escape-test:touch")))))
-                    ;; Found by identity: the live specializer class names are
-                    ;; the 3-character A\B and the 2-character AB.
-                    (backslash (%identity (method-specialized-on methods "A\\B")))
-                    (plain (%identity (method-specialized-on methods "AB")))
-                    (backslash-candidates (%candidates-at path 5)) ; ((x |A\\B|))
-                    (plain-candidates (%candidates-at path 6)))    ; ((x |A\B|))
-               (ok backslash)
-               (ok plain)
-               (ok (equal "matched" (%verify1 "b1" backslash backslash-candidates)))
-               (ok (equal "matched" (%verify1 "p1" plain plain-candidates)))
-               (ok (equal "mismatched" (%verify1 "b2" backslash plain-candidates))
-                   "the A\\B method must never be confirmed against AB's form")
-               (ok (equal "mismatched" (%verify1 "p2" plain backslash-candidates))
-                   "the AB method must never be confirmed against A\\B's form")))
-        (ignore-errors (delete-file path))))))
+    (with-verify-source (path "verify-core-escaped-bars.lisp")
+        (list "(in-package #:cl-mcp-verify-escape-test)"
+              "(defclass |A\\\\B| () ())"
+              "(defclass |A\\B| () ())"
+              "(defgeneric touch (x))"
+              "(defmethod touch ((x |A\\\\B|)) 1)"
+              "(defmethod touch ((x |A\\B|)) 2)")
+      (%compile-and-load path)
+      (let* ((methods (%methods
+                       (first (%gfs (%report "cl-mcp-verify-escape-test:touch")))))
+             ;; Found by identity: the live specializer class names are
+             ;; the 3-character A\B and the 2-character AB.
+             (backslash (%identity (method-specialized-on methods "A\\B")))
+             (plain (%identity (method-specialized-on methods "AB")))
+             (backslash-candidates (%candidates-at path 5)) ; ((x |A\\B|))
+             (plain-candidates (%candidates-at path 6)))    ; ((x |A\B|))
+        (ok backslash)
+        (ok plain)
+        (ok (equal "matched" (%verify1 "b1" backslash backslash-candidates)))
+        (ok (equal "matched" (%verify1 "p1" plain plain-candidates)))
+        (ok (equal "mismatched" (%verify1 "b2" backslash plain-candidates))
+            "the A\\B method must never be confirmed against AB's form")
+        (ok (equal "mismatched" (%verify1 "p2" plain backslash-candidates))
+            "the AB method must never be confirmed against A\\B's form")))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; EQL specializers: every tagged kind, plus quoting styles
@@ -453,23 +476,17 @@ one result's \"status\"."
   (let* ((methods (%methods (first (%gfs (identity-report "cl-mcp-identity-a:act")))))
          (sym-identity (%act-identity methods "(defmethod act ((x (eql 'sym)))")))
     (testing "(quote sym), confirmed as CL:QUOTE, matches the same symbol as 'sym"
-      (let* ((path (%write-tmp "verify-core-quote-operator.lisp"
-                               (format nil "~{~A~%~}"
-                                      (list "(in-package #:cl-mcp-identity-a)"
-                                            "(defmethod act ((x (eql (quote sym)))) x)"))))
-             (candidates (%candidates-at path 2)))
-        (unwind-protect
-             (ok (equal "matched" (%verify1 "q1" sym-identity candidates)))
-          (ignore-errors (delete-file path)))))
+      (with-verify-source (path "verify-core-quote-operator.lisp")
+          (list "(in-package #:cl-mcp-identity-a)"
+                "(defmethod act ((x (eql (quote sym)))) x)")
+        (let ((candidates (%candidates-at path 2)))
+          (ok (equal "matched" (%verify1 "q1" sym-identity candidates))))))
     (testing "a shadowed (quote ...) operator cannot be confirmed as CL:QUOTE"
-      (let* ((path (%write-tmp "verify-core-quote-shadowed.lisp"
-                               (format nil "~{~A~%~}"
-                                      (list "(in-package #:cl-mcp-verify-shadow-test)"
-                                            "(defmethod act ((x (eql (quote sym)))) x)"))))
-             (candidates (%candidates-at path 2)))
-        (unwind-protect
-             (ok (equal "unverified" (%verify1 "q2" sym-identity candidates)))
-          (ignore-errors (delete-file path)))))))
+      (with-verify-source (path "verify-core-quote-shadowed.lisp")
+          (list "(in-package #:cl-mcp-verify-shadow-test)"
+                "(defmethod act ((x (eql (quote sym)))) x)")
+        (let ((candidates (%candidates-at path 2)))
+          (ok (equal "unverified" (%verify1 "q2" sym-identity candidates))))))))
 
 (deftest verify-entries-reports-a-missing-fixture-method
   (let* ((needle "(defmethod act ((x (eql *probe-var*)))")
@@ -479,61 +496,54 @@ one result's \"status\"."
         "a missing method names the source form and line")))
 
 (deftest verify-entries-reads-a-quoted-keyword-t-or-nil-as-that-datum
-  (let ((methods (%methods (first (%gfs (identity-report "cl-mcp-identity-a:act")))))
-        (path (%write-tmp "verify-core-quoted-constants.lisp"
-                          (format nil "~{~A~%~}"
-                                  (list "(in-package #:cl-mcp-identity-a)"
-                                        "(defmethod act ((x (eql ':unit))) x)"
-                                        "(defmethod act ((x (eql 't))) x)"
-                                        "(defmethod act ((x (eql 'nil))) x)"
-                                        "(defmethod act ((x (eql ':other))) x)")))))
-    (unwind-protect
-         (let ((unit (%act-identity methods "(defmethod act ((x (eql :unit)))"))
-               (true (%act-identity methods "(defmethod act ((x (eql t)))"))
-               (false (%act-identity methods "(defmethod act ((x (eql nil)))"))
-               (three (%act-identity methods "(defmethod act ((x (eql 3)))")))
-           (testing "a quoted keyword names the same datum as the unquoted spelling"
-             (ok (equal "matched" (%verify1 "q1" unit (%candidates-at path 2)))))
-           (testing "quoted T and NIL name the boolean methods they resolve to"
-             (ok (equal "matched" (%verify1 "q2" true (%candidates-at path 3))))
-             (ok (equal "matched" (%verify1 "q3" false (%candidates-at path 4)))))
-           (testing "a resolved quoted datum still contradicts a different one"
-             (ok (equal "mismatched" (%verify1 "q4" unit (%candidates-at path 5)))
-                 "':other is a different keyword from :unit")
-             (let ((result (first (%verify (vector (%entry "q5" three
-                                                           (%candidates-at path 2)))))))
-               (ok (equal "mismatched" (gethash "status" result))
-                   "a quoted symbol is never EQL to an integer")
-               (ok (equal "a symbol is never EQL to an integer, ratio or character"
-                          (gethash "reason" result))
-                   "and says so, rather than reusing the generic kind-mismatch reason"))
-             (ok (equal "mismatched" (%verify1 "q6" false (%candidates-at path 3)))
-                 "'t is not the method specialized on NIL")))
-      (ignore-errors (delete-file path)))))
+  (with-verify-source (path "verify-core-quoted-constants.lisp")
+      (list "(in-package #:cl-mcp-identity-a)"
+            "(defmethod act ((x (eql ':unit))) x)"
+            "(defmethod act ((x (eql 't))) x)"
+            "(defmethod act ((x (eql 'nil))) x)"
+            "(defmethod act ((x (eql ':other))) x)")
+    (let ((methods (%methods (first (%gfs (identity-report "cl-mcp-identity-a:act"))))))
+      (let ((unit (%act-identity methods "(defmethod act ((x (eql :unit)))"))
+            (true (%act-identity methods "(defmethod act ((x (eql t)))"))
+            (false (%act-identity methods "(defmethod act ((x (eql nil)))"))
+            (three (%act-identity methods "(defmethod act ((x (eql 3)))")))
+        (testing "a quoted keyword names the same datum as the unquoted spelling"
+          (ok (equal "matched" (%verify1 "q1" unit (%candidates-at path 2)))))
+        (testing "quoted T and NIL name the boolean methods they resolve to"
+          (ok (equal "matched" (%verify1 "q2" true (%candidates-at path 3))))
+          (ok (equal "matched" (%verify1 "q3" false (%candidates-at path 4)))))
+        (testing "a resolved quoted datum still contradicts a different one"
+          (ok (equal "mismatched" (%verify1 "q4" unit (%candidates-at path 5)))
+              "':other is a different keyword from :unit")
+          (let ((result (first (%verify (vector (%entry "q5" three
+                                                        (%candidates-at path 2)))))))
+            (ok (equal "mismatched" (gethash "status" result))
+                "a quoted symbol is never EQL to an integer")
+            (ok (equal "a symbol is never EQL to an integer, ratio or character"
+                       (gethash "reason" result))
+                "and says so, rather than reusing the generic kind-mismatch reason"))
+          (ok (equal "mismatched" (%verify1 "q6" false (%candidates-at path 3)))
+              "'t is not the method specialized on NIL"))))))
 
 (deftest verify-entries-confirms-a-quoted-keywords-quote-before-judging-it
-  (let ((methods (%methods (first (%gfs (identity-report "cl-mcp-identity-a:act")))))
-        (path (%write-tmp
-               "verify-core-quoted-keyword-operator.lisp"
-               (format nil "~{~A~%~}"
-                       (list "(in-package #:cl-mcp-identity-a)"
-                             "(defmethod act ((x (eql (quote :unit)))) x)"
-                             (concatenate 'string
-                                          "(defmethod act ((x (eql ("
-                                          "cl-mcp-verify-shadow-test:quote :unit)))) x)")
-                             "(defmethod act ((x (eql ':unit))) x)")))))
-    (unwind-protect
-         (let ((unit (%act-identity methods "(defmethod act ((x (eql :unit)))")))
-           (testing "(quote :unit), confirmed as CL:QUOTE, is the keyword :unit"
-             (ok (equal "matched" (%verify1 "o1" unit (%candidates-at path 2)))))
-           (testing "a QUOTE shadowed by another package confirms nothing"
-             (ok (equal "unverified" (%verify1 "o2" unit (%candidates-at path 3)))))
-           (testing "a quoted token this image cannot resolve is unverified, not mismatched"
-             (let ((candidates (%candidates-at path 4)))
-               (setf (gethash "in_package" (%first-eql-datum candidates))
-                     "cl-mcp-no-such-package-for-verify-core")
-               (ok (equal "unverified" (%verify1 "o3" unit candidates))))))
-      (ignore-errors (delete-file path)))))
+  (with-verify-source (path "verify-core-quoted-keyword-operator.lisp")
+      (list "(in-package #:cl-mcp-identity-a)"
+            "(defmethod act ((x (eql (quote :unit)))) x)"
+            (concatenate 'string
+                         "(defmethod act ((x (eql ("
+                         "cl-mcp-verify-shadow-test:quote :unit)))) x)")
+            "(defmethod act ((x (eql ':unit))) x)")
+    (let ((methods (%methods (first (%gfs (identity-report "cl-mcp-identity-a:act"))))))
+      (let ((unit (%act-identity methods "(defmethod act ((x (eql :unit)))")))
+        (testing "(quote :unit), confirmed as CL:QUOTE, is the keyword :unit"
+          (ok (equal "matched" (%verify1 "o1" unit (%candidates-at path 2)))))
+        (testing "a QUOTE shadowed by another package confirms nothing"
+          (ok (equal "unverified" (%verify1 "o2" unit (%candidates-at path 3)))))
+        (testing "a quoted token this image cannot resolve is unverified, not mismatched"
+          (let ((candidates (%candidates-at path 4)))
+            (setf (gethash "in_package" (%first-eql-datum candidates))
+                  "cl-mcp-no-such-package-for-verify-core")
+            (ok (equal "unverified" (%verify1 "o3" unit candidates)))))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; A shadowed defmethod head
@@ -542,39 +552,31 @@ one result's \"status\"."
 (deftest verify-entries-treats-a-shadowed-defmethod-head-as-unverified
   (testing "DEFMETHOD spelled with a different package's own symbol is not the standard form"
     (%load-clos-fixture)
-    (let* ((gf (first (%gfs (%report "cl-mcp-clos-fixture:describe-shape"))))
-           (identity (%identity (first (%methods gf))))
-           (path (%write-tmp "verify-core-shadowed-defmethod.lisp"
-                             (format nil "~{~A~%~}"
-                                    (list "(in-package #:cl-mcp-verify-shadow-test)"
-                                          "(defmethod foo ((x integer)) x)"))))
-           (candidates (%candidates-at path 2)))
-      (unwind-protect
-           (ok (equal "unverified" (%verify1 "s1" identity candidates)))
-        (ignore-errors (delete-file path))))))
+    (with-verify-source (path "verify-core-shadowed-defmethod.lisp")
+        (list "(in-package #:cl-mcp-verify-shadow-test)"
+              "(defmethod foo ((x integer)) x)")
+      (let* ((gf (first (%gfs (%report "cl-mcp-clos-fixture:describe-shape"))))
+             (identity (%identity (first (%methods gf))))
+             (candidates (%candidates-at path 2)))
+        (ok (equal "unverified" (%verify1 "s1" identity candidates)))))))
 
 (deftest verify-entries-matches-an-implicit-t-where-the-package-has-no-t
   (testing "an unspecialized parameter is COMMON-LISP:T, not the file package's T"
     ;; CL-MCP-VERIFY-USE-NONE-TEST is defined with (:USE), so FIND-SYMBOL "T"
     ;; there knows nothing at all.  A synthesized specializer resolved in the
     ;; file's own package would report this untouched method UNVERIFIED.
-    (let ((path (%write-tmp
-                 "verify-core-implicit-t-use-none.lisp"
-                 (format nil "~{~A~%~}"
-                         (list "(in-package #:cl-mcp-verify-use-none-test)"
-                               "(cl:defgeneric plain (a b))"
-                               "(cl:defmethod plain ((a cl:string) b) b)")))))
-      (unwind-protect
-           (progn
-             (%compile-and-load path)
-             (let ((identity (%identity
-                              (first (%methods
-                                      (first (%gfs (%report
-                                                    "cl-mcp-verify-use-none-test:plain")))))))
-                   (candidates (%candidates-at path 3)))
-               (ok identity)
-               (ok (equal "matched" (%verify1 "t1" identity candidates)))))
-        (ignore-errors (delete-file path))))))
+    (with-verify-source (path "verify-core-implicit-t-use-none.lisp")
+        (list "(in-package #:cl-mcp-verify-use-none-test)"
+              "(cl:defgeneric plain (a b))"
+              "(cl:defmethod plain ((a cl:string) b) b)")
+      (%compile-and-load path)
+      (let ((identity (%identity
+                       (first (%methods
+                               (first (%gfs (%report
+                                             "cl-mcp-verify-use-none-test:plain")))))))
+            (candidates (%candidates-at path 3)))
+        (ok identity)
+        (ok (equal "matched" (%verify1 "t1" identity candidates)))))))
 
 (deftest verify-entries-matches-an-implicit-t-where-the-package-shadows-t
   (testing "an unspecialized parameter is COMMON-LISP:T even where T is shadowed"
@@ -582,23 +584,18 @@ one result's \"status\"."
     ;; with a different symbol.  A synthesized specializer resolved in the
     ;; file's own package would call this untouched method MISMATCHED -- a
     ;; claim of certainty the three-valued contract forbids.
-    (let ((path (%write-tmp
-                 "verify-core-implicit-t-shadowed.lisp"
-                 (format nil "~{~A~%~}"
-                         (list "(in-package #:cl-mcp-verify-shadow-t-test)"
-                               "(defgeneric shaded (a b))"
-                               "(defmethod shaded ((a string) b) b)")))))
-      (unwind-protect
-           (progn
-             (%compile-and-load path)
-             (let ((identity (%identity
-                              (first (%methods
-                                      (first (%gfs (%report
-                                                    "cl-mcp-verify-shadow-t-test:shaded")))))))
-                   (candidates (%candidates-at path 3)))
-               (ok identity)
-               (ok (equal "matched" (%verify1 "t2" identity candidates)))))
-        (ignore-errors (delete-file path))))))
+    (with-verify-source (path "verify-core-implicit-t-shadowed.lisp")
+        (list "(in-package #:cl-mcp-verify-shadow-t-test)"
+              "(defgeneric shaded (a b))"
+              "(defmethod shaded ((a string) b) b)")
+      (%compile-and-load path)
+      (let ((identity (%identity
+                       (first (%methods
+                               (first (%gfs (%report
+                                             "cl-mcp-verify-shadow-t-test:shaded")))))))
+            (candidates (%candidates-at path 3)))
+        (ok identity)
+        (ok (equal "matched" (%verify1 "t2" identity candidates)))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; defgeneric's inline (:method ...)
@@ -615,20 +612,17 @@ one result's \"status\"."
       (ok (equal "matched" (%verify1 "g1" identity candidates)))))
   (testing "two inline methods that both match the identity make the defgeneric ambiguous"
     (%load-clos-fixture)
-    (let* ((gf (first (%gfs (%report "cl-mcp-clos-fixture:area"))))
-           (unit-method (second (%methods gf)))
-           (identity (%identity unit-method))
-           (path (%write-tmp "verify-core-defgeneric-ambiguous.lisp"
-                             (format nil "~{~A~%~}"
-                                    (list "(in-package #:cl-mcp-clos-fixture)"
-                                          (concatenate 'string
-                                           "(defgeneric area (shape) "
-                                           "(:method ((shape (eql :unit))) 1) "
-                                           "(:method ((shape (eql :unit))) 2))")))))
-           (candidates (%candidates-at path 2)))
-      (unwind-protect
-           (ok (equal "unverified" (%verify1 "g2" identity candidates)))
-        (ignore-errors (delete-file path))))))
+    (with-verify-source (path "verify-core-defgeneric-ambiguous.lisp")
+        (list "(in-package #:cl-mcp-clos-fixture)"
+              (concatenate 'string
+               "(defgeneric area (shape) "
+               "(:method ((shape (eql :unit))) 1) "
+               "(:method ((shape (eql :unit))) 2))"))
+      (let* ((gf (first (%gfs (%report "cl-mcp-clos-fixture:area"))))
+             (unit-method (second (%methods gf)))
+             (identity (%identity unit-method))
+             (candidates (%candidates-at path 2)))
+        (ok (equal "unverified" (%verify1 "g2" identity candidates)))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; A plain defgeneric
@@ -674,34 +668,26 @@ form matches"
       (ok (equal "matched" (%verify1 "d1" identity candidates)))))
   (testing "a candidate whose slot is named differently does not match"
     (%load-clos-fixture)
-    (let* ((report (%report "cl-mcp-clos-fixture:probe-error-code"))
-           (identity (%identity (first (%methods (first (%gfs report))))))
-           (path (%write-tmp
-                  "verify-core-condition-slot-renamed.lisp"
-                  (format nil "~{~A~%~}"
-                         (list "(in-package #:cl-mcp-clos-fixture)"
-                               (concatenate 'string
-                                "(define-condition probe-error (error) "
-                                "((other :initarg :code :reader probe-error-code)))")))))
-           (candidates (%candidates-at path 2)))
-      (unwind-protect
-           (ok (equal "mismatched" (%verify1 "d2" identity candidates)))
-        (ignore-errors (delete-file path)))))
+    (with-verify-source (path "verify-core-condition-slot-renamed.lisp")
+        (list "(in-package #:cl-mcp-clos-fixture)"
+              (concatenate 'string
+               "(define-condition probe-error (error) "
+               "((other :initarg :code :reader probe-error-code)))"))
+      (let* ((report (%report "cl-mcp-clos-fixture:probe-error-code"))
+             (identity (%identity (first (%methods (first (%gfs report))))))
+             (candidates (%candidates-at path 2)))
+        (ok (equal "mismatched" (%verify1 "d2" identity candidates))))))
   (testing "a candidate whose reader names a different generic function does not match"
     (%load-clos-fixture)
-    (let* ((report (%report "cl-mcp-clos-fixture:probe-error-code"))
-           (identity (%identity (first (%methods (first (%gfs report))))))
-           (path (%write-tmp
-                  "verify-core-condition-accessor-renamed.lisp"
-                  (format nil "~{~A~%~}"
-                         (list "(in-package #:cl-mcp-clos-fixture)"
-                               (concatenate 'string
-                                "(define-condition probe-error (error) "
-                                "((code :initarg :code :reader shape-name)))")))))
-           (candidates (%candidates-at path 2)))
-      (unwind-protect
-           (ok (equal "mismatched" (%verify1 "d3" identity candidates)))
-        (ignore-errors (delete-file path))))))
+    (with-verify-source (path "verify-core-condition-accessor-renamed.lisp")
+        (list "(in-package #:cl-mcp-clos-fixture)"
+              (concatenate 'string
+               "(define-condition probe-error (error) "
+               "((code :initarg :code :reader shape-name)))"))
+      (let* ((report (%report "cl-mcp-clos-fixture:probe-error-code"))
+             (identity (%identity (first (%methods (first (%gfs report))))))
+             (candidates (%candidates-at path 2)))
+        (ok (equal "mismatched" (%verify1 "d3" identity candidates)))))))
 
 (deftest verify-entries-keeps-an-accessors-setf-flag-part-of-its-identity
   (%load-accessor-fixture)
@@ -725,68 +711,48 @@ form matches"
       (ok (equal "matched"
                  (%verify1 "sa3" dial-writer (%candidates-for path "(defclass dial ()")))))
     (testing ":writer x does not confirm a live (setf x) writer"
-      (let ((candidate-path
-              (%write-tmp "verify-core-accessor-plain-writer.lisp"
-                          (format nil "~{~A~%~}"
-                                 (list "(in-package #:cl-mcp-clos-accessor-fixture)"
-                                       (concatenate 'string
-                                        "(defclass meter () "
-                                        "((level :initarg :level :writer meter-level)))"))))))
-        (unwind-protect
-             (ok (equal "mismatched"
-                        (%verify1 "sa4" meter-writer (%candidates-at candidate-path 2))))
-          (ignore-errors (delete-file candidate-path)))))
+      (with-verify-source (candidate-path "verify-core-accessor-plain-writer.lisp")
+          (list "(in-package #:cl-mcp-clos-accessor-fixture)"
+                (concatenate 'string
+                 "(defclass meter () "
+                 "((level :initarg :level :writer meter-level)))"))
+        (ok (equal "mismatched"
+                   (%verify1 "sa4" meter-writer (%candidates-at candidate-path 2))))))
     (testing ":accessor x does not confirm a live plain x writer"
-      (let ((candidate-path
-              (%write-tmp "verify-core-accessor-setf-writer.lisp"
-                          (format nil "~{~A~%~}"
-                                 (list "(in-package #:cl-mcp-clos-accessor-fixture)"
-                                       (concatenate 'string
-                                        "(defclass gauge () "
-                                        "((level :initarg :level :accessor gauge-level)))"))))))
-        (unwind-protect
-             (ok (equal "mismatched"
-                        (%verify1 "sa5" gauge-writer (%candidates-at candidate-path 2))))
-          (ignore-errors (delete-file candidate-path)))))
+      (with-verify-source (candidate-path "verify-core-accessor-setf-writer.lisp")
+          (list "(in-package #:cl-mcp-clos-accessor-fixture)"
+                (concatenate 'string
+                 "(defclass gauge () "
+                 "((level :initarg :level :accessor gauge-level)))"))
+        (ok (equal "mismatched"
+                   (%verify1 "sa5" gauge-writer (%candidates-at candidate-path 2))))))
     (testing "a writer name this image cannot resolve is unverified, never mismatched"
-      (let ((candidate-path
-              (%write-tmp "verify-core-accessor-unknown-package.lisp"
-                          (format nil "~{~A~%~}"
-                                 (list "(in-package #:cl-mcp-clos-accessor-fixture)"
-                                       (concatenate 'string
-                                        "(defclass dial () ((level :initarg :level "
-                                        ":writer (setf cl-mcp-no-such-pkg:dial-level))))"))))))
-        (unwind-protect
-             (ok (equal "unverified"
-                        (%verify1 "sa6" dial-writer (%candidates-at candidate-path 2))))
-          (ignore-errors (delete-file candidate-path)))))
+      (with-verify-source (candidate-path "verify-core-accessor-unknown-package.lisp")
+          (list "(in-package #:cl-mcp-clos-accessor-fixture)"
+                (concatenate 'string
+                 "(defclass dial () ((level :initarg :level "
+                 ":writer (setf cl-mcp-no-such-pkg:dial-level))))"))
+        (ok (equal "unverified"
+                   (%verify1 "sa6" dial-writer (%candidates-at candidate-path 2))))))
     (testing "every writer resolving and none matching is a real mismatch"
-      (let ((candidate-path
-              (%write-tmp "verify-core-accessor-all-resolved.lisp"
-                          (format nil "~{~A~%~}"
-                                 (list "(in-package #:cl-mcp-clos-accessor-fixture)"
-                                       (concatenate 'string
-                                        "(defclass dial () ((level :initarg :level "
-                                        ":writer (setf gauge-level) "
-                                        ":writer (setf meter-level))))"))))))
-        (unwind-protect
-             (ok (equal "mismatched"
-                        (%verify1 "sa7" dial-writer (%candidates-at candidate-path 2))))
-          (ignore-errors (delete-file candidate-path)))))
+      (with-verify-source (candidate-path "verify-core-accessor-all-resolved.lisp")
+          (list "(in-package #:cl-mcp-clos-accessor-fixture)"
+                (concatenate 'string
+                 "(defclass dial () ((level :initarg :level "
+                 ":writer (setf gauge-level) "
+                 ":writer (setf meter-level))))"))
+        (ok (equal "mismatched"
+                   (%verify1 "sa7" dial-writer (%candidates-at candidate-path 2))))))
     (testing "one unresolvable writer beside a conclusively different one is unverified"
-      (let ((candidate-path
-              (%write-tmp "verify-core-accessor-mixed-resolution.lisp"
-                          (format nil "~{~A~%~}"
-                                 (list "(in-package #:cl-mcp-clos-accessor-fixture)"
-                                       (concatenate 'string
-                                        "(defclass dial () ((level :initarg :level "
-                                        ":writer (setf cl-mcp-no-such-pkg:dial-level) "
-                                        ":writer (setf gauge-level))))"))))))
-        (unwind-protect
-             (ok (equal "unverified"
-                        (%verify1 "sa8" dial-writer (%candidates-at candidate-path 2)))
-                 "the unresolvable option might have been the definition, so nothing is certain")
-          (ignore-errors (delete-file candidate-path)))))))
+      (with-verify-source (candidate-path "verify-core-accessor-mixed-resolution.lisp")
+          (list "(in-package #:cl-mcp-clos-accessor-fixture)"
+                (concatenate 'string
+                 "(defclass dial () ((level :initarg :level "
+                 ":writer (setf cl-mcp-no-such-pkg:dial-level) "
+                 ":writer (setf gauge-level))))"))
+        (ok (equal "unverified"
+                   (%verify1 "sa8" dial-writer (%candidates-at candidate-path 2)))
+            "the unresolvable option might have been the definition, so nothing is certain")))))
 
 (deftest verify-entries-does-not-treat-a-qualified-accessor-shaped-identity-as-an-accessor
   (testing "an identity that carries class/slot/access AND a qualifier -- as
@@ -873,49 +839,41 @@ line: the ordinary class hands both forms to the judgment, and only the DEFMETHO
 matches, so the entry is MATCHED against the DEFMETHOD -- the right edit target -- and
 never against the DEFCLASS, which used to win by being the line's first form"
     (%load-clos-fixture)
-    (let* ((gf (first (%gfs (%report "cl-mcp-clos-fixture:gadget-size"))))
-           (identity (%identity (first (%methods gf))))
-           (path (%write-tmp
-                  "verify-core-same-line-ordinary.lisp"
-                  (format nil "~{~A~%~}"
-                         (list "(in-package #:cl-mcp-clos-fixture)"
-                               (concatenate 'string
-                                "(defclass gadget () "
-                                "((size :initarg :size :reader gadget-size))) "
-                                "(defmethod gadget-size ((g gadget)) 0)")))))
-           (candidates (%candidates-at path 2)))
-      (unwind-protect
-           (let* ((results (%verify (vector (%entry "sl1" identity candidates))))
-                  (index (gethash "candidate_index" (first results))))
-             (ok (= 2 (length candidates)) "both forms on the line are candidates")
-             (ok (equal "matched" (gethash "status" (first results))))
-             (ok (integerp index))
-             (ok (equal "defmethod" (gethash "kind" (elt candidates index)))
-                 "the DEFMETHOD is the matching candidate, not the DEFCLASS"))
-        (ignore-errors (delete-file path)))))
+    (with-verify-source (path "verify-core-same-line-ordinary.lisp")
+        (list "(in-package #:cl-mcp-clos-fixture)"
+              (concatenate 'string
+               "(defclass gadget () "
+               "((size :initarg :size :reader gadget-size))) "
+               "(defmethod gadget-size ((g gadget)) 0)"))
+      (let* ((gf (first (%gfs (%report "cl-mcp-clos-fixture:gadget-size"))))
+             (identity (%identity (first (%methods gf))))
+             (candidates (%candidates-at path 2)))
+        (let* ((results (%verify (vector (%entry "sl1" identity candidates))))
+               (index (gethash "candidate_index" (first results))))
+          (ok (= 2 (length candidates)) "both forms on the line are candidates")
+          (ok (equal "matched" (gethash "status" (first results))))
+          (ok (integerp index))
+          (ok (equal "defmethod" (gethash "kind" (elt candidates index)))
+              "the DEFMETHOD is the matching candidate, not the DEFCLASS")))))
   (testing "on a CONDITION both forms match -- the slot option really does declare the
 reader, and the override is indistinguishable from it in the image -- so %VERIFY-ENTRY's
 tail rule (spec 3.4: two or more matching candidates is ambiguous) makes the entry
 UNVERIFIED rather than picking one, and no edit information is handed out"
     (%load-clos-fixture)
-    (let* ((gf (first (%gfs (%report "cl-mcp-clos-fixture:override-error-code"))))
-           (identity (%identity (first (%methods gf))))
-           (path (%write-tmp
-                  "verify-core-same-line-condition.lisp"
-                  (format nil "~{~A~%~}"
-                         (list "(in-package #:cl-mcp-clos-fixture)"
-                               (concatenate 'string
-                                "(define-condition override-error (error) "
-                                "((code :initarg :code :reader override-error-code))) "
-                                "(defmethod override-error-code ((e override-error)) 0)")))))
-           (candidates (%candidates-at path 2)))
-      (unwind-protect
-           (let ((result (first (%verify (vector (%entry "sl2" identity candidates))))))
-             (ok (= 2 (length candidates)))
-             (ok (equal "unverified" (gethash "status" result)))
-             (ok (equal "ambiguous: more than one candidate matches" (gethash "reason" result)))
-             (ok (null (gethash "candidate_index" result))))
-        (ignore-errors (delete-file path))))))
+    (with-verify-source (path "verify-core-same-line-condition.lisp")
+        (list "(in-package #:cl-mcp-clos-fixture)"
+              (concatenate 'string
+               "(define-condition override-error (error) "
+               "((code :initarg :code :reader override-error-code))) "
+               "(defmethod override-error-code ((e override-error)) 0)"))
+      (let* ((gf (first (%gfs (%report "cl-mcp-clos-fixture:override-error-code"))))
+             (identity (%identity (first (%methods gf))))
+             (candidates (%candidates-at path 2)))
+        (let ((result (first (%verify (vector (%entry "sl2" identity candidates))))))
+          (ok (= 2 (length candidates)))
+          (ok (equal "unverified" (gethash "status" result)))
+          (ok (equal "ambiguous: more than one candidate matches" (gethash "reason" result)))
+          (ok (null (gethash "candidate_index" result))))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; defstruct
@@ -937,21 +895,17 @@ UNVERIFIED rather than picking one, and no edit information is handed out"
   (testing "an (eql (incf counter))-shaped candidate is judged from its tag alone, never run"
     (%load-clos-fixture)
     (setf *verify-core-side-effect-counter* 0)
-    (let* ((gf (first (%gfs (%report "cl-mcp-clos-fixture:area"))))
-           (identity (%identity (second (%methods gf))))
-           (path (%write-tmp
-                  "verify-core-eql-side-effect.lisp"
-                  (format nil "~{~A~%~}"
-                         (list "(in-package #:cl-mcp/tests/clos-verify-core-test)"
-                               (concatenate 'string
-                                "(defmethod cl-mcp-clos-fixture:area "
-                                "((s (eql (incf *verify-core-side-effect-counter*)))) 1)")))))
-           (candidates (%candidates-at path 2)))
-      (unwind-protect
-           (let ((status (%verify1 "n1" identity candidates)))
-             (ok (= 0 *verify-core-side-effect-counter*) "the EQL form's side effect never ran")
-             (ok (equal "unverified" status)))
-        (ignore-errors (delete-file path))))))
+    (with-verify-source (path "verify-core-eql-side-effect.lisp")
+        (list "(in-package #:cl-mcp/tests/clos-verify-core-test)"
+              (concatenate 'string
+               "(defmethod cl-mcp-clos-fixture:area "
+               "((s (eql (incf *verify-core-side-effect-counter*)))) 1)"))
+      (let* ((gf (first (%gfs (%report "cl-mcp-clos-fixture:area"))))
+             (identity (%identity (second (%methods gf))))
+             (candidates (%candidates-at path 2)))
+        (let ((status (%verify1 "n1" identity candidates)))
+          (ok (= 0 *verify-core-side-effect-counter*) "the EQL form's side effect never ran")
+          (ok (equal "unverified" status)))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Never interns
