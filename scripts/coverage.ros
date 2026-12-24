@@ -93,58 +93,65 @@ HTML レポートの数字と必ず一致する。"
     (uiop:delete-directory-tree cache :validate (constantly t)))
   (ensure-directories-exist cache))
 
+(defun check-known-coverage (root)
+  "ロード時の実行とテストを分離し、既知の式数と分岐数を段階ごとに検算する。"
+  (let ((file (namestring (truename (merge-pathnames "src/utils/strings.lisp" root))))
+        (directory (merge-pathnames "coverage/smoke/" root))
+        (ensure-newline (uiop:find-symbol* '#:ensure-trailing-newline
+                                           '#:cl-mcp/src/utils/strings)))
+    (flet ((check (stage expected)
+             ;; REPORT refreshes the records read by COLLECT-FILE-COVERAGE.
+             (sb-cover:report directory :if-matches (lambda (path) (string= path file)))
+             (let ((actual (collect-file-coverage file)))
+               (format t "~&smoke ~A: expected ~S, actual ~S~%" stage expected actual)
+               (unless (equal actual expected)
+                 (error "カバレッジの検算に失敗した (~A): ~A" stage file)))))
+      ;; Rove may reload a system even after a reset. Call the function directly.
+      (sb-cover:reset-coverage)
+      (check :reset '(0 21 0 4))
+      (funcall ensure-newline "")
+      (funcall ensure-newline "x")
+      (check :missing-branch '(18 21 3 4))
+      (funcall ensure-newline (string #\Newline))
+      (check :complete '(18 21 4 4)))))
+
 (defun run-smoke (root cache)
-  "src/utils/strings.lisp だけを計装し、既知の答えと突き合わせる。
-
-期待値 (18 21 4 4) は 2026-08-01 に SBCL 2.5.8 で、**空のキャッシュから**実測した値である。
-
-21 式のうち 3 式（defpackage, in-package, declaim）は決してカバー済みにならない。
-定義系トップレベルフォームは、そのファイルが計測プロセス内でコンパイルされる限り
-実行済みとして計上されないためである。関数本体は分岐まで完全にカバーされる。
-この差は src 全体で約 323 フォーム、全式の 1.35% にあたり、ファイル先頭に集中する。
-詳細は scripts/coverage-scope.md を見ること。
-
-**キャッシュを空にしてから計測する。** これを怠ると、前回の実行が残した fasl を
-ロードするだけになり、コンパイル経路を通らないぶん定義系フォームが実行済みとして
-計上されて (21 21 4 4) が出る。実際にそれで 3 セッションにわたり SMOKE OK が
-返り続け、検算が何も検算していなかった。"
-  (format t "~&SBCL: ~A~%" (lisp-implementation-version))
+  "src/utils/strings.lisp だけを計装し、フル計測と同じ検算を行う。"
   (clear-coverage-cache cache)
   (proclaim '(optimize sb-cover:store-coverage-data))
   (asdf:load-system :cl-mcp/src/utils/strings :force t)
   (proclaim '(optimize (sb-cover:store-coverage-data 0)))
-  (asdf:load-system :cl-mcp/tests/utils/strings-test)
-  (rove:run :cl-mcp/tests/utils/strings-test)
-  ;; SB-COVER:REPORT updates the coverage records used by COLLECT-FILE-COVERAGE.
-  (sb-cover:report (merge-pathnames "coverage/smoke/" root))
-  (let* ((file (namestring (truename (merge-pathnames "src/utils/strings.lisp" root))))
-         (expected '(18 21 4 4))
-         (actual (collect-file-coverage file)))
-    (format t "~&~%smoke: ~A~%  expected ~S~%  actual   ~S~%" file expected actual)
-    (cond ((equal actual expected)
-           (format t "~&SMOKE OK~%")
-           0)
-          (t
-           (format t "~&SMOKE FAILED~%")
-           1))))
+  (check-known-coverage root)
+  (format t "~&SMOKE OK~%")
+  0)
 
 (defun test-package-names ()
-  "全スイートのテストパッケージ名の一覧を返し、process tier のスイートをロードする。
-
-tests.lisp の test-op フックが full tier で回すのと同じ一覧である。cl-mcp/tests の
-:depends-on には quick tier しか入っていないので、それだけを回すとワーカーや
-サーバを起動するスイート（cl-mcp/tests::*process-tier-suites*）が抜け、
-pool・proxy・tcp・http などの数値が実態より大きく下がる。テストを 1 つ
-追加したときにここだけ更新し忘れる事故を防ぐため、一覧をハードコードしない。"
+  "tests.lisp の full tier と同じスイートをロードし、その名前の一覧を返す。
+:depends-on にないプロセス用スイートを含め、Coalton テストは明示指定時に加える。"
   (let ((quick (remove-if-not (lambda (dependency)
                                 (and (stringp dependency)
                                      (uiop:string-prefix-p "cl-mcp/tests/" dependency)))
                               (asdf:system-depends-on (asdf:find-system :cl-mcp/tests))))
-        (process-tier (symbol-value
-                       (uiop:find-symbol* '#:*process-tier-suites* '#:cl-mcp/tests))))
+        (process-tier (uiop:symbol-call '#:cl-mcp/tests '#:%full-process-tier-suites)))
     (dolist (suite process-tier)
       (asdf:load-system suite))
     (append quick process-tier)))
+
+(defun run-coverage-tests (suites)
+  "スイートごとに結果を照合し、後の再ロードで消える前に実行記録を保存する。"
+  (let ((snapshot nil))
+    (dolist (suite suites)
+      (multiple-value-bind (passed results) (rove:run suite)
+        (unless passed
+          (error "Rove がテストの失敗を報告した: ~A" suite))
+        ;; A nested runner used to clear the outer reporter (#524).
+        (unless (and (= 1 (length results)) (string-equal suite (rove:test-name (first results))))
+          (error "Rove の結果が不完全: ~A、実際 ~S" suite (mapcar #'rove:test-name results))))
+      ;; Reloading a FASL replaces the file's records. SB-COVER restores the
+      ;; old marks by source path, then SAVE folds in marks from live code.
+      (when snapshot (sb-cover:restore-coverage snapshot))
+      (setf snapshot (sb-cover:save-coverage)))
+    (format t "~&Rove: ~D suite~:P passed~%" (length suites))))
 
 (defun percentage (ok all)
   "OK/ALL をパーセントで返す。ALL が 0 のときは sb-cover の percent と同じく NIL。"
@@ -184,10 +191,27 @@ pool・proxy・tcp・http などの数値が実態より大きく下がる。テ
                                      :output :string))
     (error () nil)))
 
-(defun write-summary (root rows)
-  "ROWS を docs/coverage-summary.md に書き出す。"
-  (let ((path (merge-pathnames "docs/coverage-summary.md" root))
-        (total-expression-ok 0) (total-expression-all 0)
+(defun write-measurement-info (stream root suites)
+  "計測した環境とオプションの有効範囲を記録する。"
+  (let ((loaded (asdf:already-loaded-systems)))
+    (format stream "- 計測コミット: ~A~%" (or (git-commit-hash root) "不明"))
+    (format stream "- SBCL: ~A~%- ASDF: ~A~%" (lisp-implementation-version) (asdf:asdf-version))
+    (format stream "- Rove: ~A~%" (or (git-commit-hash (asdf:system-source-directory "rove"))
+                                      (asdf:component-version (asdf:find-system "rove")) "不明"))
+    (format stream "- テスト階層: full (~D スイート、追加の Coalton テスト~A)~%"
+            (length suites)
+            (if (equal (uiop:getenv "CL_MCP_TEST_COALTON") "1")
+                "あり" "なし"))
+    (format stream "- 任意システム (計測終了時の親プロセス): ~{~A~^、~}~%"
+            (loop for name in '("coalton/library" "cl-spec" "fiveam")
+                  collect (format nil "~A ~A" name
+                                  (if (member name loaded :test #'string=)
+                                      "ロード済み" "未ロード"))))
+    (format stream "- リセット時点: 計装、スイートのロード、検算の完了後、Rove 実行の直前~%")))
+
+(defun write-summary (path root rows suites)
+  "検証済みの ROWS を公開前の一時ファイル PATH に書き出す。"
+  (let ((total-expression-ok 0) (total-expression-all 0)
         (total-branch-ok 0) (total-branch-all 0))
     (dolist (row rows)
       (destructuring-bind (name expression-ok expression-all branch-ok branch-all) row
@@ -201,10 +225,7 @@ pool・proxy・tcp・http などの数値が実態より大きく下がる。テ
                                  :if-does-not-exist :create)
       (format stream "# カバレッジサマリ~%~%")
       (format stream "`scripts/coverage.ros` が生成する。手で編集しないこと。~%~%")
-      (format stream "- SBCL: ~A~%" (lisp-implementation-version))
-      (format stream "- 計測コミット: ~A~%"
-              (or (git-commit-hash root)
-                  "取得できなかった（git rev-parse --short HEAD が失敗した）"))
+      (write-measurement-info stream root suites)
       (format stream "- 計測ファイル数: ~D~%" (length rows))
       (format stream "- 式カバレッジ合計: ~D/~D (~A%)~%"
               total-expression-ok total-expression-all
@@ -212,11 +233,9 @@ pool・proxy・tcp・http などの数値が実態より大きく下がる。テ
       (format stream "- 分岐カバレッジ合計: ~D/~D (~A%)~%~%"
               total-branch-ok total-branch-all
               (format-percentage total-branch-ok total-branch-all))
-      (format stream "ワーカー子プロセス内の実行は計測できない。~
-                      この表に出ない、0% の、あるいは低い数値のファイルが未テストとは~
-                      限らない。特に `src/lisp-read-file.lisp` はテスト中盤の生 LOAD~
-                      再ロードで計装が外れる既知の計測アーティファクトがあり、実際の~
-                      テストは厚い。判断の前に `scripts/coverage-scope.md` を読むこと。~%~%")
+      (format stream "親プロセスだけを計測している。ワーカー子プロセスの実行は含まない。~
+                      テスト中の再ロードは計上される場合がある。数値の解釈は~
+                      `scripts/coverage-scope.md` を参照。~%~%")
       (format stream "| ファイル | 式 | 式% | 分岐 | 分岐% |~%")
       (format stream "|---|---|---|---|---|~%")
       (dolist (row rows)
@@ -227,11 +246,8 @@ pool・proxy・tcp・http などの数値が実態より大きく下がる。テ
                   branch-ok branch-all
                   (format-percentage branch-ok branch-all))))
       (format stream "~%## 実行済み式カウントが 0 のファイル~%~%")
-      (format stream "式ok が 0 は「一度も実行されなかった」ことを意味しない。~
-                      defpackage・in-package 等の定義系トップレベルフォームは、~
-                      そのファイルが計測プロセス内でコンパイルされる限り実行済みとして~
-                      計上されない仕様であり、以下のファイルはロード時に実際には~
-                      実行されている（詳細は `scripts/coverage-scope.md`）。~%~%")
+      (format stream "ロードと検算の後にカウンタをリセットする。初回のロード時だけに~
+                      実行された定義や、子プロセスだけで通った式はここに現れない。~%~%")
       (let ((dead (remove-if-not (lambda (row) (zerop (second row))) rows)))
         (if dead
             (dolist (row dead)
@@ -254,9 +270,13 @@ force しない** ので、src のほとんどはキャッシュ済み fasl が�
                       ;; Editor lock and backup files have no corresponding ASDF systems.
                       unless (or (uiop:string-prefix-p ".#" name)
                                  (uiop:string-suffix-p name "~"))
-                      collect (format nil "cl-mcp/src/~A"
-                                      (subseq relative 0 (- (length relative)
-                                                            (length ".lisp")))))
+                      ;; The explicit system in cl-mcp.asd owns this file. Loading
+                      ;; an inferred second copy invalidates the instrumented providers.
+                      collect (if (string= relative "extension-api.lisp")
+                                  "cl-mcp/extension-api"
+                                  (format nil "cl-mcp/src/~A"
+                                          (subseq relative 0 (- (length relative)
+                                                                (length ".lisp"))))))
                 #'string<))))
 
 (defun third-party-dependencies ()
@@ -270,11 +290,58 @@ cl-mcp.asd が :depends-on に新しい依存を追加したときに黙って d
   (remove-if (lambda (dependency) (uiop:string-prefix-p "cl-mcp" dependency))
              (asdf:system-depends-on (asdf:find-system "cl-mcp"))))
 
+(defun verified-rows (root)
+  "実際のテストでも文字列関数の全分岐を通り、カウンタが生きていることを確かめる。"
+  (let* ((rows (summary-rows root))
+         (known (find "src/utils/strings.lisp" rows :key #'first :test #'string=)))
+    ;; A reload during Rove may cover additional definition forms. The exact
+    ;; count for direct calls was checked separately before the last reset.
+    (unless (and known (<= 18 (second known) 21) (equal (cddr known) '(21 4 4)))
+      (error "テスト実行後のカバレッジが不完全: ~S" known))
+    rows))
+
+(defun install-reports (root stage)
+  "検証と出力が完了した HTML とサマリを公開する。"
+  (let ((html (merge-pathnames "coverage/html/" root))
+        (summary (merge-pathnames "docs/coverage-summary.md" root))
+        (new (merge-pathnames "html/" stage))
+        (old (merge-pathnames "previous/" stage)))
+    (when (probe-file html)
+      (sb-posix:rename html old))
+    (handler-case
+        (progn
+          (sb-posix:rename new html)
+          (sb-posix:rename (merge-pathnames "summary.md" stage) summary))
+      (error (condition)
+        (when (probe-file html)
+          (sb-posix:rename html new))
+        (when (probe-file old)
+          (sb-posix:rename old html))
+        (error condition)))))
+
+(defun generate-reports (root suites)
+  "テストが通った後に一時ディレクトリで集計し、失敗時は既存のレポートを残す。"
+  (let* ((template (merge-pathnames "coverage/.report-XXXXXX" root))
+         (stage (uiop:ensure-directory-pathname (sb-posix:mkdtemp (namestring template))))
+         (html (merge-pathnames "html/" stage)))
+    (unwind-protect
+         (progn
+           ;; Refresh counters before reading the same records for Markdown.
+           (sb-cover:report
+            html :if-matches (lambda (path)
+                               (uiop:string-prefix-p "src/" (source-relative-name path root))))
+           (unless (probe-file (merge-pathnames "cover-index.html" html))
+             (error "SB-COVER が HTML の索引を生成しなかった。"))
+           (let ((rows (verified-rows root)))
+             (write-summary (merge-pathnames "summary.md" stage) root rows suites)
+             (install-reports root stage)
+             (format t "~&サマリ: docs/coverage-summary.md~%HTML: coverage/html/cover-index.html~%~
+                        計測ファイル数: ~D~%" (length rows))))
+      (uiop:delete-directory-tree stage :validate (constantly t)))))
+
 (defun run-full (root cache)
   "src 全体を計装し、全テストスイートを回してサマリを書き出す。"
   (clear-coverage-cache cache)
-  ;; Load third-party dependencies before instrumentation. Defer cl-mcp's first
-  ;; load so SB-COVER can record the initial execution of its definitions.
   (dolist (system (third-party-dependencies))
     (asdf:load-system system))
   (let ((systems (cl-mcp-source-systems root)))
@@ -287,47 +354,25 @@ cl-mcp.asd が :depends-on に新しい依存を追加したときに黙って d
     (proclaim '(optimize (sb-cover:store-coverage-data 0))))
   ;; Load the tests without :FORCE to reuse the instrumented FASLs.
   (asdf:load-system :cl-mcp/tests)
-  ;; Rove returns NIL for test failures, and their execution still counts.
-  ;; An error escaping ROVE:RUN leaves the measurement incomplete, so keep the existing report.
-  (let ((test-run-error
-          (handler-case (progn (rove:run (test-package-names)) nil)
-            (error (condition) condition))))
-    (when test-run-error
-      (format *error-output*
-              "~&テスト実行が中断された: ~A~@
-               計測が全パッケージを終えていないため docs/coverage-summary.md は~
-               書き換えない。~%"
-              test-run-error)
-      (return-from run-full 1)))
-  (sb-cover:report (merge-pathnames "coverage/html/" root))
-  (let ((rows (summary-rows root)))
-    (when (null rows)
-      (error 'coverage-adapter-error
-             :detail "src 配下のファイルが 1 つも計測されていない"))
-    ;; Check the known coverage counts before publishing the full-run report.
-    (let* ((expected '(18 21 4 4))
-           (known-row (find "src/utils/strings.lisp" rows :key #'first :test #'string=))
-           (actual (and known-row (rest known-row))))
-      (unless (equal actual expected)
-        (format *error-output*
-                "~&既知の答えによる検算に失敗した: src/utils/strings.lisp~@
-                 expected ~S~@
-                 actual   ~S~@
-                 docs/coverage-summary.md は書き換えない。~%"
-                expected actual)
-        (return-from run-full 1)))
-    (let ((path (write-summary root rows)))
-      (format t "~&~%サマリ: ~A~%HTML:   ~A~%計測ファイル数: ~D~%"
-              path (merge-pathnames "coverage/html/cover-index.html" root)
-              (length rows))))
+  (let ((suites (test-package-names)))
+    (check-known-coverage root)
+    ;; Exclude both the initial loads and the direct self-check from the report.
+    (sb-cover:reset-coverage)
+    (run-coverage-tests suites)
+    (generate-reports root suites))
   0)
 
 (defun main (&rest argv)
-  "スクリプトのエントリポイント。ARGV に \"--smoke\" があれば run-smoke、
-なければ run-full を実行し、その終了コードでプロセスを終了する。"
+  "リポジトリのルートで検算またはフル計測を実行し、失敗した場合は非ゼロで終了する。"
   (let* ((root (repo-root))
          (cache (setup-isolated-cache root)))
-    (format t "~&repo-root: ~A~%cache:     ~A~%" root cache)
+    (format t "~&SBCL: ~A~%ASDF: ~A~%repo-root: ~A~%cache: ~A~%"
+            (lisp-implementation-version) (asdf:asdf-version) root cache)
     (uiop:quit
-     (cond ((member "--smoke" argv :test #'string=) (run-smoke root cache))
-           (t (run-full root cache))))))
+     (handler-case
+         (if (member "--smoke" argv :test #'string=)
+             (run-smoke root cache)
+             (run-full root cache))
+       (error (condition)
+         (format *error-output* "~&カバレッジ計測に失敗した: ~A~%" condition)
+         1)))))
