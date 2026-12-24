@@ -500,7 +500,8 @@ Output fields:
   `count`, and instances and structures report `slot_count`.
 - `hint` (string, only when the object is the class its symbol names or a named generic function): points at `clos-describe`, which describes the class or generic function itself; `inspect-object` shows its internal representation. The text shows it as `Hint:`
 
-The same collection fields appear in `repl-eval`'s `result_preview`. Empty
+The same collection fields appear in `repl-eval`'s `result_preview` and in
+local variable previews captured through `error` or `invoke-debugger`. Empty
 `elements` are `[]`. A complete page has `meta.truncated: false`.
 
 **Lists.** `meta.length` counts conses in a proper or dotted list. The dotted
