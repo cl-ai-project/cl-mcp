@@ -347,4 +347,4 @@
   (let* ((ir (make-ht "error" t "message" "object 42 not found"))
          (r (build-inspect-response ir)))
     (ok (eq t (gethash "isError" r)))
-    (ok (search "not found" (first-text r))))))
+    (ok (equal "object 42 not found" (first-text r))))))

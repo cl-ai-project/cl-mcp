@@ -551,8 +551,9 @@ Clearing the registry also starts a new generation.
 The registry keeps 1000 ids. The worker registers the page together, placing
 the root last so that inspecting a child leaves room to resume the page.
 Subsequent requests can evict older ids.
-A refused lookup returns `isError: true`, an explanation in `content`, and a
-machine-readable `code`. Clients on MCP 2025-06-18 or later can also read
+A refused lookup returns `isError: true` and a machine-readable `code`.
+The text in `content` starts with the same code, followed by an explanation.
+Clients on MCP 2025-06-18 or later can also read
 `structuredContent.code` and, when present, `structuredContent.reason`.
 
 | Code | Meaning | Recovery |
@@ -561,7 +562,9 @@ machine-readable `code`. Clients on MCP 2025-06-18 or later can also read
 | `OBJECT_NOT_FOUND` | The current generation has no such object. The `reason` is `unissued` for numbers beyond the allocation counter and `evicted` for older unavailable entries. | Check the exact id or obtain a fresh one. |
 | `INVALID_OBJECT_ID` | The string has an invalid spelling. | Copy the opaque string unchanged, including the numeric suffix. |
 
-An integer from an older client fails the argument check before lookup
+A negative `offset` returns `INVALID_OFFSET`. If an error occurs while
+inspecting an object after lookup, the code is `INSPECTION_FAILED`.
+An integer ID from an older client fails the argument check before lookup
 with `id must be a string`.
 
 - `max_depth` (integer, optional, default 1): levels of nested objects to expand in place; at 1 the object's own elements, entries or slots are listed and nested objects appear as `object-ref`s. `0` behaves like `1`
