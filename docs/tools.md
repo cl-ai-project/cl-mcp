@@ -1081,8 +1081,8 @@ Output fields:
   [Paths cl-mcp prints](#paths-cl-mcp-prints)).
 - `mode`: one of `lisp-collapsed`, `raw`, `text-filtered`, `lisp-snippet`,
   `text-snippet` depending on inputs and file type.
-- `meta`: includes `total_forms`/`expanded_forms` for collapsed Lisp, or
-  `total_lines` plus `truncated` flag for slices/filters.
+- `meta` includes `total_forms` and `expanded_forms` for collapsed Lisp.
+  Slices and text filters have a boolean `truncated` flag. A slice also has `total_lines`.
 
 ## `lisp-check-parens`
 Check balanced parentheses/brackets in a file slice or provided code; returns the first mismatch position.
@@ -2777,11 +2777,11 @@ construction is supported; it does not guarantee successful draws or reductions.
   - `specs_listable`, `properties_listable`, `function_specs_listable` and
     `tag_filterable` say whether this cl-spec can enumerate each half, and
     whether it can filter by tag at all — facts about the loaded revision, not
-    about what this call asked for. `filters.tag_applied` says whether the tag
-    actually narrowed this listing. False there is not
-    "this project has none" — and the matching entry in `counts` is `null`,
-    never `0`. `kind=both` lists the halves it can and reports the rest this
-    way rather than failing the whole call.
+    about what this call asked for. `filters.tag_applied` is `null` if the caller
+    supplied no `tag`. With a tag it is `true` if the filter ran and `false`
+    otherwise. In the latter case `counts.properties` is `null`. A count of `0`
+    means the search ran and found no matches. `kind=both` lists the halves it
+    can and reports the rest this way.
   - `tag` names a keyword. A tag no loaded code mentions comes back as
     `tag_resolved: "no-such-keyword"` rather than as an empty result — "nothing
     carries this tag" and "this tag does not exist here" are different answers.
