@@ -113,44 +113,85 @@ been visited. In a debugger capture every diagnostic condition must escape."
     (nreverse locals)))
 
 #+sbcl
+(defun %frame-id-omission (object)
+  "Return why OBJECT cannot have a persistent frame handle, or NIL.
+SB-DI can expose stack temporaries directly or inside a heap container.
+Walk readily accessible data without calling user accessors or following
+opaque objects into the rest of the image. Bound work even for a sparse
+hash table, heavily shared graph, cycle or deep list."
+  (let ((remaining 32768)
+        (seen (make-hash-table :test #'eq))
+        (pending nil))
+    (labels ((visit (value)
+               (when (minusp (decf remaining))
+                 (return-from %frame-id-omission :scan-limit))
+               (when (sb-ext:stack-allocated-p value)
+                 (return-from %frame-id-omission :stack))
+               (when (and (or (consp value) (arrayp value) (hash-table-p value))
+                          (not (gethash value seen)))
+                 (setf (gethash value seen) t)
+                 (push value pending))))
+      (visit object)
+      (loop while pending
+            for item = (pop pending)
+            do (etypecase item
+                 (cons
+                  (visit (car item))
+                  (visit (cdr item)))
+                 (array
+                  (let ((base (array-displacement item)))
+                    (cond (base (visit base))
+                          ((eq t (array-element-type item))
+                           (when (> (array-total-size item) remaining)
+                             (return-from %frame-id-omission :scan-limit))
+                           (dotimes (i (array-total-size item))
+                             (visit (row-major-aref item i)))))))
+                 (hash-table
+                  (when (> (hash-table-size item) remaining)
+                    (return-from %frame-id-omission :scan-limit))
+                  (maphash (lambda (key value) (visit key) (visit value)) item)))))))
+
+#+sbcl
 (defun %finish-frame-locals (frames debugger preview-max-depth preview-max-elements &key defer)
   "Reserve local handles first, then expand from the innermost frame out.
 Replace every temporary record with just the data intended for the client."
   (call-with-inspection-ids
    (lambda (allocate)
-     ;; SB-DI can return a stack cons, including SBCL's own MAP1 temporaries.
-     ;; Neither a root nor a preview may reserve it for publication after unwind.
-     (labels ((id-for (object)
-                (unless (sb-ext:stack-allocated-p object)
-                  (funcall allocate object)))
-              (preview (value)
-                (let ((depth (or preview-max-depth 1))
-                      (elements (or preview-max-elements 5)))
-                  (if debugger
-                      (generate-debugger-preview value :id-for #'id-for
-                                                       :max-depth depth :max-elements elements)
-                      (ignore-errors
-                        (generate-result-preview value :id-for #'id-for
-                                                       :max-depth depth :max-elements elements)))))
-              (finish (record)
-                (destructuring-bind (name text value expand-p) record
-                  (let ((local (list :name name :value text)))
-                    (when (inspectable-p value)
-                      (let ((id (id-for value)))
-                        (cond
-                          (id
-                           (setf (getf local :object-id) id)
-                           (when expand-p
-                             (setf (getf local :preview) (preview value))))
-                          ((sb-ext:stack-allocated-p value)
-                           (setf (getf local :object-id-omitted) :stack))
-                          (t (setf (getf local :object-id-omitted) t)))))
-                    local))))
-       (dolist (frame frames)
-         (dolist (local (getf frame :locals))
-           (id-for (third local))))
-       (dolist (frame frames)
-         (setf (getf frame :locals) (mapcar #'finish (getf frame :locals))))))
+     (let ((checked (make-hash-table :test #'eq)))
+       (labels ((id-for (object)
+                  (when (inspectable-p object)
+                    (let ((status (or (gethash object checked)
+                                      (setf (gethash object checked)
+                                            (or (%frame-id-omission object) :safe)))))
+                      (if (eq status :safe)
+                          (funcall allocate object)
+                          (values nil status)))))
+                (preview (value)
+                  (let ((depth (or preview-max-depth 1))
+                        (elements (or preview-max-elements 5)))
+                    (if debugger
+                        (generate-debugger-preview value :id-for #'id-for
+                                                        :max-depth depth :max-elements elements)
+                        (ignore-errors
+                          (generate-result-preview value :id-for #'id-for
+                                                        :max-depth depth :max-elements elements)))))
+                (finish (record)
+                  (destructuring-bind (name text value expand-p) record
+                    (let ((local (list :name name :value text)))
+                      (when (inspectable-p value)
+                        (multiple-value-bind (id reason) (id-for value)
+                          (cond
+                            (id
+                             (setf (getf local :object-id) id)
+                             (when expand-p
+                               (setf (getf local :preview) (preview value))))
+                            (t (setf (getf local :object-id-omitted) (or reason t))))))
+                      local))))
+         (dolist (frame frames)
+           (dolist (local (getf frame :locals))
+             (id-for (third local))))
+         (dolist (frame frames)
+           (setf (getf frame :locals) (mapcar #'finish (getf frame :locals)))))))
    :defer defer))
 
 #+sbcl

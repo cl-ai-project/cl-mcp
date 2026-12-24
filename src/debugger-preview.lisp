@@ -1,7 +1,7 @@
 (defpackage #:cl-mcp/src/debugger-preview
   (:use #:cl)
   (:import-from #:cl-mcp/src/object-registry #:inspectable-p #:call-with-inspection-ids)
-  (:import-from #:cl-mcp/src/utils/sanitize #:json-number-p)
+  (:import-from #:cl-mcp/src/utils/sanitize #:copy-stack-string #:json-number-p)
   (:export #:generate-debugger-preview))
 
 (in-package #:cl-mcp/src/debugger-preview)
@@ -28,6 +28,7 @@
   (let* ((printed (%print-preview object))
          (result (%table "type" (if (characterp object) "CHARACTER" (%type-name object))
                          "value" (typecase object
+                                   (string (copy-stack-string object))
                                    (symbol (symbol-name object))
                                    (character (string object))
                                    ;; A number JSON cannot carry goes as its text,

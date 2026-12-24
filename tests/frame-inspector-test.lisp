@@ -63,7 +63,8 @@
          (heap (list :live))
          (temporary (list :temporary)))
     (declare (dynamic-extent temporary))
-    (ok (sb-ext:stack-allocated-p temporary) "exercise an actual stack allocation")
+    (let ((on-stack (sb-ext:stack-allocated-p temporary)))
+      (ok on-stack "exercise an actual stack allocation"))
     (unwind-protect
          (dolist (debugger '(nil t))
            (let* ((frame (list :index 0 :function "LIFETIME"
@@ -95,6 +96,78 @@
                (ok (not (search "id limit" text))))
              (cl-mcp/src/object-registry:clear-registry)))
       (cl-mcp/src/object-registry:clear-registry))))
+
+#+sbcl
+(deftest preview-values-do-not-keep-a-stack-string
+  (let* ((text (make-string 7 :initial-element #\a))
+         (on-stack (sb-ext:stack-allocated-p text)))
+    (declare (dynamic-extent text))
+    (ok on-stack)
+    ;; Test the builders independently of frame id allocation. Rove saves
+    ;; assertion arguments, so check only the results of the live comparisons.
+    (dolist (build (list #'cl-mcp/src/inspect-core:generate-result-preview
+                         #'cl-mcp/src/debugger-preview:generate-debugger-preview))
+      (let* ((preview (funcall build (list text) :id-for (constantly "local")))
+             (child (elt (gethash "elements" preview) 0))
+             (value (gethash "value" child))
+             (same-text (equal "aaaaaaa" value))
+             (retained (sb-ext:stack-allocated-p value)))
+        (ok same-text)
+        (ok (not retained))))))
+
+#+sbcl
+(deftest heap-containers-must-not-retain-stack-children
+  (let* ((*object-registry* (make-object-registry))
+         (temporary (list :expires))
+         (text (make-string 7 :initial-element #\b))
+         (heap (list (vector (cons :key temporary))))
+         (table (make-hash-table))
+         (cycle (list :live)))
+    (declare (dynamic-extent temporary text))
+    (setf (gethash :text table) text
+          (cdr cycle) cycle)
+    (let ((stack-p (sb-ext:stack-allocated-p temporary))
+          (heap-p (not (sb-ext:stack-allocated-p heap))))
+      (ok stack-p)
+      (ok heap-p))
+    (unwind-protect
+         (dolist (debugger '(nil t))
+           (dolist (expand '(nil t))
+             (let* ((frame (list :locals (list (list "PARENT" "parent" heap expand)
+                                               (list "TABLE" "table" table expand)
+                                               (list "CYCLE" "cycle" cycle expand))))
+                    (publish (nth-value 1 (cl-mcp/src/frame-inspector::%finish-frame-locals
+                                           (list frame) debugger 2 3 :defer t)))
+                    (locals (getf frame :locals)))
+               (ok (funcall publish))
+               (dolist (local (subseq locals 0 2))
+                 (ok (eq :stack (getf local :object-id-omitted)))
+                 (ok (null (getf local :object-id)))
+                 (ok (null (getf local :preview))))
+               (ok (= 1 (registry-count)))
+               (ok (eq cycle (lookup-object (getf (third locals) :object-id))))
+               (cl-mcp/src/object-registry:clear-registry))))
+      (clrhash table)
+      (setf (car heap) nil)
+      (cl-mcp/src/object-registry:clear-registry))))
+
+#+sbcl
+(deftest frame-lifetime-check-bounds-work-and-skips-unboxed-data
+  (let* ((*object-registry* (make-object-registry))
+         (large (make-array 100000 :initial-element nil))
+         (bytes (make-array 100000 :element-type '(unsigned-byte 8) :initial-element 1))
+         (frame (list :locals (list (list "LARGE" "#(...)" large nil)
+                                    (list "BYTES" "#(...)" bytes nil))))
+         (frames (list frame)))
+    (cl-mcp/src/frame-inspector::%finish-frame-locals frames t 1 5)
+    (let ((locals (getf frame :locals)))
+      (ok (eq :scan-limit (getf (first locals) :object-id-omitted)))
+      (ok (null (getf (first locals) :object-id)))
+      (ok (eq bytes (lookup-object (getf (second locals) :object-id))))
+      (let* ((context (list :condition-type "ERROR" :message "test" :frames frames))
+             (response (build-eval-response "" nil "" "" context))
+             (text (gethash "text" (aref (gethash "content" response) 0))))
+        (ok (search "lifetime check limit" text))))))
 
 #+sbcl
 (defclass diagnostic-preview-printer () ())

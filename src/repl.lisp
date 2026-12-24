@@ -101,8 +101,9 @@ When an error occurs, 'error_context' includes stack frames with local variables
 and the backtrace in the content text lists each displayed frame's locals as
 NAME = VALUE beneath it.
 Non-primitive locals can include 'object_id' for drill-down via 'inspect-object',
-shown on the same line. A stack-allocated local keeps its text with
-'object_id_omitted' because its storage expires when the stack unwinds.
+shown on the same line. A local with stack-allocated data keeps its text with
+'object_id_omitted' because the data expires at unwind. The same flag marks
+a container too large for the bounded lifetime check.
 Set 'locals_preview_frames' > 0 to auto-expand local variable previews in top N frames,
 providing immediate insight without extra inspect-object calls during debugging: a
 non-primitive local in one of those frames has its entries, elements or slots

@@ -466,9 +466,16 @@ Output fields:
   bound a structure's depth and width but not a string, so one large local would otherwise spend
   the whole `max_output_length` budget and drop the frames below it.
 
-A stack-allocated local is valid only while its frame is live. The diagnostic
-keeps its printed value and marks a non-primitive one with `object_id_omitted: true`.
-It gets neither an `object_id` nor a preview. Other locals remain inspectable.
+A stack-allocated local is valid only while its frame is live. The same risk
+applies to a heap container holding a stack temporary. Before assigning an ID,
+the diagnostic checks the object, conses, boxed array elements, displaced array
+storage and hash keys and values. It follows at most 32,768 values per candidate
+and also bounds hash table capacity. It does not invoke accessors to walk opaque
+objects such as instances and closures.
+
+When it finds stack storage or reaches that limit, the diagnostic keeps the
+printed value, sets `object_id_omitted: true` and gives the reason in the text.
+The local gets neither an `object_id` nor a preview.
 
 All frames in one error response share the 1000-id limit. The worker reserves
 ids for the non-primitive locals first, then expands previews from the

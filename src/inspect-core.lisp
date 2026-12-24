@@ -12,6 +12,7 @@
   (:import-from #:cl-mcp/src/utils/printing
                 #:safe-prin1)
   (:import-from #:cl-mcp/src/utils/sanitize
+                #:copy-stack-string
                 #:json-number-p)
   (:import-from #:cl-mcp/src/tools/helpers
                 #:make-ht)
@@ -43,7 +44,7 @@ range, or anything that is not a number, string, character or symbol."
     (flet ((repr (value type)
              (make-ht "value" value "type" type "printed" printed)))
       (typecase object
-        (string (repr object (%type-name object)))
+        (string (repr (copy-stack-string object) (%type-name object)))
         (number (repr (if (json-number-p object) object printed) (%type-name object)))
         (character (repr (string object) "CHARACTER"))
         (symbol

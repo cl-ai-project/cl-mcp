@@ -16,6 +16,7 @@
            #:encode-json-text
            #:encode-json-line
            #:json-encoding-error
+           #:copy-stack-string
            #:json-number-p))
 
 (in-package #:cl-mcp/src/utils/sanitize)
@@ -389,6 +390,11 @@ first such character is copied whole and only the rest is gone through."
                          ((and (< code #x20) (/= code 9) (/= code 10) (/= code 13))
                           (write-json-control-escape code out))
                          (t (write-char char out))))))))
+
+(defun copy-stack-string (string)
+  "Return STRING for a JSON value, copying it if its storage ends at unwind.
+Frame previews can outlive a dynamic-extent string reached through a heap local."
+  (if (sb-ext:stack-allocated-p string) (copy-seq string) string))
 
 (defun json-number-p (object)
   "True when OBJECT is a number yason writes as a JSON number: an integer, a
