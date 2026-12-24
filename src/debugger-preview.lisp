@@ -73,7 +73,9 @@ It depends only on the registry, not on the ordinary inspector's tool graph."
     (labels
         ((handle (value)
            (or (gethash value seen)
-               (let ((id (funcall id-for value)))
+               (multiple-value-bind (id withheld) (funcall id-for value)
+                 (when (and (null id) withheld)
+                   (return-from handle nil))
                  ;; Do not intercept any conditions in the diagnostic path.
                  ;; A local already has a reserved root. Leave its expansion
                  ;; to inspect-object if the remaining budget cannot fit it.
@@ -85,13 +87,17 @@ It depends only on the registry, not on the ordinary inspector's tool graph."
                                               (%table "id" root "offset" 0 "max_depth" 1
                                                       "max_elements" max-elements))))))
                  (setf (gethash value seen) id))))
+         (summary (value)
+           (%table "kind" "object-ref" "summary" (%print-preview value) "type" (%type-name value)))
          (reference (value &optional circular-p)
            (let ((id (handle value)))
-             (if circular-p
-                 (%table "kind" "circular-ref" "ref_id" id
-                         "summary" (format nil "<circular to #~A>" id))
-                 (%table "kind" "object-ref" "id" id
-                         "summary" (%print-preview value) "type" (%type-name value)))))
+             (cond ((null id) (summary value))
+                   (circular-p
+                    (%table "kind" "circular-ref" "ref_id" id
+                            "summary" (format nil "<circular to #~A>" id)))
+                   (t (let ((node (summary value)))
+                        (setf (gethash "id" node) id)
+                        node)))))
          (child (value depth)
            (cond
              ((not (inspectable-p value)) (%primitive value))
@@ -169,6 +175,8 @@ It depends only on the registry, not on the ordinary inspector's tool graph."
                      "slots" (nreverse slots) "meta" (%table "slot_count" (length slots)))))
          (expand (value depth)
            (let ((id (handle value)))
+             (when (and (null id) (plusp depth))
+               (return-from expand (summary value)))
              (setf (gethash value active) t)
              (unwind-protect
                   (let ((result
@@ -181,7 +189,7 @@ It depends only on the registry, not on the ordinary inspector's tool graph."
                             ((typep value 'standard-object) (instance-preview value depth nil))
                             (t (%table "kind" "other" "summary" (%print-preview value)
                                        "type" (%type-name value))))))
-                    (setf (gethash "id" result) id)
+                    (when id (setf (gethash "id" result) id))
                     result)
                (remhash value active)))))
       (expand object 0))))

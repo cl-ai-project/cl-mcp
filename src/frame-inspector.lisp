@@ -166,26 +166,32 @@ Replace every temporary record with just the data intended for the client."
                       (if (eq status :safe)
                           (funcall allocate object)
                           (values nil status)))))
-                (preview (value)
+                (snapshot (object)
+                  ;; No descendant may offer a continuation through a dead parent.
+                  (declare (ignore object))
+                  (values nil :snapshot))
+                (preview (value allocator)
                   (let ((depth (or preview-max-depth 1))
                         (elements (or preview-max-elements 5)))
                     (if debugger
-                        (generate-debugger-preview value :id-for #'id-for
+                        (generate-debugger-preview value :id-for allocator
                                                         :max-depth depth :max-elements elements)
                         (ignore-errors
-                          (generate-result-preview value :id-for #'id-for
+                          (generate-result-preview value :id-for allocator
                                                         :max-depth depth :max-elements elements)))))
                 (finish (record)
                   (destructuring-bind (name text value expand-p) record
                     (let ((local (list :name name :value text)))
                       (when (inspectable-p value)
                         (multiple-value-bind (id reason) (id-for value)
-                          (cond
-                            (id
-                             (setf (getf local :object-id) id)
-                             (when expand-p
-                               (setf (getf local :preview) (preview value))))
-                            (t (setf (getf local :object-id-omitted) (or reason t))))))
+                          (if id
+                              (setf (getf local :object-id) id)
+                              (setf (getf local :object-id-omitted) (or reason t)))
+                          (when expand-p
+                            (cond
+                              (id (setf (getf local :preview) (preview value #'id-for)))
+                              ((and (eq reason :stack) (not (sb-ext:stack-allocated-p value)))
+                               (setf (getf local :preview) (preview value #'snapshot)))))))
                       local))))
          (dolist (frame frames)
            (dolist (local (getf frame :locals))

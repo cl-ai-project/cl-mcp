@@ -475,7 +475,9 @@ objects such as instances and closures.
 
 When it finds stack storage or reaches that limit, the diagnostic keeps the
 printed value, sets `object_id_omitted: true` and gives the reason in the text.
-The local gets neither an `object_id` nor a preview.
+A heap container holding stack data can still show its immediate preview rows.
+These snapshots contain no IDs or continuation links. A local itself on the
+stack, or a container past the lifetime check limit, gets no preview.
 
 All frames in one error response share the 1000-id limit. The worker reserves
 ids for the non-primitive locals first, then expands previews from the
