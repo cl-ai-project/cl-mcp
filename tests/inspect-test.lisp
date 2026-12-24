@@ -16,7 +16,10 @@
                 #:inspect-object-by-id
                 #:generate-result-preview)
   (:import-from #:cl-mcp/src/tools/response-builders
-                #:build-inspect-response)
+                #:build-eval-response #:build-inspect-response)
+  (:import-from #:cl-mcp/specs/spec-response-fixtures
+                #:response-json #:parse-response #:json-at #:json-array-p
+                #:json-true-p #:json-false-p #:json-text)
   (:import-from #:cl-mcp/src/tools/registry
                 #:get-tool-handler)
   (:import-from #:cl-mcp/src/state
@@ -554,17 +557,170 @@
 
 ;;; Test circular reference detection
 
+(defun inspection-responses (object limit)
+  "Read back both JSON responses, keeping false, null and empty arrays distinct."
+  (let* ((*object-registry* (make-object-registry))
+         (reply (build-eval-response "value" object "" "" nil
+                                     :include-result-preview t :preview-max-elements limit))
+         (evaluation (parse-response (response-json reply)))
+         (id (json-at evaluation "result_object_id"))
+         (inspection (inspect-object-by-id id :max-elements limit)))
+    (list (json-at evaluation "result_preview")
+          (parse-response (response-json (build-inspect-response inspection))))))
+
+(defun check-list-responses (object size limit &key cycle-start dotted)
+  "Check both views of SIZE conses. A repeat at the limit is already known."
+  (let ((clipped (< limit size)))
+    (dolist (node (inspection-responses object limit))
+      (let ((meta (json-at node "meta"))
+            (rows (json-at node "elements")))
+        (ok (json-array-p rows))
+        (ok (eql (cond (clipped limit) (dotted (1+ size)) (t size)) (length rows)))
+        (ok (if clipped
+                (json-true-p (json-at meta "truncated"))
+                (json-false-p (json-at meta "truncated"))))
+        (ok (equal (cond (clipped (format nil ">~D" limit))
+                         (cycle-start "circular")
+                         (t size))
+                   (json-at meta "length")))
+        (if (and cycle-start (not clipped))
+            (progn
+              (ok (eql cycle-start (json-at meta "cycle_start")))
+              (ok (eql (- size cycle-start) (json-at meta "cycle_length"))))
+            (progn
+              (ok (not (nth-value 1 (json-at meta "cycle_start"))))
+              (ok (not (nth-value 1 (json-at meta "cycle_length"))))))
+        (when (and dotted (not clipped))
+          (ok (equal "dotted-tail" (json-at (aref rows size) "kind")))
+          (ok (eql 43 (json-at (aref rows size) "value" "value"))))))))
+
+(deftest list-termination-in-both-responses
+  (let ((one (list 41))
+        (two (list 41 42))
+        (three (list 41 42 43)))
+    (setf (cdr one) one (cddr two) two (cdddr three) (cdr three))
+    (dolist (limit '(0 1 2 50))
+      (check-list-responses (list 41 42) 2 limit)
+      (check-list-responses (list* 41 42 43) 2 limit :dotted t)
+      (check-list-responses one 1 limit :cycle-start 0)
+      (check-list-responses two 2 limit :cycle-start 0)
+      (check-list-responses three 3 limit :cycle-start 1))))
+
+(deftest cycle-indices-are-absolute-across-pages
+  (let* ((*object-registry* (make-object-registry))
+         (list (list 41 42 43))
+         (id (register-object list)))
+    (setf (cdddr list) (cdr list))
+    (dolist (offset '(1 2 99))
+      (let* ((page (inspect-object-by-id id :offset offset :max-elements 2))
+             (text (cl-mcp/src/inspect:format-inspect-elements page)))
+        (ok (eql 1 (json-at page "meta" "cycle_start")))
+        (ok (eql 2 (json-at page "meta" "cycle_length")))
+        (ok (eql (max 0 (- 3 offset)) (length (json-at page "elements"))))
+        (ok (search "CDR of [2] points to [1]" text))
+        (ok (not (search "truncated" text)))))))
+
+(deftest vector-capacity-and-active-length-in-both-responses
+  (dolist (pointer '(0 2 9 nil))
+    (let* ((vector (make-array 9 :initial-element :unused :fill-pointer pointer))
+           (active (length vector)))
+      (fill vector 42)
+      (dolist (limit '(0 1 50))
+        (destructuring-bind (preview inspection) (inspection-responses vector limit)
+          (dolist (node (list preview inspection))
+            (let ((rows (json-at node "elements"))
+                  (meta (json-at node "meta")))
+              (ok (equalp #(9) (json-at node "dimensions")))
+              (ok (eql 9 (json-at meta "total_elements")))
+              (ok (eql pointer (json-at meta "active_length")))
+              (ok (if (< limit active)
+                      (json-true-p (json-at meta "truncated"))
+                      (json-false-p (json-at meta "truncated"))))
+              (ok (json-array-p rows))
+              (ok (eql (min active limit) (length rows)))
+              (ok (every (lambda (row) (eql 42 (json-at row "value"))) rows))))
+          (let ((text (json-text inspection)))
+            (when pointer
+              (ok (search (format nil "Active length ~D, capacity 9" pointer) text)))
+            (ok (not (search "UNUSED" text :test #'char-equal)))
+            (ok (eq (< limit active) (not (null (search "truncated" text)))))))))))
+
+(deftest array-storage-and-page-boundaries
+  (dolist (node (inspection-responses (make-array nil :initial-element 42) 1))
+    (ok (equalp #() (json-at node "dimensions")))
+    (ok (eql 1 (json-at node "meta" "total_elements")))
+    (ok (eql 42 (json-at (aref (json-at node "elements") 0) "value"))))
+  (let* ((*object-registry* (make-object-registry))
+         (vector (make-array 9 :fill-pointer 2 :initial-element :unused))
+         (id (register-object vector)))
+    (fill vector 42)
+    (dolist (offset '(1 2 8))
+      (let* ((raw (inspect-object-by-id id :offset offset :max-elements 1))
+             (page (parse-response (response-json (build-inspect-response raw)))))
+        (ok (eql 2 (json-at page "meta" "active_length")))
+        (ok (json-false-p (json-at page "meta" "truncated")))
+        (ok (json-array-p (json-at page "elements")))
+        (ok (eql (if (= offset 1) 1 0) (length (json-at page "elements"))))
+        (ok (not (search "UNUSED" (json-text page) :test #'char-equal)))))))
+
+(deftest inspection-json-keeps-lisp-booleans-and-empty-lists
+  (let* ((*object-registry* (make-object-registry))
+         (empty (make-array 9 :fill-pointer 0))
+         (table (make-hash-table))
+         (obj (list (make-test-point :x table) (cons 1 empty))))
+    (setf (gethash :a table) (make-array 0))
+    (let* ((raw (inspect-object-by-id (register-object obj) :max-depth 5))
+           (response (build-inspect-response raw))
+           (json (parse-response (response-json response)))
+           (children (json-at json "elements"))
+           (slot (aref (json-at (aref children 0) "slots") 0))
+           (entry (aref (json-at slot "value" "entries") 0))
+           (tail (aref (json-at (aref children 1) "elements") 1)))
+      (ok (json-false-p (json-at json "meta" "truncated")))
+      (dolist (node (list (json-at entry "value") (json-at tail "value")))
+        (ok (json-false-p (json-at node "meta" "truncated")))
+        (ok (equalp #() (json-at node "elements"))))
+      (ok (equal '(nil t) (multiple-value-list (json-at raw "meta" "truncated"))))
+      (let ((array (json-at (second (json-at (second (json-at raw "elements")) "elements"))
+                            "value")))
+        (ok (equal '(nil t) (multiple-value-list (json-at array "elements"))))
+        (ok (equal '(nil t) (multiple-value-list (json-at array "meta" "truncated"))))))))
+
+(deftest child-references-are-independent-of-tail-cycles
+  (let* ((child (list 42))
+         (shared (list child child))
+         (self (list nil)))
+    (setf (car self) self)
+    (dolist (limit '(0 1 50))
+      (dolist (node (inspection-responses shared limit))
+        (let ((rows (json-at node "elements")))
+          (ok (json-array-p rows))
+          (ok (not (json-at node "meta" "cycle_start")))
+          (ok (every (lambda (row) (equal "object-ref" (json-at row "kind"))) rows))
+          (when (> limit 1)
+            (ok (stringp (json-at (aref rows 0) "id")))
+            (ok (equal (json-at (aref rows 0) "id") (json-at (aref rows 1) "id"))))))
+      (dolist (node (inspection-responses self limit))
+        (ok (not (json-at node "meta" "cycle_start")))
+        (when (plusp limit)
+          (let ((row (aref (json-at node "elements") 0)))
+            (ok (equal "circular-ref" (json-at row "kind")))
+            (ok (equal (json-at node "id") (json-at row "ref_id")))))))))
+
 (deftest inspect-circular-reference
-  (testing "circular references are detected"
-    (with-fresh-registry
-     (lambda ()
-       (let ((obj (list 1 2 3)))
-         ;; Create circular reference
-         (setf (cdr (last obj)) obj)
-         (let* ((id (register-object obj))
-                (result (inspect-object-by-id id :max-elements 10)))
-           ;; Should complete without infinite loop
-           (ok (string= "list" (ht-get result "kind")))))))))
+  (with-fresh-registry
+   (lambda ()
+     (let ((obj (list 1 2 3)))
+       (setf (cdr (last obj)) obj)
+       (let* ((id (register-object obj))
+              (result (inspect-object-by-id id :max-elements 10))
+              (meta (ht-get result "meta")))
+         (ok (equal "list" (ht-get result "kind")))
+         (ok (eql 3 (length (ht-get result "elements"))))
+         (ok (equal "circular" (ht-get meta "length")))
+         (ok (eql 0 (ht-get meta "cycle_start")))
+         (ok (eql 3 (ht-get meta "cycle_length")))
+         (ok (equal '(nil t) (multiple-value-list (ht-get meta "truncated")))))))))
 
 ;;; Test max_depth behavior
 

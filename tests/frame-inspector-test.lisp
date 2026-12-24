@@ -191,6 +191,36 @@
             (ok (equal (gethash "id" preview) (gethash "ref_id" self)))))))))
 
 #+sbcl
+(deftest debugger-and-ordinary-locals-share-collection-metadata
+  (let ((*object-registry* (make-object-registry)))
+    (flet ((preview (object ordinary-p)
+             (let* ((context (capture-preview-local object #'error ordinary-p))
+                    (locals (getf (first (getf context :frames)) :locals))
+                    (local (find "OBJECT" locals
+                                 :key (lambda (item) (getf item :name)) :test #'equal)))
+               (getf local :preview))))
+      ;; Capture five rows. Cover a repeat before, at and beyond the limit.
+      (let ((one (list 1))
+            (three (list 1 2 3))
+            (five (list 1 2 3 4 5))
+            (six (list 1 2 3 4 5 6)))
+        (setf (cdr one) one
+              (cdddr three) (cdr three)
+              (cdr (last five)) (cdr five)
+              (cdr (last six)) six)
+        (dolist (object (list one three five six (list* 1 2 3)
+                              (make-array 9 :initial-element 1 :fill-pointer 0)
+                              (make-array 9 :initial-element 1 :fill-pointer 2)
+                              (make-array 9 :initial-element 1 :fill-pointer 9)
+                              (make-array 9 :initial-element 1)))
+          (let ((ordinary (preview object t))
+                (debugger (preview object nil)))
+            (ok (and (hash-table-p ordinary) (hash-table-p debugger)))
+            (when (and ordinary debugger)
+              (dolist (key '("meta" "dimensions" "elements"))
+                (ok (equalp (gethash key ordinary) (gethash key debugger)))))))))))
+
+#+sbcl
 (defun capture-wide-locals (debugger-p n)
   (declare (optimize (debug 3) (speed 0)))
   (let ((a (coerce (loop for i below 300 collect (list i n :a)) 'vector))
