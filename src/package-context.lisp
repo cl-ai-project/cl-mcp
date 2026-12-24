@@ -752,13 +752,35 @@ and root directory."
         when pkg
           collect (package-name pkg)))
 
-(defun %shadow-declared-names (spec package)
-  "Honor explicit shadows in the temporary PACKAGE before reading its body."
+(defun %shadowing-symbol (name source created)
+  "Find NAME in SOURCE, filling it in only for a stub this read created.
+The second value distinguishes a missing name from the symbol NIL."
+  (multiple-value-bind (symbol status) (when source (find-symbol name source))
+    (cond (status (values symbol t))
+          ((member source created)
+           (let ((new (make-symbol name)))
+             (import new source)
+             (values new t)))
+          (t (values nil nil)))))
+
+(defun %shadow-declared-names (spec package created)
+  "Apply explicit shadows before :USE. A missing real import stays local."
   (dolist (option (cddr (package-spec-source-form spec)))
-    (when (and (consp option) (eq (first option) :shadow))
-      (dolist (name (rest option))
-        (when (typep name '(or symbol string character))
-          (shadow (string name) package))))))
+    (when (consp option)
+      (multiple-value-bind (items source)
+          (case (first option)
+            (:shadow (rest option))
+            (:shadowing-import-from
+             (when (consp (cdr option))
+               (let ((name (%designator-name (second option))))
+                 (values (cddr option) (and name (find-package name)))))))
+        (loop for (item) on items
+              when (typep item '(or symbol string character))
+                do (multiple-value-bind (symbol found)
+                       (%shadowing-symbol (string item) source created)
+                     (if found
+                         (shadowing-import (list symbol) package)
+                         (shadow (string item) package))))))))
 
 (defun %call-with-synthesized-package (spec thunk)
   "Read under SPEC, undoing temporary packages even if setup itself fails."
@@ -768,24 +790,23 @@ and root directory."
                (push pkg created)
                pkg)))
       (unwind-protect
-           (let ((targets
-                   (loop for (nickname . name) in (package-spec-local-nicknames spec)
-                         collect (cons nickname (or (find-package name) (create name)))))
-                 (root (create (package-spec-name spec) (package-spec-nicknames spec))))
-             ;; DEFPACKAGE shadows before applying :USE, including for real providers.
-             (%shadow-declared-names spec root)
-             (use-package (%safe-use-list (package-spec-use spec)) root)
+           ;; A local nickname can refer to the consumer itself, even via a nickname.
+           (let ((root (create (package-spec-name spec) (package-spec-nicknames spec))))
              #+sbcl
-             (dolist (entry targets)
-               (sb-ext:add-package-local-nickname (car entry) (cdr entry) root))
+             (loop for (nickname . name) in (package-spec-local-nicknames spec)
+                   for target = (or (find-package name) (create name))
+                   do (sb-ext:add-package-local-nickname nickname target root))
              #-sbcl
-             (when targets
+             (when (package-spec-local-nicknames spec)
                (error "Package-local nickname synthesis requires SBCL"))
+             ;; DEFPACKAGE shadows before applying :USE, including for real providers.
+             (%shadow-declared-names spec root created)
+             (use-package (%safe-use-list (package-spec-use spec)) root)
              (let ((*package* root))
                (call-with-managed-packages created thunk)))
         ;; Delete the consumer before its providers. Record its symbols while
         ;; they still have homes so display code can distinguish uninterned ones.
-        (dolist (pkg created)
+        (dolist (pkg (reverse created))
           (when (package-name pkg)
             (ignore-errors (record-homeless-on-teardown pkg))
             (ignore-errors (delete-package pkg))))))))

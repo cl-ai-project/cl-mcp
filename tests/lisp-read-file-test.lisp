@@ -773,6 +773,32 @@ shapes issue #322 found invisible to name-based reading.")
           (ok (search "(defmethod resize :after ((s shape) factor) ...)" content))
           (ok (search "(defmethod resize :around ((s shape) factor) ...)" content)))))))
 
+(deftest collapsed-shadowed-definers-keep-signatures
+  (with-temp-lisp-file "tests/tmp/lisp-read-shadowed-definers.lisp"
+      "(defpackage #:cl-mcp-528-definers
+  (:use #:cl) (:shadow #:defun #:defmethod #:defclass #:defstruct))
+(in-package #:cl-mcp-528-definers)
+(defun target (a b) \"A function.\" (list a b))
+(defclass thing (base) ())
+(defmethod act :before ((x thing) (y integer)) \"A method.\" (list x y))
+(defstruct pair \"A pair.\" left right)"
+    (lambda (path)
+      (flet ((check ()
+               (let ((view (gethash "content" (lisp-read-file path))))
+                 (ok (search "(defun target (a b) ... ;; A function.)" view))
+                 (ok (search "(defclass thing (base) ...)" view))
+                 (ok (search "(defmethod act :before ((x thing) (y integer)) ... ;; A method.)"
+                             view))
+                 (ok (search "(defstruct pair left ... ;; A pair.)" view)))))
+        (check)
+        (ok (not (find-package "CL-MCP-528-DEFINERS")))
+        (let ((package (make-package "CL-MCP-528-DEFINERS" :use '(:cl))))
+          (unwind-protect
+               (progn
+                 (shadow '("DEFUN" "DEFMETHOD" "DEFCLASS" "DEFSTRUCT") package)
+                 (check))
+            (delete-package package)))))))
+
 (deftest lisp-read-file-discovers-separate-package-definition-for-local-nicknames
   (testing "collapsed read works when package local nicknames are defined in another source file"
     (let* ((pkg-name "CL-MCP-TMP-LN-READ-USER")

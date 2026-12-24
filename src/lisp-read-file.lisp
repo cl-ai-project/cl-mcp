@@ -450,12 +450,12 @@ that is the last form is the value returned (CLHS 3.4.11)."
         when (and (stringp form) rest)
           return form))
 
-(defun %definition-docstring (form)
+(defun %definition-docstring (form kind)
   "Return the docstring of FORM, a definition %COLLAPSE-DEF-FORM summarizes,
 from the position its definer gives one, or NIL.  The first string after the
 name is not it: that is a variable's value when the value is a string, and the
 only form of a function that returns one."
-  (case (car form)
+  (case kind
     ((defvar defparameter defconstant)
      (let ((doc (fourth form))) (and (stringp doc) doc)))
     ((defstruct)
@@ -479,8 +479,9 @@ whole at an unbounded right margin took seconds per read.")
   "*PRINT-LEVEL* for a variable's value in its collapsed signature, for the
 same reason as *VARIABLE-VALUE-PRINT-LENGTH*.")
 
-(defun %collapse-def-form (form)
+(defun %collapse-def-form (form &optional (kind (car form)))
   "Collapse a definition form to a signature line.
+KIND selects the CL syntax. Print the actual head, which may shadow it.
 For defmethod, includes qualifiers like :before, :after, :around.
 Uses *SIGNATURE-PPRINT-DISPATCH* so homeless-due-to-teardown symbols
 print without a spurious `#:' prefix while genuinely uninterned
@@ -501,14 +502,14 @@ qualifiers and the docstring are found by walking its spine."
          (*print-pprint-dispatch* *signature-pprint-dispatch*)
          (head (car form))
          (name (second form))
-         (variable-p (member head '(defvar defparameter defconstant)))
+         (variable-p (member kind '(defvar defparameter defconstant)))
          (qualifiers
-           (when (eq head 'defmethod)
+           (when (eq kind 'defmethod)
              (loop for part in (cddr form)
                    while (and part (symbolp part))
                    collect part)))
          (args
-           (case head
+           (case kind
              ((defmethod) (or (find-if #'listp (cddr form)) (third form)))
              ;; A defstruct has no lambda list: its docstring, when it has
              ;; one, is shown as the docstring, and its first slot here.
@@ -532,7 +533,7 @@ qualifiers and the docstring are found by walking its spine."
                       (> (length text) *variable-value-max-chars*))
                  (string-right-trim " " (subseq text 0 *variable-value-max-chars*))
                  text)))
-         (doc (%truncate-doc (%definition-docstring form)))
+         (doc (%truncate-doc (%definition-docstring form kind)))
          ;; Use ~S to preserve colon for keyword qualifiers
          (qual-str (when qualifiers (format nil "~{~(~S~)~^ ~}" qualifiers))))
     (let ((*print-circle* (circular-p name)))
@@ -715,6 +716,12 @@ printed form so that content_pattern keeps matching structure rather than
 whitespace."
   (let* ((form (cst-node-value node))
          (head (and (consp form) (car form)))
+         ;; A package may shadow a defining macro. Select the display convention
+         ;; by name, just as %DEFINITION-NAMES does. Keep the CST untouched.
+         (signature-head (and (symbolp head)
+                              (find head '(defun defmacro defvar defparameter defconstant
+                                           defclass defstruct defgeneric defmethod)
+                                    :test #'string=)))
          (names (%definition-names form))
          (full-string nil)
          (name-match (and name-scanner
@@ -737,12 +744,9 @@ whitespace."
                     ;; %COLLAPSE-DEF-FORM walks the form's spine, so a dotted
                     ;; (defun . foo) or a circular (defmethod m . #1=(:a . #1#))
                     ;; is summarized below instead.
-                    ((and (member head '(defun defmacro defvar defparameter defconstant
-                                          defclass defstruct defgeneric defmethod))
-                          (consp (cdr form))
-                          (ignore-errors (list-length form)))
+                    ((and signature-head (consp (cdr form)) (ignore-errors (list-length form)))
                      (format nil "~VD: ~@[~A ~]~A" line-width start-line prefix
-                             (%collapse-def-form form)))
+                             (%collapse-def-form form signature-head)))
                     ((eq head 'in-package)
                      (%form->string form))
                     ;; Any other definition is named, as name_pattern sees it.
