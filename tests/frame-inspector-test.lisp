@@ -58,6 +58,45 @@
               "the report's ERROR reaches the caller's handler-bind exit"))))))
 
 #+sbcl
+(deftest stack-locals-have-text-but-no-persistent-handles
+  (let* ((*object-registry* (make-object-registry))
+         (heap (list :live))
+         (temporary (list :temporary)))
+    (declare (dynamic-extent temporary))
+    (ok (sb-ext:stack-allocated-p temporary) "exercise an actual stack allocation")
+    (unwind-protect
+         (dolist (debugger '(nil t))
+           (let* ((frame (list :index 0 :function "LIFETIME"
+                               :locals (list (list "DX" "(:TEMPORARY)" temporary t)
+                                             (list "HEAP" "(:LIVE)" heap t))))
+                  (frames (list frame))
+                  (publish (nth-value 1 (cl-mcp/src/frame-inspector::%finish-frame-locals
+                                         frames debugger 2 3 :defer t)))
+                  (local (first (getf frame :locals)))
+                  (other (second (getf frame :locals))))
+             (ok (funcall publish))
+             (ok (equal "(:TEMPORARY)" (getf local :value)))
+             (ok (eq :stack (getf local :object-id-omitted)))
+             (ok (null (getf local :object-id)))
+             (ok (null (getf local :preview)))
+             (ok (eq heap (lookup-object (getf other :object-id))))
+             (ok (getf other :preview))
+             (ok (= 1 (registry-count)))
+             (let* ((context (list :condition-type "ERROR" :message "test" :frames frames))
+                    (response (build-eval-response "" nil "" "" context))
+                    (report (gethash "error_context" response))
+                    (top (aref (gethash "frames" report) 0))
+                    (dx (aref (gethash "locals" top) 0))
+                    (text (gethash "text" (aref (gethash "content" response) 0))))
+               (ok (gethash "object_id_omitted" dx))
+               (ok (not (nth-value 1 (gethash "object_id" dx))))
+               (ok (not (nth-value 1 (gethash "preview" dx))))
+               (ok (search "stack-allocated" text))
+               (ok (not (search "id limit" text))))
+             (cl-mcp/src/object-registry:clear-registry)))
+      (cl-mcp/src/object-registry:clear-registry))))
+
+#+sbcl
 (defclass diagnostic-preview-printer () ())
 
 #+sbcl

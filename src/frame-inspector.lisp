@@ -117,31 +117,38 @@ been visited. In a debugger capture every diagnostic condition must escape."
   "Reserve local handles first, then expand from the innermost frame out.
 Replace every temporary record with just the data intended for the client."
   (call-with-inspection-ids
-   (lambda (id-for)
-     (dolist (frame frames)
-       (dolist (local (getf frame :locals))
-         (funcall id-for (third local))))
-     (labels ((preview (value)
+   (lambda (allocate)
+     ;; SB-DI can return a stack cons, including SBCL's own MAP1 temporaries.
+     ;; Neither a root nor a preview may reserve it for publication after unwind.
+     (labels ((id-for (object)
+                (unless (sb-ext:stack-allocated-p object)
+                  (funcall allocate object)))
+              (preview (value)
                 (let ((depth (or preview-max-depth 1))
                       (elements (or preview-max-elements 5)))
                   (if debugger
-                      (generate-debugger-preview value :id-for id-for
+                      (generate-debugger-preview value :id-for #'id-for
                                                        :max-depth depth :max-elements elements)
                       (ignore-errors
-                        (generate-result-preview value :id-for id-for
+                        (generate-result-preview value :id-for #'id-for
                                                        :max-depth depth :max-elements elements)))))
               (finish (record)
                 (destructuring-bind (name text value expand-p) record
                   (let ((local (list :name name :value text)))
                     (when (inspectable-p value)
-                      (let ((id (funcall id-for value)))
+                      (let ((id (id-for value)))
                         (cond
                           (id
                            (setf (getf local :object-id) id)
                            (when expand-p
                              (setf (getf local :preview) (preview value))))
+                          ((sb-ext:stack-allocated-p value)
+                           (setf (getf local :object-id-omitted) :stack))
                           (t (setf (getf local :object-id-omitted) t)))))
                     local))))
+       (dolist (frame frames)
+         (dolist (local (getf frame :locals))
+           (id-for (third local))))
        (dolist (frame frames)
          (setf (getf frame :locals) (mapcar #'finish (getf frame :locals))))))
    :defer defer))

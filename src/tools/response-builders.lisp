@@ -209,6 +209,7 @@ visible before locals were written here at all."
                   (getf local :object-id))
           (case (getf local :object-id-omitted)
             (:cleared (write-string "  [object registry cleared]" stream))
+            (:stack (write-string "  [stack-allocated, no object id]" stream))
             ((t) (write-string "  [object id limit reached]" stream)))
           (let ((preview (getf local :preview)))
             (when (hash-table-p preview)

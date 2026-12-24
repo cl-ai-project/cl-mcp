@@ -455,7 +455,7 @@ Output fields:
   with a line counting the frames of those left out between them. The text is cut at
   `max_output_length` from its end, so with a small budget that line and the outermost frame
   go first. Each displayed frame (not SBCL's) is followed by its locals as `NAME = VALUE`,
-  with `[object-id: ID]` on a non-primitive one, capped at 10 per frame. Two variables of one
+  with `[object-id: ID]` on an inspectable one, capped at 10 per frame. Two variables of one
   name in a frame -- an inner binding shadowing an argument, or a `labels` helper's variables
   merged into its caller -- are named as SBCL's debugger names them, `PATTERN` and `PATTERN#1`, here and in the JSON `name`; a variable the
   compiler introduced or renamed, such as the key `case` binds, is written with its package,
@@ -465,6 +465,10 @@ Output fields:
   with its full length noted, and a preview over 20 lines likewise: `print_level`/`print_length`
   bound a structure's depth and width but not a string, so one large local would otherwise spend
   the whole `max_output_length` budget and drop the frames below it.
+
+A stack-allocated local is valid only while its frame is live. The diagnostic
+keeps its printed value and marks a non-primitive one with `object_id_omitted: true`.
+It gets neither an `object_id` nor a preview. Other locals remain inspectable.
 
 All frames in one error response share the 1000-id limit. The worker reserves
 ids for the non-primitive locals first, then expands previews from the
