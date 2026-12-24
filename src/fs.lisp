@@ -2,6 +2,7 @@
 
 (defpackage #:cl-mcp/src/fs
   (:use #:cl)
+  (:import-from #:cl-mcp/src/utils/input-error #:reject-input)
   (:import-from #:cl-mcp/src/log #:log-event)
   (:import-from #:cl-mcp/src/fs-read
                 #:*fs-read-max-bytes*
@@ -596,10 +597,10 @@ When SHOW-HIDDEN is nil (default), dotfiles and entries matching
 included, but build artifacts (fasl family) remain filtered so that
 listings stay useful."
   (let ((pn (allowed-read-path path)))
-    (unless pn (error "Read not permitted for path ~A" path))
+    (unless pn (reject-input "Read not permitted for path ~A" path))
     (unless (directory-exists-p pn)
-      (error "Directory ~A (resolved to ~A) does not exist or is not readable"
-             path (native-path-namestring pn)))
+      (reject-input "Directory ~A (resolved to ~A) does not exist or is not readable"
+                    path (native-path-namestring pn)))
     (let* ((patterns (list #P"*" #P"*.*"))
            (entries
             (loop for pat in patterns
@@ -655,9 +656,9 @@ Returns a hash-table with updated path information:
   - cwd: the new current working directory
   - previous_root: the previous project root path (or (not set) if was nil)
   - status: confirmation message"
-  (unless (stringp path) (error "path must be a string"))
+  (unless (stringp path) (reject-input "path must be a string"))
   (when (string= (string-trim '(#\Space #\Tab) path) "")
-    (error "path must not be empty"))
+    (reject-input "path must not be empty"))
   (let* ((prev-root *project-root*)
          ;; The wire carries POSIX paths, where brackets in a name are literal.
          (requested (uiop:parse-unix-namestring path :ensure-directory t))
@@ -669,17 +670,17 @@ Returns a hash-table with updated path information:
               requested
               (uiop/pathname:merge-pathnames* requested base))))
     (unless (uiop/filesystem:directory-exists-p temp-root)
-      (error "Directory ~A does not exist" path))
+      (reject-input "Directory ~A does not exist" path))
     ;; C2: Reject overly broad roots that would disable the security sandbox.
     (when (broad-root-p temp-root)
-      (error "Refusing to set project root to ~A — too broad"
-             (native-path-namestring temp-root)))
+      (reject-input "Refusing to set project root to ~A — too broad"
+                    (native-path-namestring temp-root)))
     (let ((new-root (truename temp-root)))
       ;; Checked again on what the path resolves to: a link such as
       ;; /proc/self/cwd or ~/link-to-root passes the check above as spelled.
       (when (broad-root-p new-root)
-        (error "Refusing to set project root to ~A — too broad"
-               (native-path-namestring new-root)))
+        (reject-input "Refusing to set project root to ~A — too broad"
+                      (native-path-namestring new-root)))
       ;; Only the calling session's root changes.
       (set-project-root new-root)
       (log-event :info "fs.set-project-root" "previous"
@@ -725,7 +726,8 @@ collapsed signatures view that saves ~70% of context window tokens."
 (or to that cap)"))
   :body
   (multiple-value-bind (content-string capped file-length remaining)
-      (fs-read-file path :offset offset :limit limit)
+      (handler-case (fs-read-file path :offset offset :limit limit)
+        (file-error (e) (reject-input "~A" e)))
     ;; Mark a nonempty window when the cap or LIMIT leaves more text. For an
     ;; empty window, next_offset would equal the current offset.
     (let* ((more (and (plusp (length content-string)) (or capped remaining)))

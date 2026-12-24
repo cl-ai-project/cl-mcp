@@ -2,6 +2,7 @@
 
 (defpackage #:cl-mcp/src/utils/clgrep
   (:use #:cl)
+  (:import-from #:cl-mcp/src/utils/input-error #:reject-input)
   (:import-from #:cl-mcp/src/source-document
                 #:make-source-document #:document-list-spans #:document-slice
                 #:document-line-bounds
@@ -682,7 +683,7 @@ It runs inside the request's cancellable search and shares its result limit and 
   ;; once with a clear error, instead of being silently swallowed per-file.
   (handler-case (cl-ppcre:create-scanner pattern)
     (cl-ppcre:ppcre-syntax-error (e)
-      (error "Invalid regex pattern ~S: ~A" pattern e)))
+      (reject-input "Invalid regex pattern ~S: ~A" pattern e)))
   ;; Defer cancellation across directory operations and start the timer only
   ;; after discovery. The resolver uses the read roots captured before the walk.
   (let ((files (sb-sys:without-interrupts

@@ -2,6 +2,13 @@
 
 Detailed input/output schemas and examples for all cl-mcp tools.
 
+## Input errors
+
+A missing file, a path that the file tools refuse, an invalid search pattern or an unknown
+HyperSpec symbol yields `isError: true` on MCP 2025-11-25 and later. Read the explanation
+in `content` and correct the argument before retrying. Earlier protocol versions can return
+JSON-RPC `-32602` for these calls. Unexpected failures in a tool handler still use `-32603`.
+
 ## Paths cl-mcp prints
 
 Every path a tool reports can be passed straight back to another tool. A path under the project
@@ -331,6 +338,10 @@ can reject rewritten MCP arguments and ask for a new call. [Claude Code hook per
 
 ## `repl-eval`
 Evaluate one or more forms and return the last value as a text item.
+
+Supply non-negative integers for print, output and preview limits. A supplied
+`timeout_seconds` must be positive. The server checks these ranges before dispatching
+to a worker or evaluating any code. Rejected arguments have no evaluation outcome.
 
 Input schema (JSON):
 - `code` (string, required): one or more s‑expressions

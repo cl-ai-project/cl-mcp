@@ -46,6 +46,21 @@ The proxy can also answer without an evaluator result, e.g. after a worker exit.
           (remhash "structuredContent" report))))
   reply)
 
+(defun %validate-eval-limits (args)
+  "Reject out-of-range limits before dispatch or evaluation. DEFINE-TOOL checked the types."
+  (let ((timeout (gethash "timeout_seconds" args)))
+    (when (and timeout (not (plusp timeout)))
+      (error 'arg-validation-error
+             :arg-name "timeout_seconds"
+             :message "timeout_seconds must be a positive number")))
+  (dolist (name '("print_level" "print_length" "max_output_length"
+                  "preview_max_depth" "preview_max_elements" "locals_preview_frames"
+                  "locals_preview_max_depth" "locals_preview_max_elements"))
+    (let ((value (gethash name args)))
+      (when (and value (minusp value))
+        (error 'arg-validation-error :arg-name name
+               :message (format nil "~A must be a non-negative integer" name))))))
+
 (define-tool "repl-eval" :description
  "Evaluate Common Lisp forms and return the last value as printed text.
 Use this for testing, inspection, debugging, or exploring runtime state.
@@ -146,56 +161,38 @@ default to 10)")
    "locals_preview_skip_internal" :default t :description
    "Skip SBCL's own frames when counting for preview eligibility (default: true)"))
  :body
- (%publish-eval-outcome
-  (with-proxy-dispatch (id "worker/eval"
-                          (make-ht "code" code
-                                   "package" package
-                                   "print_level" print-level
-                                   "print_length" print-length
-                                   "timeout_seconds" timeout-seconds
-                                   "max_output_length" max-output-length
-                                   "safe_read" safe-read
-                                   "include_result_preview" include-result-preview
-                                   "preview_max_depth" preview-max-depth
-                                   "preview_max_elements" preview-max-elements
-                                   "locals_preview_frames" locals-preview-frames
-                                   "locals_preview_max_depth" locals-preview-max-depth
-                                   "locals_preview_max_elements" locals-preview-max-elements
-                                   "locals_preview_skip_internal" locals-preview-skip-internal))
-    ;; Fallback: inline execution (default when *use-worker-pool* is nil)
-    ;;
-    ;; Validated and defaulted here to match what the worker handler does, so
-    ;; the same input means the same thing with and without the worker pool:
-    ;; without this a zero ran unbounded here while the worker rejected it, and
-    ;; an omitted value ran unbounded here while the worker enforced 300 s.
-    (when (and timeout-seconds (not (plusp timeout-seconds)))
-      (error 'arg-validation-error
-             :arg-name "timeout_seconds"
-             :message "timeout_seconds must be a positive number"))
-    ;; Likewise: the worker rejects a negative max_output_length with a message
-    ;; naming the argument, while the inline path would hand it to repl-eval
-    ;; and get a raw TYPE-ERROR off its declaimed ftype instead.  The JSON
-    ;; schema can only say "integer", so the range has to be checked here.
-    (when (and max-output-length
-               (not (and (integerp max-output-length)
-                         (not (minusp max-output-length)))))
-      (error 'arg-validation-error
-             :arg-name "max_output_length"
-             :message "max_output_length must be a non-negative integer"))
-    (multiple-value-bind (printed raw-value stdout stderr error-context timed-out)
-        (repl-eval code :package (or package *package*) :print-level print-level
-         :print-length print-length
-         :timeout-seconds (or timeout-seconds 300)
-         :max-output-length max-output-length :safe-read safe-read
-         :locals-preview-frames locals-preview-frames :locals-preview-max-depth
-         locals-preview-max-depth :locals-preview-max-elements
-         locals-preview-max-elements :locals-preview-skip-internal
-         locals-preview-skip-internal)
-      (result id
-              (build-eval-response printed raw-value stdout stderr error-context
-                                   :include-result-preview include-result-preview
-                                   :preview-max-depth (or preview-max-depth 1)
-                                   :preview-max-elements (or preview-max-elements 8)
-                                   :max-output-length max-output-length
-                                   :timed-out timed-out))))
-  (protocol-version state)))
+ (progn
+   (%validate-eval-limits args)
+   (%publish-eval-outcome
+    (with-proxy-dispatch (id "worker/eval"
+                            (make-ht "code" code
+                                     "package" package
+                                     "print_level" print-level
+                                     "print_length" print-length
+                                     "timeout_seconds" timeout-seconds
+                                     "max_output_length" max-output-length
+                                     "safe_read" safe-read
+                                     "include_result_preview" include-result-preview
+                                     "preview_max_depth" preview-max-depth
+                                     "preview_max_elements" preview-max-elements
+                                     "locals_preview_frames" locals-preview-frames
+                                     "locals_preview_max_depth" locals-preview-max-depth
+                                     "locals_preview_max_elements" locals-preview-max-elements
+                                     "locals_preview_skip_internal" locals-preview-skip-internal))
+      (multiple-value-bind (printed raw-value stdout stderr error-context timed-out)
+          (repl-eval code :package (or package *package*) :print-level print-level
+           :print-length print-length
+           :timeout-seconds (or timeout-seconds 300)
+           :max-output-length max-output-length :safe-read safe-read
+           :locals-preview-frames locals-preview-frames :locals-preview-max-depth
+           locals-preview-max-depth :locals-preview-max-elements
+           locals-preview-max-elements :locals-preview-skip-internal
+           locals-preview-skip-internal)
+        (result id
+                (build-eval-response printed raw-value stdout stderr error-context
+                                     :include-result-preview include-result-preview
+                                     :preview-max-depth (or preview-max-depth 1)
+                                     :preview-max-elements (or preview-max-elements 8)
+                                     :max-output-length max-output-length
+                                     :timed-out timed-out))))
+    (protocol-version state))))
