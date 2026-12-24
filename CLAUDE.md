@@ -37,9 +37,11 @@ every suite except the ones that start worker processes or servers or wait out r
 (`*process-tier-suites*` in `tests.lisp`, about 12 of a full run's 14 minutes; they are kept
 out of `cl-mcp/tests`' `:import-from` list, which is what `run-tests` follows). `rove` says so
 at the start and the end of its output. CI uses `CL_MCP_TEST_TIER=full rove cl-mcp.asd`
-for the standard full tier. Set `CL_MCP_TEST_COALTON=1` alongside it to include the
-optional Coalton reader, edit, search and instance-query suites. CI runs the opt-in cl-spec suites
-in a separate job. A process-tier suite run by name (`run-tests`, or `rove:run` on it)
+for the standard full tier. A second job sets `CL_MCP_TEST_COALTON=1` to run generated
+Coalton projects and the optional reader, edit, search and instance-query suites. Both jobs
+report discovery and toolchain versions. The optional job first loads the pinned dependency
+in isolation. See [Coalton test setup](docs/tools.md#testing-coalton). CI runs the opt-in
+cl-spec suites in a separate job. A process-tier suite run by name (`run-tests`, or `rove:run` on it)
 always runs whole.
 A change to the pool, workers, transports, timeouts or cancellation needs the full tier before
 it is called green; a new suite that spawns workers or servers belongs in that list.

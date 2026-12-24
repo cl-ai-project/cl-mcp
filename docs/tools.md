@@ -2633,11 +2633,50 @@ With both `scaffold` and `coalton` enabled, call `project-scaffold` with
 the project profile. Set the generated directory as the project root and
 use `load-system`, `repl-eval`, and `run-tests` for that project.
 
-Run the optional `cl-mcp/tests/coalton-reader-test` suite in an image with
-`coalton/library` loaded. The optional `cl-mcp/tests/coalton-edit-test` and
-`cl-mcp/tests/coalton-search-test` suites exercise the separate reader process
-using the server installation's Coalton. Set `CL_MCP_TEST_COALTON=1` to include
-these suites and `cl-mcp/tests/coalton-instances-test` in the full ASDF test tier.
+#### Testing Coalton
+
+The standard job checks the generated files and project profile even with no
+Coalton installed. Discovering a local checkout does not enable compilation.
+The optional job runs the generated Rove and FiveAM projects and adds the
+reader, edit, search and instance-query suites. When running suites individually,
+load `coalton/library` in the image for `cl-mcp/tests/coalton-reader-test`.
+The edit and search suites use a separate reader process.
+
+To reproduce CI from the repository root with Roswell, Rove and SBCL 2.5.0,
+run the two jobs in separate shells. Each preflight prints the actual SBCL and
+ASDF versions, the Coalton definition path and its Git revision when available.
+
+```sh
+set -eu
+export CL_SOURCE_REGISTRY="(:source-registry (:directory \"$PWD/\") :inherit-configuration)"
+export CL_MCP_TEST_TIER=full CL_MCP_TEST_COALTON=0
+ros run --load scripts/coalton-preflight.lisp
+ros run -e '(sb-ext:disable-debugger)' -e '(ql:quickload (list "cl-mcp" "fiveam"))' -q
+rove cl-mcp.asd
+```
+
+For the optional job, point `COALTON_DIR` to a checkout of the pinned revision.
+The preflight verifies the revision and loads the library in its own process,
+so a dependency build failure is visible before any cl-mcp tests start.
+
+```sh
+set -eu
+test -n "$COALTON_DIR"
+export CL_MCP_COALTON_COMMIT=70d0788cf237664ab678a8fc5ddc96e0a6ecf2b6
+export CL_SOURCE_REGISTRY="(:source-registry (:directory \"$PWD/\") (:tree \"$COALTON_DIR/\") :inherit-configuration)"
+export CL_MCP_TEST_TIER=full CL_MCP_TEST_COALTON=1
+ros run --load scripts/coalton-preflight.lisp
+ros run -e '(sb-ext:disable-debugger)' -e '(ql:quickload (list "cl-mcp" "fiveam"))' -q
+rove cl-mcp.asd
+```
+
+Use `force=false` on `load-system` for setup when the library may already
+be loaded. The instance tests accept both `#[:A :B]` and the older
+`(TUPLE :A :B)` rendering and require the `Eq` constraint on the second
+variable. A separate worker exercises `force=true` after two non-forcing loads.
+On the pinned revision clearing the system and loading it again hits the
+`COALTON/EXPERIMENTAL/LOOPS` package lock. The test expects that specific
+error. Recheck this expectation when changing the pin.
 
 #### `coalton-list-instances`
 

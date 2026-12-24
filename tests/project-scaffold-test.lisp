@@ -316,20 +316,28 @@
         (ok (null (search "{{" (cdr entry))))))))
 
 (defmacro with-temp-project-root ((root-var) &body body)
-  "Bind cl-mcp/src/project-root:*project-root* to a fresh temp directory.
-Deletes the directory on exit. ROOT-VAR is always declared IGNORABLE so
-callers do not need to reference it."
-  `(let* ((,root-var
-           (uiop:ensure-directory-pathname
-            (uiop:merge-pathnames*
-             (format nil "cl-mcp-scaffold-test-~A/" (random #xFFFFFFFF))
-             (uiop:temporary-directory)))))
+  "Run BODY with ROOT-VAR and *PROJECT-ROOT* bound to a private temporary directory."
+  `(let ((,root-var
+           (uiop:parse-native-namestring
+            (sb-posix:mkdtemp
+             (uiop:native-namestring
+              (merge-pathnames "cl-mcp-scaffold-test-XXXXXX" (uiop:temporary-directory))))
+            :ensure-directory t)))
      (declare (ignorable ,root-var))
-     (ensure-directories-exist ,root-var)
      (unwind-protect
           (let ((cl-mcp/src/project-root:*project-root* ,root-var))
             ,@body)
-       (ignore-errors (uiop:delete-directory-tree ,root-var :validate t)))))
+       (uiop:delete-directory-tree ,root-var :validate t))))
+
+(deftest scaffold-project-roots-survive-identical-random-states
+  ;; Two fresh SBCL processes can start with the same random state and TMPDIR.
+  (let ((*random-state* (make-random-state)))
+    (let ((initial (make-random-state)))
+      (with-temp-project-root (outer)
+        (let ((*random-state* initial))
+          (with-temp-project-root (inner)
+            (ok (not (uiop:pathname-equal outer inner)))))
+        (ok (probe-file outer))))))
 
 (deftest write-scaffold-creates-all-files
   (with-temp-project-root (root)
@@ -1458,27 +1466,29 @@ path, and signals rather than silently doing nothing when the call is absent."
               (ok (eql 1 (gethash "version" profile)))
               (ok (equal (list name) (coerce (gethash "systems" profile) 'list))))
             (ok (%scaffold-owned-p target))
-            (if (and (asdf:find-system "coalton" nil) (asdf:find-system framework nil))
-                (unwind-protect
-                     (progn
-                       (asdf:load-asd (merge-pathnames (format nil "~A.asd" name) target))
-                       (ok (asdf:load-system name))
-                       (ok (= 42 (uiop:symbol-call (string-upcase (format nil "~A/src/main" name))
-                                                   '#:increment 41)))
-                       (let* ((asdf/session:*asdf-session* nil)
-                              (system (concatenate 'string name "/tests"))
-                              (report
-                               (with-nested-rove-run
-                                 (build-run-tests-response
-                                  (cl-mcp/src/test-runner:run-tests system)))))
-                         (ok (equal "pass" (gethash "verdict" report)))
-                         (ok (equal framework (gethash "framework" report)))
-                         (ok (eql 1 (gethash "passed" report)))))
-                  (when (equal framework "fiveam")
-                    (forget-fiveam-toplevel-suite :coalton-scaffold-fiveam))
-                  (dolist (suffix '("/tests/main-test" "/tests" ""))
-                    (asdf:clear-system (concatenate 'string name suffix))))
-                (skip "Install Coalton and the test framework to run the generated suite."))))))))
+            ;; Check generated files on every run. Loading them compiles Coalton
+            ;; and belongs to the explicitly enabled tier, even if ASDF knows it.
+            (when (equal (uiop:getenv "CL_MCP_TEST_COALTON") "1")
+              (asdf:load-system framework)
+              (unwind-protect
+                   (progn
+                     (asdf:load-asd (merge-pathnames (format nil "~A.asd" name) target))
+                     (ok (asdf:load-system name))
+                     (ok (= 42 (uiop:symbol-call (string-upcase (format nil "~A/src/main" name))
+                                                 '#:increment 41)))
+                     (let* ((asdf/session:*asdf-session* nil)
+                            (system (concatenate 'string name "/tests"))
+                            (report
+                             (with-nested-rove-run
+                               (build-run-tests-response
+                                (cl-mcp/src/test-runner:run-tests system)))))
+                       (ok (equal "pass" (gethash "verdict" report)))
+                       (ok (equal framework (gethash "framework" report)))
+                       (ok (eql 1 (gethash "passed" report)))))
+                (when (equal framework "fiveam")
+                  (forget-fiveam-toplevel-suite :coalton-scaffold-fiveam))
+                (dolist (suffix '("/tests/main-test" "/tests" ""))
+                  (asdf:clear-system (concatenate 'string name suffix)))))))))))
 
 (deftest scaffold-works-under-a-destination-whose-name-holds-brackets
   (testing "the scaffold lands on disk and reports a path a caller can reuse"

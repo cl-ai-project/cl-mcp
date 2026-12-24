@@ -8,11 +8,17 @@ on:
 
 jobs:
   test:
+    name: ${{ matrix.job }}
     strategy:
+      fail-fast: false
       matrix:
-        # macOS temporarily disabled due to SBCL memory corruption on GH runner images
-        os: [ubuntu-latest]
+        include:
+          # macOS temporarily disabled due to SBCL memory corruption on GH runner images
+          - { job: 'test (ubuntu-latest)', os: ubuntu-latest, coalton: '0' }
+          - { job: 'coalton (ubuntu-latest)', os: ubuntu-latest, coalton: '1' }
     runs-on: ${{ matrix.os }}
+    env:
+      CL_MCP_TEST_COALTON: ${{ matrix.coalton }}
 
     steps:
       - name: Checkout
@@ -44,7 +50,29 @@ jobs:
           ros config set dynamic-space-size 4096
           ros config
 
-          ros install rove cl-ai-project/cl-mcp
+          ros install rove
+
+      - name: Select the checkout and optional Coalton revision
+        env:
+          COALTON_COMMIT: 70d0788cf237664ab678a8fc5ddc96e0a6ecf2b6
+        run: |
+          registry="(:source-registry (:directory \"$GITHUB_WORKSPACE/\")"
+          if [[ "$CL_MCP_TEST_COALTON" == 1 ]]; then
+            dir="$RUNNER_TEMP/coalton"
+            git init -q "$dir"
+            git -C "$dir" fetch --depth 1 https://github.com/coalton-lang/coalton.git "$COALTON_COMMIT"
+            git -C "$dir" checkout -q --detach FETCH_HEAD
+            registry="$registry (:tree \"$dir/\")"
+            echo "CL_MCP_COALTON_COMMIT=$COALTON_COMMIT" >> "$GITHUB_ENV"
+          fi
+          echo "CL_SOURCE_REGISTRY=$registry :inherit-configuration)" >> "$GITHUB_ENV"
+
+      - name: Report discovery and preflight the optional library without cl-mcp
+        run: timeout 600 ros run --load scripts/coalton-preflight.lisp
+
+      - name: Install test dependencies from this checkout
+        run: |
+          ros run -e '(sb-ext:disable-debugger)' -e '(ql:quickload (list "cl-mcp" "fiveam"))' -q
 
       - name: Run Tests
         # The full tier: a bare `rove cl-mcp.asd` runs the quick tier, which
@@ -52,7 +80,6 @@ jobs:
         # (*process-tier-suites* in tests.lisp).
         env:
           CL_MCP_TEST_TIER: full
-          CL_SOURCE_REGISTRY: '(:source-registry (:directory "${{ github.workspace }}/") :inherit-configuration)'
         run: |
           rove cl-mcp.asd
 
