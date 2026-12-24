@@ -1695,10 +1695,12 @@ the same way, through the same `reset-notice`.
 generation when it first hands out an id, and a new one whenever it is cleared. A worker that is replaced
 numbers its objects from 1 again, so an integer id from the old image used to
 name whatever the new one registered first; now `inspect-object` refuses it
-as `OBJECT_STALE`. An id of this generation whose object was evicted is
-`OBJECT_NOT_FOUND`, and a string that is not an id `INVALID_OBJECT_ID`; an
-integer from an older client is refused by the argument check before any
-lookup (`id must be a string`).
+as `OBJECT_STALE`. This also covers ids belonging to another live REPL.
+The generation check precedes the counter check. For the current generation,
+`OBJECT_NOT_FOUND` distinguishes numbers at or above the next id (`unissued`)
+from older missing entries (`evicted`). A malformed string, including a
+noncanonical decimal suffix, is `INVALID_OBJECT_ID`. An integer from an older
+client fails the argument check before lookup (`id must be a string`).
 
 **Checking** (`specs/reset-fixtures.lisp`). The pool runs with fake workers
 as in 4A, and a request is the real `proxy-to-worker` with only the socket

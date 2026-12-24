@@ -1001,6 +1001,8 @@ in the cleanup form regardless of success or failure."
                                             inspect-params))
                    (text (gethash "text" (aref (gethash "content" result) 0))))
               (ok (gethash "isError" result) "the old id is refused")
+              (ok (equal "OBJECT_STALE" (gethash "code" result)))
+              (ok (search "another session" text))
               (ok (search "stale" text) (format nil "as stale: ~A" text))
               (ok (not (search ":NEW" text))
                   "and never answered with the new image's object"))))))))

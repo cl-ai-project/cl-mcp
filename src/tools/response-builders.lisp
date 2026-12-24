@@ -1789,9 +1789,11 @@ the tests involved, and why nothing was found when that happens."
 INSPECTION-RESULT is the hash-table from inspect-object-by-id.
 Returns a response with content added, or an isError payload."
   (if (gethash "error" inspection-result)
-      (make-ht "isError" t
-               "content" (text-content
-                          (gethash "message" inspection-result)))
+      (let ((response (make-ht "isError" t
+                               "content" (text-content (gethash "message" inspection-result)))))
+        (dolist (key '("code" "reason") response)
+          (when (gethash key inspection-result)
+            (setf (gethash key response) (gethash key inspection-result)))))
       (let ((response (%inspection-for-json inspection-result)))
         (setf (gethash "content" response)
               (text-content (format-inspect-elements inspection-result)))
