@@ -83,6 +83,12 @@ jobs:
         run: |
           rove cl-mcp.asd
 
+      - name: Check coverage counters from an empty cache
+        if: matrix.coalton == '0'
+        env:
+          XDG_CACHE_HOME: ${{ runner.temp }}/cl-mcp-coverage-cache
+        run: timeout 480 ./scripts/coverage.ros --smoke
+
   # The opt-in cl-mcp/specs bundle (docs/specs.md): contracts on a few of
   # cl-mcp's own functions, checked with cl-spec through its Lisp API and never
   # through the MCP adapter.  Kept apart from `test` so the default suite still
