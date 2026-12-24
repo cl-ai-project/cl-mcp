@@ -36,6 +36,7 @@
            #:format-overwrite-recovery
            #:standard-reader-candidate-p
            #:unreadable-dispatch-position
+           #:format-misplaced-comma
            #:format-unreadable-dispatch
            #:format-relocation-note
            #:reparented-forms
@@ -821,6 +822,11 @@ for SUB-CHAR (UNREADABLE-DISPATCH-POSITION)."
           (if (char= sub-char #\<) "<"
               (if (char= sub-char #\)) ")" " followed by whitespace"))
           line column (char= sub-char #\<)))
+
+(defun format-misplaced-comma ()
+  "Return the readtable caveat for a possible comma error in standard syntax."
+  (format nil "For custom syntax, pass the readtable parameter to lisp-edit-form. ~
+               Use a whole-file repair only for a comma outside backquote in standard syntax."))
 
 (defun format-overwrite-recovery (relative-path &key have-fix (where "below") form-line fix-line)
   "Return the recovery steps for a file that fails on a delimiter no readtable

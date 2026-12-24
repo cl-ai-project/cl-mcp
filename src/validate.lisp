@@ -20,6 +20,7 @@
                 #:format-overwrite-recovery
                 #:next-top-level-hint-line
                 #:unreadable-dispatch-position
+                #:format-misplaced-comma
                 #:format-unreadable-dispatch)
   (:import-from #:cl-mcp/src/cst
                 #:text-reached-in-readtable)
@@ -159,15 +160,12 @@ or NIL if the text is clean (or if checking is skipped for known safe reasons).
 Plist keys when non-nil: :KIND \"reader-error\", :MESSAGE string,
 :OFFSET integer, :LINE integer-or-nil, :COLUMN integer-or-nil.
 
-Skips the reader check (returns NIL) when TEXT contains \"in-readtable\",
+After checking the nesting limit, skip the reader when TEXT contains \"in-readtable\",
 because the standard CL reader does not know about custom readtables and would
 produce false positives on valid custom syntax (e.g. cl-interpol #?\"...\").
 
 Also returns NIL for package-not-found errors: a missing package is not a
 syntax error in the file itself."
-  ;; Skip reader check for files using custom readtables.
-  (when (%custom-readtable-p text)
-    (return-from %try-reader-check nil))
   ;; The reader recurses once per level, and an exhausted stack can take the
   ;; server down with it: text this deep is reported, not read.
   (when (lisp-too-deep-p text)
@@ -178,6 +176,9 @@ syntax error in the file itself."
             :offset  base-offset
             :line    nil
             :column  nil)))
+  ;; The nesting limit precedes readtable selection in the parser too.
+  (when (%custom-readtable-p text)
+    (return-from %try-reader-check nil))
   (with-input-from-string (stream text)
     (handler-case
         (let ((*read-eval* nil))
@@ -314,11 +315,13 @@ does, so only there the characters before the window are added."
                                  (1- column))))
                       (format-unreadable-dispatch line column sub-char))))))
           (setf (gethash "diagnosis_text" result)
-                (format nil "~@[~A ~]No structural edit of this file is possible: ~
-                             rewrite it whole with fs-write-file (path=~S, ~
+                (format nil "~@[~A ~]~A Rewrite it whole with fs-write-file (path=~S, ~
                              allow_unparseable_overwrite=true), reading the exact ~
                              bytes with fs-read-file first."
                         diagnosis
+                        (if (eq reason :misplaced-comma)
+                            (format-misplaced-comma)
+                            "No structural edit of this file is possible.")
                         (native-path-namestring
                          (uiop:enough-pathname source (%project-root-truename)))))
           (%maybe-add-lisp-edit-guidance result "reader-error" :overwritable t))))))

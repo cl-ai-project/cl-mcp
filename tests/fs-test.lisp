@@ -799,6 +799,8 @@ of RELATIVE, written with CONTENT by FS-WRITE-FILE first; delete it after."
           (ok (null err))
           (ok (eq t (gethash "unparseable" payload)))
           (ok (search (cdr case) text :test #'char-equal) text)
+          (when (find #\, (car case))
+            (ok (search "readtable" text)))
           (ok (search "allow_unparseable_overwrite=true" text)))
         (let ((message
                 (handler-case
@@ -818,6 +820,7 @@ of RELATIVE, written with CONTENT by FS-WRITE-FILE first; delete it after."
     (dolist (source '("(defun probe (x) `(,x))" "(defun probe () #\\,)"
                       "(defparameter *x* #.(+ 1 2))" "#+(or) (defun probe () 1)"
                       "#+(or) ,42 3" "#?foo ,42" ",42 #?foo" "(in-readtable :standard) ,42"
+                      "(defun probe () {1, 2})" "$a, b$"
                       "(defun probe () (cons . x y))"))
       (with-scratch-file (path)
         (multiple-value-bind (text payload err) (%call-fs-write path source)
@@ -825,6 +828,30 @@ of RELATIVE, written with CONTENT by FS-WRITE-FILE first; delete it after."
           (ng (gethash "unparseable" payload) text))
         (ok (nth-value 2 (%call-fs-write path "" :allow t)) source)
         (ok (string= (fs-read-file path) source))))))
+
+(deftest fs-write-file-keeps-bracket-syntax-editable-with-a-readtable
+  (let ((table (copy-readtable nil))
+        (name :cl-mcp-test-comma-brackets)
+        (path "tests/tmp/write-reader-brackets.lisp")
+        (source (format nil "(defun keep () 'mine)~%(defun p () [1, 2])~%")))
+    (set-macro-character #\[ (lambda (stream char)
+                              (declare (ignore char))
+                              (read-delimited-list #\] stream t))
+                         nil table)
+    (set-syntax-from-char #\] #\) table)
+    (set-syntax-from-char #\, #\Space table)
+    (named-readtables:register-readtable name table)
+    (unwind-protect
+         (with-scratch-file (path)
+           (multiple-value-bind (text payload err) (%call-fs-write path source)
+             (ok (null err))
+             (ng (gethash "unparseable" payload) text))
+           (ok (lisp-edit-form :file-path path :form-type "defun" :form-name "p"
+                               :operation "replace" :content "(defun p () 42)"
+                               :readtable name :dry-run t))
+           (ok (nth-value 2 (%call-fs-write path "" :allow t)))
+           (ok (string= source (fs-read-file path))))
+      (named-readtables:unregister-readtable name))))
 
 (deftest fs-write-file-allows-seeding-a-file-with-only-comments
   (let ((path "tests/tmp/write-seed.asd"))

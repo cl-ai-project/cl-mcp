@@ -55,6 +55,7 @@
                 #:diagnose-delimiters
                 #:format-delimiter-diagnosis
                 #:unreadable-dispatch-position
+                #:format-misplaced-comma
                 #:format-unreadable-dispatch)
   (:export #:*lisp-file-unparseable-hook*
            #:*fs-read-max-bytes*
@@ -537,7 +538,8 @@ repair only if the guard can read the entire file on the next write."
         (format nil "WARNING: the file was written but does not parse.~%~A~%~A"
                 (case reason
                   (:misplaced-comma
-                   "Comma outside a backquote. Run lisp-check-parens for the position.")
+                   (format nil "~A Run lisp-check-parens for the position."
+                           (format-misplaced-comma)))
                   (:nesting-limit
                    "The form is nested too deeply for the reader. Split or flatten it.")
                   (otherwise

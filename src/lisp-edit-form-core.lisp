@@ -43,6 +43,7 @@
                 #:format-overwrite-recovery
                 #:standard-reader-candidate-p
                 #:unreadable-dispatch-position
+                #:format-misplaced-comma
                 #:format-unreadable-dispatch)
   (:import-from #:cl-mcp/src/project-root
                 #:*project-root*)
@@ -1108,6 +1109,9 @@ The nesting check runs before readtable selection. A misplaced comma is
 evidence only in the absence of custom syntax, as for an unreadable #."
   (cond ((typep cause 'lisp-nesting-limit) :nesting-limit)
         ((and (typep cause 'eclector.reader:unquote-not-inside-backquote)
+              ;; A project can install plain macro characters from its
+              ;; system definition without an IN-READTABLE in the source.
+              (not (find-if (lambda (ch) (find ch "[]{}$")) text))
               (standard-reader-candidate-p text))
          :misplaced-comma)))
 
@@ -1235,8 +1239,15 @@ because %FILE-UNPARSEABLE-BY-EDIT-TOOLS-P opens it for exactly that case."
                  (file-unparseable-editable-prefix-p condition)
                  ;; A parenthesis problem has a repair to point at; a missing
                  ;; readtable or reader macro does not.
-                 (or (file-unparseable-recoverable-p condition) (not scan-ok))
+                 (or (file-unparseable-recoverable-p condition)
+                     (file-unparseable-reader-repair condition)
+                     (not scan-ok))
                  path)))
+      ((file-unparseable-reader-repair condition)
+       (format nil "~A~@[~%~A~]~%~A" head
+               (when (eq :misplaced-comma (file-unparseable-reader-repair condition))
+                 (format-misplaced-comma))
+               (%rewrite-whole-file-instruction path)))
       ((file-unparseable-recoverable-p condition)
        ;; fs-write-file takes only a project-relative path, so that is the
        ;; form the instruction gives; the absolute one stays in the head.
@@ -1344,6 +1355,8 @@ because %FILE-UNPARSEABLE-BY-EDIT-TOOLS-P opens it for exactly that case."
               :reader file-unparseable-readtable)
    (recoverable :initarg :recoverable :initform nil
                 :reader file-unparseable-recoverable-p)
+   (reader-repair :initarg :reader-repair :initform nil
+                  :reader file-unparseable-reader-repair)
    (editable-prefix :initarg :editable-prefix :initform nil
                     :reader file-unparseable-editable-prefix-p)
    (unavailable-readtable :initarg :unavailable-readtable :initform nil
@@ -1372,8 +1385,8 @@ process lacks (%MISSING-SYMBOL-FAILURE-P), which happens only under a named
 readtable: the source reader reads such a token as a stand-in."))
   (:report (lambda (c s) (write-string (file-unparseable-message c) s)))
   (:documentation "Signaled when the target file cannot be parsed into top-level forms.
-RECOVERABLE marks failures that share the delimiter repair instructions:
-a delimiter problem, a standard-reader misplaced comma or the nesting limit.
+RECOVERABLE marks delimiter failures. READER-REPAIR distinguishes a misplaced
+comma in standard syntax and the nesting limit for whole-file guidance.
 READTABLE is the designator the caller supplied, if any: under a custom
 readtable no standard-syntax verdict is attached (DIAGNOSIS is then a plain
 balanced plist and RECOVERABLE is NIL), and the message says so.
@@ -1411,9 +1424,8 @@ the forms it could still show."
                   :diagnosis (if (or readtable (typep cause 'readtable-unavailable))
                                  (list :ok t)
                                  (diagnose-delimiters text))
-                  :recoverable (and (null readtable)
-                                    (or (%delimiter-failure-p cause)
-                                        (not (null (%reader-repair-reason cause text)))))
+                  :recoverable (and (null readtable) (%delimiter-failure-p cause))
+                  :reader-repair (and (null readtable) (%reader-repair-reason cause text))
                   ;; From the parser, which had actually reached a real
                   ;; top-level (in-readtable ...) form -- not from scanning the
                   ;; text, which cannot tell a declaration from a mention in a

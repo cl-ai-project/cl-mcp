@@ -848,14 +848,19 @@ Writes must stay inside the project root. For an existing `.lisp` or `.asd` file
   block comment.
 - The standard reader encountered a comma outside backquote in active code, or an
   unreadable dispatch such as `#<HASH-TABLE ...>`, `#)` or `#` followed by whitespace.
-  These checks keep the guard if the text mentions `in-readtable` or contains a
-  dispatch the standard reader lacks, such as `#?`.
+  Both checks keep the guard if the text mentions `in-readtable` or contains a
+  dispatch the standard reader lacks, such as `#?`. The comma check also keeps it
+  when `[`, `]`, `{`, `}` or `$` occurs anywhere, even in comments and strings.
+  A system can install custom syntax without declaring it in the source file.
+  If it does, use the `readtable` parameter for structural edits. A recovered
+  listing from `lisp-read-file` helps find the relevant definitions.
 - The parser reached an `in-readtable` declaration that the server cannot resolve,
   or its named reader cannot resolve a required package symbol.
-- The source exceeds the reader's nesting limit. Split or flatten the offending form.
+- The source exceeds the nesting limit. This check runs before readtable selection
+  and feature conditionals. Split or flatten the offending form.
 - The file is empty or contains only whitespace and comments. Keep the comments when
   adding the first form. A file containing only inactive feature branches still has
-  source and remains protected.
+  source, so it does not qualify as empty.
 - Decoding failed and the entire file fits the read cap even in octets. Save a copy
   and recover the text in the correct encoding before replacing it with UTF-8.
 
