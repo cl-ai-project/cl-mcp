@@ -255,29 +255,30 @@ HTML レポートの数字と必ず一致する。"
             (format stream "なし。~%"))))
     path))
 
-(defun cl-mcp-source-systems (root)
+(defun coverage-source-files (root)
+  "計装と集計で同じファイル一覧を使うため、計測前に対象を確定する。"
+  (sort (loop for path in (directory (merge-pathnames "src/**/*.lisp" root))
+              for name = (file-namestring path)
+              ;; Editor lock and backup files have no corresponding ASDF systems.
+              unless (or (uiop:string-prefix-p ".#" name) (uiop:string-suffix-p name "~"))
+                collect (source-relative-name path root))
+        #'string<))
+
+(defun cl-mcp-source-systems (files)
   "src/ 配下の .lisp ファイルに対応する ASDF システム名の一覧を返す。
 
 package-inferred-system ではファイル 1 つがシステム 1 つに対応する。
 `(asdf:load-system :cl-mcp :force t)` は **対象システムしか force せず、依存システムは
 force しない** ので、src のほとんどはキャッシュ済み fasl が黙って再利用されてしまう。
 計装したいシステムを名前で列挙して :force に渡す必要がある。"
-  (let ((src (truename (merge-pathnames "src/" root))))
-    (cons "cl-mcp/main"
-          (sort (loop for path in (directory (merge-pathnames "**/*.lisp" src))
-                      for name = (file-namestring path)
-                      for relative = (enough-namestring path src)
-                      ;; Editor lock and backup files have no corresponding ASDF systems.
-                      unless (or (uiop:string-prefix-p ".#" name)
-                                 (uiop:string-suffix-p name "~"))
-                      ;; The explicit system in cl-mcp.asd owns this file. Loading
-                      ;; an inferred second copy invalidates the instrumented providers.
-                      collect (if (string= relative "extension-api.lisp")
-                                  "cl-mcp/extension-api"
-                                  (format nil "cl-mcp/src/~A"
-                                          (subseq relative 0 (- (length relative)
-                                                                (length ".lisp"))))))
-                #'string<))))
+  (cons "cl-mcp/main"
+        (loop for file in files
+              for end = (- (length file) (length ".lisp"))
+              ;; The explicit system in cl-mcp.asd owns this file. Loading
+              ;; an inferred second copy invalidates the instrumented providers.
+              collect (if (string= file "src/extension-api.lisp")
+                          "cl-mcp/extension-api"
+                          (format nil "cl-mcp/~A" (subseq file 0 end))))))
 
 (defun third-party-dependencies ()
   "cl-mcp.asd の :depends-on から cl-mcp 自身のサブシステムを除いたものを返す。
@@ -290,10 +291,16 @@ cl-mcp.asd が :depends-on に新しい依存を追加したときに黙って d
   (remove-if (lambda (dependency) (uiop:string-prefix-p "cl-mcp" dependency))
              (asdf:system-depends-on (asdf:find-system "cl-mcp"))))
 
-(defun verified-rows (root)
-  "実際のテストでも文字列関数の全分岐を通り、カウンタが生きていることを確かめる。"
+(defun verified-rows (root files)
+  "計測対象の全ファイルと、文字列関数の全分岐が集計に含まれることを確認する。"
   (let* ((rows (summary-rows root))
+         (names (sort (mapcar #'first rows) #'string<))
          (known (find "src/utils/strings.lisp" rows :key #'first :test #'string=)))
+    (unless (equal files names)
+      (error "計測対象と集計が不一致。対象 ~D、集計 ~D、欠落 ~S、対象外 ~S"
+             (length files) (length names)
+             (set-difference files names :test #'string=)
+             (set-difference names files :test #'string=)))
     ;; A reload during Rove may cover additional definition forms. The exact
     ;; count for direct calls was checked separately before the last reset.
     (unless (and known (<= 18 (second known) 21) (equal (cddr known) '(21 4 4)))
@@ -319,7 +326,19 @@ cl-mcp.asd が :depends-on に新しい依存を追加したときに黙って d
           (sb-posix:rename old html))
         (error condition)))))
 
-(defun generate-reports (root suites)
+(defun check-html-report (html rows)
+  "新規ディレクトリに索引と各ソースの空でない HTML があることを確かめる。"
+  (let ((pages (directory (merge-pathnames "*.html" html))))
+    (unless (and (probe-file (merge-pathnames "cover-index.html" html))
+                 (= (length pages) (1+ (length rows))))
+      (error "SB-COVER の HTML が不完全。ソース ~D 件、索引込みの HTML ~D 件"
+             (length rows) (length pages)))
+    (dolist (page pages)
+      (with-open-file (in page :element-type '(unsigned-byte 8))
+        (when (zerop (file-length in))
+          (error "空の HTML ファイル: ~A" page))))))
+
+(defun generate-reports (root suites files)
   "テストが通った後に一時ディレクトリで集計し、失敗時は既存のレポートを残す。"
   (let* ((template (merge-pathnames "coverage/.report-XXXXXX" root))
          (stage (uiop:ensure-directory-pathname (sb-posix:mkdtemp (namestring template))))
@@ -330,9 +349,8 @@ cl-mcp.asd が :depends-on に新しい依存を追加したときに黙って d
            (sb-cover:report
             html :if-matches (lambda (path)
                                (uiop:string-prefix-p "src/" (source-relative-name path root))))
-           (unless (probe-file (merge-pathnames "cover-index.html" html))
-             (error "SB-COVER が HTML の索引を生成しなかった。"))
-           (let ((rows (verified-rows root)))
+           (let ((rows (verified-rows root files)))
+             (check-html-report html rows)
              (write-summary (merge-pathnames "summary.md" stage) root rows suites)
              (install-reports root stage)
              (format t "~&サマリ: docs/coverage-summary.md~%HTML: coverage/html/cover-index.html~%~
@@ -344,22 +362,23 @@ cl-mcp.asd が :depends-on に新しい依存を追加したときに黙って d
   (clear-coverage-cache cache)
   (dolist (system (third-party-dependencies))
     (asdf:load-system system))
-  (let ((systems (cl-mcp-source-systems root)))
+  (let* ((files (coverage-source-files root))
+         (systems (cl-mcp-source-systems files)))
     (proclaim '(optimize sb-cover:store-coverage-data))
     (asdf:load-system "cl-mcp" :force systems)
     ;; Load modules outside the default cl-mcp dependency graph while
     ;; instrumentation is enabled. The empty cache makes ASDF compile them.
     (dolist (system systems)
       (asdf:load-system system))
-    (proclaim '(optimize (sb-cover:store-coverage-data 0))))
-  ;; Load the tests without :FORCE to reuse the instrumented FASLs.
-  (asdf:load-system :cl-mcp/tests)
-  (let ((suites (test-package-names)))
-    (check-known-coverage root)
-    ;; Exclude both the initial loads and the direct self-check from the report.
-    (sb-cover:reset-coverage)
-    (run-coverage-tests suites)
-    (generate-reports root suites))
+    (proclaim '(optimize (sb-cover:store-coverage-data 0)))
+    ;; Load the tests without :FORCE to reuse the instrumented FASLs.
+    (asdf:load-system :cl-mcp/tests)
+    (let ((suites (test-package-names)))
+      (check-known-coverage root)
+      ;; Exclude both the initial loads and the direct self-check from the report.
+      (sb-cover:reset-coverage)
+      (run-coverage-tests suites)
+      (generate-reports root suites files)))
   0)
 
 (defun main (&rest argv)
