@@ -53,3 +53,31 @@
               (ok (equal script bootstrap))
               (ok (member (uiop:native-namestring script) args :test #'equal))
               (ok (some (lambda (arg) (search tree arg)) args))))))))
+
+(deftest only-matching-successful-loads-record-a-worker-source
+  (let ((dir (asdf:system-relative-pathname "cl-mcp" "tests/"))
+        (worker (cl-mcp/src/worker-client:make-worker))
+        (args (make-hash-table :test 'equal))
+        (reply (make-hash-table :test 'equal)))
+    (uiop:with-temporary-file (:directory dir :type "asd" :pathname file)
+      (setf (gethash "system" args) "example"
+            (gethash "system" reply) "example"
+            (gethash "status" reply) "loaded"
+            (gethash "asd_location" reply) "external"
+            (gethash "resolved_asd" reply) (uiop:native-namestring (truename file)))
+      (flet ((record ()
+               (cl-mcp/src/worker-client::%record-load-source worker args reply)
+               (cl-mcp/src/worker-client:worker-source-directories worker)))
+        (ok (equal (list (truename dir)) (record)))
+        (ok (null (cl-mcp/src/worker-client:worker-source-directories
+                   (cl-mcp/src/worker-client:make-worker))))
+        (dolist (bad '(("status" "error") ("system" "another") ("isError" t)
+                       ("asd_location" "project") ("resolved_asd" 1)
+                       ("resolved_asd" "relative.asd")))
+          (let* ((key (first bad)) (old (gethash key reply)))
+            (setf (gethash key reply) (second bad))
+            (ok (null (record)))
+            (setf (gethash key reply) old)
+            (ok (record))))
+        (setf (gethash "isError" reply) 'yason:false)
+        (ok (record))))))

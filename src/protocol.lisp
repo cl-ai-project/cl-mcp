@@ -38,9 +38,9 @@
                 #:set-project-root
                 #:with-session-project-root)
   (:import-from #:cl-mcp/src/pool
-                #:send-root-to-session-worker)
+                #:send-root-to-session-worker #:session-source-directories)
   (:import-from #:cl-mcp/src/proxy
-                #:cancel-request)
+                #:cancel-request #:*use-worker-pool*)
   (:import-from #:cl-mcp/src/inline-cancel
                 #:cancel-inline-request)
   (:import-from #:cl-mcp/src/utils/sanitize
@@ -53,7 +53,7 @@
                 #:json-too-deep-p
                 #:+max-json-nesting+)
   (:import-from #:cl-mcp/src/utils/paths
-                #:broad-root-p
+                #:broad-root-p #:*session-source-directories*
                 #:native-path-namestring)
   (:import-from #:cl-mcp/src/server-instructions
                 #:server-instructions)
@@ -366,8 +366,13 @@ Dispatches notifications/initialized and notifications/cancelled."
     (let ((handler (and local (get-tool-handler local))))
       (cond
         (handler
-          (call-with-repl-session state id local args
-                                  (lambda () (%dispatch-tool handler state id local args))))
+          (call-with-repl-session
+           state id local args
+           (lambda ()
+             ;; Select the source roots after agent_id selects its own session.
+             (let ((*session-source-directories*
+                     (and *use-worker-pool* (session-source-directories *current-session-id*))))
+               (%dispatch-tool handler state id local args)))))
         ;; A tool that exists but is switched off is a setting to change, not
         ;; a name to correct, and saying "not found" sends the caller looking
         ;; for a spelling mistake that is not there.

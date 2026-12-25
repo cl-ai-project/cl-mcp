@@ -28,7 +28,7 @@
                 #:worker
                 #:spawn-worker #:worker-rpc #:kill-worker
                 #:signal-worker-terminate
-                #:worker-state #:worker-session-id
+                #:worker-state #:worker-session-id #:worker-source-directories
                 #:worker-init-state #:worker-init-error
                 #:record-worker-termination
                 #:worker-leaked-threads #:worker-idle-since
@@ -86,7 +86,7 @@
            #:pool-spawn-cancelled
            #:pool-worker-initializing #:pool-worker-init-failed #:init-failed-worker-id
            #:*recovery-threads*
-           #:find-session-worker
+           #:find-session-worker #:session-source-directories
            #:pool-status-info))
 
 (in-package #:cl-mcp/src/pool)
@@ -1740,6 +1740,13 @@ Used by cancel-request to avoid spawning a worker just to kill it."
       (when (and entry (typep entry 'worker)
                  (eq :bound (worker-state entry)))
         entry))))
+
+(defun session-source-directories (session-id)
+  "Snapshot the loaded sources of SESSION-ID's current worker, without spawning.
+Check the process as well as its binding, even before the next health check."
+  (let ((worker (and session-id (find-session-worker session-id))))
+    (when (and worker (%worker-alive-p worker))
+      (worker-source-directories worker))))
 
 (defun call-with-verification-worker (function)
   "Call FUNCTION on a fresh worker outside session affinity, then end it.

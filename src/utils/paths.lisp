@@ -12,6 +12,7 @@
            #:path-inside-p
            #:canonical-path
            #:allowed-read-path
+           #:worker-asd-directory #:*session-source-directories*
            #:ensure-write-path
            #:write-path-refused
            #:write-path-refused-path
@@ -134,20 +135,28 @@ definitions during a read check, even for a path we end up refusing."
   (let ((system (asdf:registered-system name)))
     (and system (ignore-errors (asdf:system-source-directory system)))))
 
+(defvar *session-source-directories* nil
+  "Physical source directories loaded by this tool call's live session worker.
+A read-only snapshot. The write policy and automatic ASDF discovery never use it.")
+
 (defun allowed-read-path (pn)
   "Return PN (as absolute pathname) if readable per policy, else NIL.
-Allows project-root subpaths and source dirs of registered ASDF systems.
+Allows the project, registered ASDF sources and this session's loaded sources.
 Resolves symlinks via TRUENAME before containment checks to prevent
 symlink-based path traversal."
   (ensure-project-root)
   (let* ((abs (canonical-path pn))
          ;; Resolve symlinks to get real filesystem path
-         (resolved (or (handler-case (truename abs) (file-error () nil)) abs))
+         (physical (handler-case (truename abs) (file-error () nil)))
+         (resolved (or physical abs))
          (normalized-abs (if (uiop/filesystem:directory-exists-p resolved)
                              (uiop/pathname:ensure-directory-pathname resolved)
                              resolved))
          (project-ok (path-inside-p normalized-abs (%resolved-project-directory))))
-    (when project-ok
+    (when (or project-ok
+              (and physical
+                   (some (lambda (root) (path-inside-p normalized-abs root))
+                         *session-source-directories*)))
       (return-from allowed-read-path normalized-abs))
     ;; Check ASDF system directories (also resolve symlinks)
     (let ((systems (asdf:registered-systems)))
@@ -413,6 +422,10 @@ can reload definitions. Never retain these roots across searches."
   (ensure-project-root)
   (let ((seen (make-hash-table :test #'equal)))
     (setf (gethash (%resolved-project-directory) seen) t)
+    ;; Do not resolve an old root again. A replacement symlink must not
+    ;; redirect the allowance to a different physical directory.
+    (dolist (root *session-source-directories*)
+      (setf (gethash root seen) t))
     (dolist (name (asdf:registered-systems))
       (let* ((dir (%registered-source-directory name))
              (root (when dir (handler-case (truename dir) (file-error () nil)))))
@@ -429,10 +442,9 @@ can reload definitions. Never retain these roots across searches."
 Shares RESOLVE-PATH-IN-PROJECT's calling contract: a NIL or empty PATH resolves
 to *project-root*, a relative PATH is merged against it, MUST-EXIST signals when
 the target does not exist, and a disallowed PATH signals rather than returning
-NIL. The containment rule is ALLOWED-READ-PATH's instead: subpaths of
-*project-root* AND source directories of registered ASDF systems are both
-accepted. Use this for read-only tools, which should reach the dependency
-sources that the read tools already expose."
+NIL. ALLOWED-READ-PATH accepts the project, registered ASDF source trees
+and existing sources of dependencies loaded by the session's live worker.
+Use this for read-only tools."
   (%resolve-readable-path path must-exist #'allowed-read-path))
 
 (declaim (ftype (function ((or null string pathname)) (or null string))
@@ -474,6 +486,24 @@ link, e.g. /tmp on macOS."
                            (or (equal resolved blocked)
                                (equal resolved (uiop:truename* blocked)))))))
               *broad-root-deny-list*))))
+
+(defun worker-asd-directory (path)
+  "Check a worker's resolved_asd without reading or loading the definition.
+Require the absolute native path of a regular .asd in a specific project
+directory. A missing or redirected definition must not widen read access."
+  (when (stringp path)
+    (ignore-errors
+      (let* ((file (uiop:parse-unix-namestring path))
+             (dir (uiop:pathname-directory-pathname file)))
+        (and (uiop:absolute-pathname-p file)
+             (not (wild-pathname-p file))
+             (equalp "asd" (pathname-type file))
+             (equal file (truename file))
+             ;; SB-POSIX expects a simple string. The wire can supply a
+             ;; string with a fill pointer.
+             (sb-posix:s-isreg (sb-posix:stat-mode (sb-posix:stat (coerce path 'simple-string))))
+             (not (broad-root-p dir))
+             dir)))))
 
 (defun native-path-namestring (pathname)
   "Return PATHNAME as a filesystem path string, or NIL for NIL.

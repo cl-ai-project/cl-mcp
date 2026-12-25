@@ -320,6 +320,22 @@ scratch directories %SCRATCH-DIR made."
                   (format nil "every spawn for the session saw its root; saw ~S"
                           seen)))))))))
 
+(deftest session-sources-end-with-the-worker
+  (with-isolated-roots ("source-death")
+    (with-fake-pool (ledger :warmup 0)
+      (let* ((id "source-death")
+             (worker (get-or-assign-worker id))
+             (dir (uiop:temporary-directory)))
+        (setf (gethash "loaded" (cl-mcp/src/worker-client::worker-loaded-sources worker)) dir)
+        (ok (equal (list dir) (cl-mcp/src/pool:session-source-directories id)))
+        (setf (gethash worker (ledger-dead ledger)) t)
+        (ok (null (cl-mcp/src/pool:session-source-directories id))
+            "a dead worker confers no access even before the next health check")
+        (cl-mcp/src/pool::%check-worker-health)
+        (run-pending-work ledger)
+        (ok (not (eq worker (get-or-assign-worker id))))
+        (ok (null (cl-mcp/src/pool:session-source-directories id)))))))
+
 (deftest an-agents-first-worker-starts-with-its-root-before-publication
   (let ((id (cl-mcp/src/state:make-dedicated-repl-id))
         (root (%scratch-dir "agent-first-root"))

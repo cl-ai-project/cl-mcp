@@ -598,8 +598,8 @@ macros run) to pick the next step: a file that reader accepts is reported as a
 likely false positive with no fix attached, and a file broken on a delimiter is
 sent to the fs-write-file overwrite path."
   :args ((path :type :string
-               :description "Path relative to the project root, or absolute inside it or a
-registered ASDF system (mutually exclusive with code)")
+               :description "Path readable by fs-read-file, including dependencies loaded
+with load-system in this session's live worker (mutually exclusive with code)")
          (code :type :string
                :description "Raw code string to check (mutually exclusive with path)")
          (offset :type :integer

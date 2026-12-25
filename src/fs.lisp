@@ -724,12 +724,13 @@ the returned window -- because of limit or that cap -- the text ends with a
 truncated, next_offset, file_length (bytes) and read_length.  An empty answer
 says why: [Nothing read: offset N is at or past the end of the file.], or that
 the limit was 0, or that the file is empty.
-It can only open files in the project or in loaded dependent libraries.
+Read from the project or a registered ASDF source tree. For an external
+dependency, use load-system in the same session and agent_id first.
 
 For .lisp and .asd files, prefer 'lisp-read-file' instead - it provides
 collapsed signatures view that saves ~70% of context window tokens."
   :args ((path :type :string :required t
-               :description "Absolute path inside the project or a registered ASDF system")
+               :description "Project-relative path or an absolute path under a readable source root")
          (offset :type :integer
                  :description "0-based character offset to start reading")
          (limit :type :integer
@@ -818,14 +819,14 @@ lisp-edit-form with the readtable parameter."))
 
 (define-tool "fs-list-directory"
   :description "List entries in a directory, filtering hidden and build artifacts.
-Use absolute paths inside the project or an ASDF system.
+Use the same source roots as fs-read-file, including external dependencies
+loaded with load-system in this session's live worker.
 
 Dotfiles (names starting with '.' such as .gitignore) are omitted by
 default. Pass show_hidden=true to include them. Build artifacts (fasl
 family) are always filtered so listings stay useful."
   :args ((path :type :string :required t
-               :description "Absolute directory path under the project root or a registered
-ASDF system")
+               :description "Directory path under a readable source root")
          (show-hidden :type :boolean :default nil
                       :description "Include dotfiles and entries that would normally be hidden."))
   :body

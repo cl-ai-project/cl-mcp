@@ -53,6 +53,9 @@ asdf:load-asd or on the ASDF source registry / Quicklisp search paths). When it
 is not, a matching <name>.asd under the project root is found, registered and
 loaded (the response then carries auto_discovered_asd).
 Check resolved_asd and asd_location before testing a project with an installed namesake.
+In pooled mode a successful load of an external system lets file tools read and
+search its validated source directory in this session and agent_id. This access
+ends with the worker.
 
 force=true clears ASDF's loaded state, but ASDF still recompiles only the files
 it judges stale by their timestamps (one-second resolution).  A file of the

@@ -18,6 +18,8 @@
                 #:path-inside-p
                 #:canonical-path
                 #:allowed-read-path
+                #:*session-source-directories*
+                #:worker-asd-directory
                 #:ensure-write-path
                 #:resolve-path-in-project
                 #:resolve-readable-path
@@ -91,6 +93,58 @@
    (lambda (root)
      (declare (ignore root))
      (ok (null (allowed-read-path #P"/etc/passwd")))))))
+
+(deftest worker-asd-directory-needs-a-physical-definition
+  (call-with-temp-project-root
+   (lambda (root)
+     (let* ((dir (merge-pathnames (uiop:parse-unix-namestring "日本語 [1]/") root))
+            (definition (merge-pathnames "example.asd" dir))
+            (alias (merge-pathnames "alias.asd" dir))
+            (other (merge-pathnames "example.lisp" dir)))
+       (flet ((checked (path)
+                (worker-asd-directory (native-path-namestring path))))
+         (ensure-directories-exist definition)
+         (dolist (file (list definition other))
+           (with-open-file (out file :direction :output :if-exists :error)
+             (write-line "(error \"This file must not be evaluated\")" out)))
+         (sb-posix:symlink (native-path-namestring definition) (native-path-namestring alias))
+         (ok (equal (truename dir) (checked definition)))
+         ;; JSON decoders can return a string with a fill pointer.
+         (let* ((text (native-path-namestring definition))
+                (json (make-array (length text) :element-type 'character
+                                                :fill-pointer t :initial-contents text)))
+           (ok (equal (truename dir) (worker-asd-directory json))))
+         (ok (null (checked #P"example.asd")))
+         (ok (null (checked other)))
+         (ok (null (checked alias)))
+         (ok (null (checked (merge-pathnames "missing.asd" dir))))
+         (delete-file definition)
+         (ok (null (checked alias))))))))
+
+(deftest session-source-directory-cannot-be-redirected
+  (call-with-temp-project-root
+   (lambda (base)
+     (let* ((*project-root* (merge-pathnames "app/" base))
+            (source (merge-pathnames "lib/" base))
+            (link (native-path-namestring (merge-pathnames "lib" base)))
+            (other (merge-pathnames "other/" base))
+            (file (merge-pathnames "private.lisp" other)))
+       (ensure-directories-exist *project-root*)
+       (ensure-directories-exist source)
+       (ensure-directories-exist file)
+       (with-open-file (out file :direction :output :if-exists :error)
+         (write-line ";; not a dependency" out))
+       (let ((*session-source-directories* (list (truename source))))
+         (ok (equal source (resolve-readable-tree source)))
+         (uiop:delete-empty-directory source)
+         (sb-posix:symlink (native-path-namestring other) link)
+         (unwind-protect
+              (let ((redirected (merge-pathnames "private.lisp" source)))
+                (ok (equal file (truename redirected)))
+                (ok (null (allowed-read-path redirected)))
+                (ok (handler-case (progn (resolve-readable-tree source) nil)
+                      (error (e) (search "outside project root" (princ-to-string e))))))
+           (sb-posix:unlink link)))))))
 
 (deftest read-check-leaves-asdf-load-state-alone
   (call-with-temp-project-root
