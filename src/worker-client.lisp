@@ -169,6 +169,9 @@ and the cancellation stands."))
 
 (defstruct worker
   "Represents a child worker process and its communication channel.
+QUEUE-LOCK protects STREAM-QUEUE, the FIFO list of RPC tickets for this worker.
+Only the first ticket may acquire STREAM-LOCK. Release QUEUE-LOCK before
+waiting for the stream or running the RPC.
 The pool lock protects INIT-STATE and INIT-ERROR. INIT-STATE is NIL until the
 per-worker hook starts, then :INITIALIZING until it reaches :RUNNING or :FAILED.
 INIT-ERROR holds the failure message in :FAILED state and is NIL otherwise.
@@ -188,7 +191,7 @@ units, or NIL while an exchange is in progress. It is for diagnostics only."
   (stream nil)
   (socket nil)
   (stream-lock (make-lock "worker-stream-lock"))
-  ;; Ordered RPC waiters. Shutdown still takes the stream lock directly.
+  ;; Shutdown still takes the stream lock directly.
   (queue-lock (make-lock "worker-queue-lock"))
   (stream-queue nil)
   (tcp-port nil)
@@ -229,6 +232,11 @@ units, or NIL while an exchange is in progress. It is for diagnostics only."
   (last-crash-reason nil)
   (last-exit-status nil)
   (last-exit-code nil))
+
+(setf (documentation 'worker-queue-lock 'function)
+      "Return the lock protecting this worker's queue of RPC tickets."
+      (documentation 'worker-stream-queue 'function)
+      "Return the RPC tickets in FIFO order. Hold WORKER-QUEUE-LOCK while accessing them.")
 
 (setf (documentation 'worker-loaded-sources 'function)
       "Return the worker's synchronized map of loaded system names to external source directories.")
