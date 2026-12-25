@@ -2123,6 +2123,65 @@ Notes:
 ## `run-tests`
 Run tests for a system and return structured results with pass/fail counts and failure details.
 
+### Check the saved source
+
+After deleting or renaming a function, a normal run can pass because the old
+definition still answers in the REPL. To check saved source in a fresh
+cl-mcp worker, set `clean` to `true`.
+
+```json
+{"system":"my-project/tests","clean":true}
+```
+
+This starts an unbound worker, runs the same test selection or discovery,
+and discards it. The session keeps its definitions, debugger state and object
+IDs. The worker skips the session init hook. It starts with the ordinary
+cl-mcp worker runtime, then directs ASDF compilation for the test run,
+including dependencies outside the project, to its own empty cache.
+It does not inherit in-memory source registry changes. Check `resolved_asd`.
+Tests still have access to the filesystem and external services.
+
+The server allows one check at a time. With pooling enabled it needs a worker
+slot and counts towards `CL_MCP_MAX_POOL_SIZE`. A concurrent check or a full
+pool returns `execution_status="not-executed"`. The test timeout starts after
+worker startup.
+Cancelling a running check or deleting its HTTP session stops the
+disposable worker. The result keeps
+the normal verdict, counts and bounded failure index. Inspection IDs described
+below are available only on normal runs because the disposable worker exits.
+
+The report adds the following fields.
+
+- `clean` is true. `load_warning_count` counts load warnings other than
+  redefinitions. `load_warnings` shows the last 20 messages of up to 1,000
+  characters each, including late warnings about undefined functions.
+  These fields remain available if the tests time out after loading.
+  They are omitted if the loader is still active at the deadline.
+- `image_drift.status` is `"compared"` when a comparison was possible.
+  `packages_checked` counts packages whose recorded defining file belongs
+  to the registered ASDF project in the live image. When `repl-eval` has
+  replaced a package's source record, the saved project must define the
+  package for it to be included. `functions`, `macros`,
+  `methods`, `exports` and `uses` list names or signatures present there
+  and missing immediately after loading the saved system, before tests run.
+  This covers functions and generics named in those packages and methods
+  specialized on their classes, even on external generics such as
+  `cl:print-object`. A method with both name and classes outside the
+  project, changes to function bodies and variable values are outside
+  this comparison.
+- `image_drift.systems` lists loaded systems outside the test system's
+  declared dependency closure, excluding the worker's startup systems and
+  the Rove reporter loaded by the test runner. With the worker pool off,
+  the server's dependencies are excluded too. These systems can satisfy
+  an undeclared dependency even in the fresh worker, so a passing run
+  cannot guarantee a complete `:depends-on` list.
+  These are candidates to review. A system loaded for unrelated work can
+  appear here. Each list shows at most 20 entries of up to 500 characters,
+  with `<field>_omitted` counting further entries.
+- `image_drift.status` is `"unavailable"` with a `reason` when the live
+  inventory is unavailable, the two ASDF definitions differ or the load
+  did not finish. A failed comparison does not change the test verdict.
+
 ### Discover tests before selecting them
 
 Set `discover_only` to `true` to list individual tests that Rove or FiveAM can
@@ -2204,6 +2263,7 @@ Input:
 - `system` (string, required): ASDF system name to test (e.g., `"my-project/tests"`). A system ASDF does not know yet is looked for under the project root, as `load-system` does; a name found nowhere is reported as such, not as a broken worker. The system and its direct `<system>/...` dependencies are cleared and their `.asd` read again, so every system defined there that the test system reaches is loaded again; any other file of a package-inferred system, or of a system defined in another `.asd`, is loaded again only when its FASL is stale, so a definition made in `repl-eval` there stays for the run. A file of its tree written in the same second as its fasl has the fasl deleted first, so an edit made right after a compile is what runs (ASDF's timestamps have one-second resolution). Rove keeps every test and hook (`setup`, `teardown`, `defhook`) it has loaded, so before that load the ones made by the files it is about to load again (as ASDF's plan for it names them) are dropped, and the load makes again what those files still hold: a `deftest` deleted from one of them no longer runs, and a file the load leaves alone -- one another system shares, or one sharing a package with a reloaded file -- keeps all its tests. The runner records each test's ASDF component by suite. For hooks and tests without that record, it uses the file in SBCL's function name. If no file is available, as can happen under `repl-eval`, it drops the entry only when a reloaded file defines its package.
 - `framework` (string, optional): Force a specific framework (`"rove"`, `"fiveam"`, `"prove"`, `"asdf"`, or `"auto"` for auto-detect). Auto-detection reads the test system's own `:depends-on`: a framework the system declares directly wins, then one reached transitively, and only for a system ASDF has not registered does it fall back to guessing from the loaded packages. Detection never loads anything.
 - `test` (string, optional): Run only a specific test by fully qualified name (e.g., `"my-package::my-test-name"`)
+- `clean` (boolean, default `false`) checks saved source in a disposable worker.
 - `discover_only` (boolean, default `false`) lists selectable tests for Rove or FiveAM.
 - `tests` (array of strings, optional): Run only the listed fully qualified tests
   Rove and FiveAM resolve selections against the requested ASDF system and its dependencies.
@@ -2459,13 +2519,15 @@ Return worker pool diagnostic information. No arguments required.
 
 Output fields:
 - `pool_running` (boolean): whether the pool health monitor is active
-- `total_workers` (integer): total live workers (bound + standby)
-- `bound_count` (integer): workers assigned to sessions
+- `total_workers` (integer): workers currently tracked by the pool
+- `bound_count` (integer): total minus standby, including a disposable
+  `verifying` worker and any crashed worker awaiting removal
 - `standby_count` (integer): idle workers available for assignment
 - `max_pool_size` (integer): configured maximum worker count
 - `warmup_target` (integer): target number of warm standby workers
 - `workers` (array): per-worker details including `id`, `state` (the worker's state in lower
-  case, normally `bound` or `standby`), `session` (string or null; longer ids are cut to 8
+  case, normally `bound` or `standby`, or `verifying` for a saved-source check),
+  `session` (string or null; longer ids are cut to 8
   characters plus `...`), `pid`, `tcp_port`, and `leaked_threads` (threads a deadline could
   not stop, as of that worker's last answer; the text shows it when non-zero)
 - Bound workers also show `idle_seconds`, whole seconds since the last worker RPC

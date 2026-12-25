@@ -986,6 +986,9 @@ listed in failures_index, and in the text when it has failures past
 *FAILURES-DETAILED*, with an object-id that holds all its failures whole.  The
 failures of the tests past it are counted, under one object-id of their own.")
 
+(defvar *retain-test-objects* t
+  "Bound by BUILD-RUN-TESTS-RESPONSE. A disposable worker cannot offer inspection.")
+
 (defparameter *failure-field-max-chars* 1000
   "Characters of one field of a test's failure -- its name, description, form,
 values, reason or frame -- written into run-tests' text (%CLIP-FAILURE-FIELD).
@@ -1001,9 +1004,10 @@ object-id on the failure or list holds the original."
         (tail (- limit head)))
     (if (<= (length text) limit)
         text
-        (let ((cut (format nil "~A … [~D of ~D chars cut; whole under its object-id] … ~A"
+        (let ((cut (format nil "~A … [~D of ~D chars cut~:[~;; whole under its object-id~]] … ~A"
                            (subseq text 0 head) (- (length text) limit)
-                           (length text) (subseq text (- (length text) tail)))))
+                           (length text) *retain-test-objects*
+                           (subseq text (- (length text) tail)))))
           ;; Just past the limit, the marker would be longer than what it cuts.
           (if (< (length cut) (length text)) cut text)))))
 
@@ -1109,10 +1113,10 @@ room for their reasons and hints."
                                      (object (if (= 1 (length failures))
                                                  (aref failures 0)
                                                  (coerce failures 'simple-vector)))
-                                     (id (register-object object))
+                                     (id (and *retain-test-objects* (register-object object)))
                                      (first (aref failures 0))
-                                     (entry (make-ht "failures" (length failures)
-                                                     "object_id" id)))
+                                     (entry (make-ht "failures" (length failures))))
+                                (when id (setf (gethash "object_id" entry) id))
                                 ;; Keyed by group, and by the failure for a test
                                 ;; with one, so a cut detailed failure reuses it.
                                 (setf (gethash group ids) id
@@ -1140,9 +1144,10 @@ room for their reasons and hints."
                                      table)
                             (coerce (second group) 'simple-vector))
                       (incf count (length (second group)))))
-                  (make-ht "failures" count
-                           "tests" (length rest)
-                           "object_id" (register-object table))))))
+                  (let ((entry (make-ht "failures" count "tests" (length rest))))
+                    (when *retain-test-objects*
+                      (setf (gethash "object_id" entry) (register-object table)))
+                    entry)))))
     (flet ((field (text)
              (cond (index-p (%clip-failure-field text))
                    ;; Leave room for the 4000-character compiler tail plus
@@ -1166,7 +1171,8 @@ room for their reasons and hints."
                                      raw shown)))
                  (destructuring-bind (name description form got reason frame) shown
                    (format stream "  ~D. ~A~@[ [object-id: ~A]~]~%" (1+ i) name
-                           (and cut (or (gethash fail ids) (register-object fail))))
+                           (and cut *retain-test-objects*
+                                (or (gethash fail ids) (register-object fail))))
                    (when description (format stream "     ~A~%" description))
                    (when form (format stream "     Form: ~A~%" form))
                    (when got (format stream "     Got: ~A~%" got))
@@ -1178,17 +1184,18 @@ room for their reasons and hints."
         (format stream "  ~D more failure~:P without details, from:~%" (- total detailed))
         (dolist (group indexed)
           (when (plusp (third group))
-            (format stream "    ~A~@[ (~D failures in all)~] [object-id: ~A]~%"
+            (format stream "    ~A~@[ (~D failures in all)~]~@[ [object-id: ~A]~]~%"
                     (field (first group))
                     (let ((count (length (second group)))) (and (> count 1) count))
                     (gethash group ids))))
         (when rest-entry
-          (format stream "    ... and ~D more failure~:P from ~D more test~:P ~
-                          [object-id: ~A]~%"
+          (format stream "    ... and ~D more failure~:P from ~D more test~:P~
+                          ~@[ [object-id: ~A]~]~%"
                   (gethash "failures" rest-entry) (gethash "tests" rest-entry)
                   (gethash "object_id" rest-entry)))
-        (format stream "  inspect-object an object-id to read those failures whole: ~
-                        a vector lists each failure's own id, a table each test's.~%")))
+        (when *retain-test-objects*
+          (format stream "  inspect-object an object-id to read those failures whole: ~
+                          a vector lists each failure's own id, a table each test's.~%"))))
     (values index rest-entry)))
 
 (defparameter *test-detail-budget* 65536
@@ -1225,11 +1232,11 @@ as the budget runs out, without copying or encoding the remaining data."
 If an unusually large capture or source still overflows the budget, keep
 the verdict, counts and index, with one handle to the report as built."
   (if (minusp (%test-budget-left report (floor +max-json-line-bytes+ 8)))
-      (let* ((id (register-object report))
-             (small (make-ht "report_object_id" id
-                             "content" (text-content
-                                        (format nil "~A~%Large report [object-id: ~A]~%"
-                                                (%clip-failure-field summary 4000) id)))))
+      (let* ((id (and *retain-test-objects* (register-object report)))
+             (text (format nil "~A~%Large report shortened~@[ [object-id: ~A]~]~%"
+                           (%clip-failure-field summary 4000) id))
+             (small (make-ht "content" (text-content text))))
+        (when id (setf (gethash "report_object_id" small) id))
         (%copy-observation-counts report small)
         (dolist (field '("verdict" "passed" "failed" "pending" "duration_ms" "framework"
                          "success" "counts_available" "failures_index_rest"))
@@ -1303,7 +1310,7 @@ later ones. Charge the compact entries against the same array budget."
       (setf (gethash (concatenate 'string field "_omitted") report) omitted)
       ;; Failures are already reachable from the index or the synthetic
       ;; failure's id. Passing test names have no index.
-      (when (equal field "passed_tests")
+      (when (and *retain-test-objects* (equal field "passed_tests"))
         (setf (gethash "passed_tests_object_id" report) (register-object entries))))))
 
 (defun %test-list-preview (report field entries)
@@ -1339,16 +1346,17 @@ Keep the original list for inspection if even one field was shortened."
           (setf (gethash field report) shown))
         (when cut
           (setf (gethash (concatenate 'string field "_omitted") report)
-                (- (length items) count)
-                (gethash (concatenate 'string field "_object_id") report)
-                (register-object items)))
+                (- (length items) count))
+          (when *retain-test-objects*
+            (setf (gethash (concatenate 'string field "_object_id") report)
+                  (register-object items))))
         shown))))
 
 (defun %write-test-list-note (stream report field)
   (let ((id (gethash (concatenate 'string field "_object_id") report))
         (more (gethash (concatenate 'string field "_omitted") report)))
-    (when id
-      (format stream "~&  ~A: ~A. Full list [object-id: ~A]~%"
+    (when more
+      (format stream "~&  ~A: ~A.~@[ Full list [object-id: ~A]~]~%"
               field (if (plusp more)
                         (format nil "~D more entr~:@P" more)
                         "some fields shortened")
@@ -1387,8 +1395,9 @@ Keep the original list for inspection if even one field was shortened."
                     finally (return count))))
     (when (< end count)
       (setf (gethash "tests" report) (subseq names 0 end)
-            (gethash "tests_omitted" report) (- count end)
-            (gethash "tests_object_id" report) (register-object names)))
+            (gethash "tests_omitted" report) (- count end))
+      (when *retain-test-objects*
+        (setf (gethash "tests_object_id" report) (register-object names))))
     (let ((summary
             (with-output-to-string (out)
               (format out "Discovered ~D selectable test~:P for ~A (~A). No tests run."
@@ -1400,13 +1409,14 @@ Keep the original list for inspection if even one field was shortened."
             (gethash "verdict" report) "discovered")
       report)))
 
-(defun build-run-tests-response (test-result)
+(defun build-run-tests-response (test-result &key ((:retain-objects *retain-test-objects*) t))
   "Build the standard run-tests response with summary text.
 TEST-RESULT is the hash-table returned by run-tests core.
 Returns a new hash-table with content, verdict (%RUN-TESTS-VERDICT, decided with
 the summary's headline), counts, and failure details, with failures_index and
 failures_index_rest for a run with real failures: writing the failures
-(%WRITE-FAILURES) registers them in this image's object registry.
+(%WRITE-FAILURES) registers them in this image's object registry unless
+RETAIN-OBJECTS is NIL for a disposable worker.
 Includes rich failure details (description, form, values), bounded by
 %WRITE-FAILURES, and debug output in the summary text so MCP clients rendering
 only content[].text see them. Bound detail arrays before crossing the worker wire.

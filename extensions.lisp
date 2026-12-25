@@ -34,6 +34,7 @@ names before the server has loaded and retain the owners of installed Lisp tools
 
 (defparameter +core-worker-methods+
   '("worker/authenticate" "worker/ping" "worker/eval" "worker/load-system" "worker/run-tests"
+    "worker/test-image"
     "worker/code-find" "worker/code-describe" "worker/code-find-references" "worker/clos-describe"
     "worker/clos-verify-source" "worker/inspect-object" "worker/macroexpand"
     "worker/set-project-root" "worker/init-start" "worker/init-status")
