@@ -7,6 +7,7 @@
   (:import-from #:cl-mcp/src/macroexpand-core
                 #:*backquote-template-marker* #:*shadowed-binding-marker*)
   (:import-from #:cl-mcp/src/lisp-edit-form-core
+                #:%decode-name-token
                 #:%detect-readtable-before-node
                 #:%locate-target-form
                 #:form-location-path
@@ -45,13 +46,6 @@ Compared case-insensitively against SYMBOL-NAME, never against a symbol:
 symbols recovered from the CST can be homeless once package-context
 teardown has run, so only their name is reliable.")
 
-(defun %bare-symbol-name (name)
-  "Return NAME without any package qualifier: \"pkg:sym\" becomes \"sym\"."
-  (let ((colon (position #\: name :from-end t)))
-    (if colon
-        (subseq name (1+ colon))
-        name)))
-
 (defun %validate-level (level)
   "Signal ARG-VALIDATION-ERROR unless LEVEL is a recognized expansion level.
 The :ENUM in the tool's arg spec only decorates the JSON schema; nothing
@@ -74,9 +68,8 @@ Each match is a list (NODE IN-TEMPLATE BINDING-OPERATOR SHADOWED-BY):
   SHADOWED-BY      the lower-case operator name of the nearest enclosing
                    form that binds SUB-FORM, else NIL.
 
-Comparison is case-insensitive and ignores any package qualifier written
-in SUB-FORM, because symbols recovered from the CST may be homeless after
-package-context teardown and only their SYMBOL-NAME is reliable.
+Only SYMBOL-NAME survives package-context teardown. Ignore package qualifiers.
+Match bare requests case-insensitively and escaped spellings exactly.
 
 A QUOTE subtree is not searched, and neither is #'name: nothing inside
 them is evaluated in that position, so a match there would always be
@@ -107,7 +100,8 @@ full code walker.
 
 Nested self-similar calls overlap: (double-it (double-it n)) yields two
 matches, the first of which contains the second."
-  (let ((wanted (%bare-symbol-name sub-form))
+  (let ((wanted (%decode-name-token sub-form))
+        (test (if (or (find #\| sub-form) (find #\\ sub-form)) #'string= #'string-equal))
         (binding-positions (make-hash-table :test #'eq))
         (found '()))
     (labels ((head-name (node)
@@ -162,14 +156,14 @@ matches, the first of which contains the second."
                    (when bindings
                      (dolist (pair (expr-children bindings))
                        (let ((pair-name (head-name pair)))
-                         (when (and pair-name (string-equal pair-name wanted))
+                         (when (and pair-name (funcall test pair-name wanted))
                            (setf operator (string-downcase name))
                            (setf (gethash pair binding-positions) operator)))))
                    operator)))
              (walk (node in-template shadowed-by)
                (when (eq (cst-node-kind node) :expr)
                  (let ((name (head-name node)))
-                   (when (and name (string-equal name wanted))
+                   (when (and name (funcall test name wanted))
                      (push (list node in-template
                                  (gethash node binding-positions)
                                  shadowed-by)

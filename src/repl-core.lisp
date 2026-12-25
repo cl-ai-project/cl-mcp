@@ -259,6 +259,15 @@ semantics."
       (or (ignore-errors (format nil "#<unprintable ~A>" (type-of value)))
           "#<unprintable>"))))
 
+(defun %reader-error-message (condition)
+  ;; SBCL appends a dump of the temporary input stream to a reader
+  ;; condition's report. Its simple-condition message already describes
+  ;; the offending input. Leave other reports alone.
+  (if (typep condition '(and reader-error simple-condition))
+      (apply #'format nil (simple-condition-format-control condition)
+             (simple-condition-format-arguments condition))
+      (princ-to-string condition)))
+
 (defun %do-repl-eval (input package safe-read print-level print-length max-output-length
                       &key locals-preview-frames locals-preview-max-depth
                            locals-preview-max-elements locals-preview-skip-internal
@@ -307,7 +316,8 @@ ERROR-CONTEXT is a plist with structured error info when an error occurs, NIL ot
       ;; are evaluated is caught inside %EVAL-FORMS, within its compilation unit.
       (handler-bind ((package-error
                        (lambda (e)
-                         (let* ((raw-msg (format nil "Package error: ~A" e))
+                         (let* ((raw-msg (format nil "Package error: ~A"
+                                                 (%reader-error-message e)))
                                 (msg (%truncate-output raw-msg max-output-length)))
                            (return-from %do-repl-eval
                              (values msg msg
@@ -319,7 +329,8 @@ ERROR-CONTEXT is a plist with structured error info when an error occurs, NIL ot
                                            :frames nil))))))
                      (reader-error
                        (lambda (e)
-                         (let* ((raw-msg (format nil "Reader error: ~A" e))
+                         (let* ((raw-msg (format nil "Reader error: ~A"
+                                                 (%reader-error-message e)))
                                 (msg (%truncate-output raw-msg max-output-length)))
                            (return-from %do-repl-eval
                              (values msg msg

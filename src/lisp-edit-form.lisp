@@ -2007,7 +2007,8 @@ A package prefix is ignored: \"asdf:defsystem\" and \"defsystem\" both match
 (\"def:thing\" or \"|def:thing|\" for (|DEF:THING| ...)); when the two readings
 name different forms, the call is refused as ambiguous.")
          (form_name :type :string :required t
-                    :description "Form name to match; for defmethod include specializers,
+                    :description "Copy the name from lisp-read-file. Preserve vertical
+bars and case in escaped symbols, e.g., |Foo| differs from foo. For defmethod include specializers,
 e.g., \"print-object ((obj my-class) stream)\" (a method whose name is unique matches
 by name alone). A name[N] suffix, 0-based, picks the Nth of several matches. For defstruct with
 options \"(defstruct (name opts...) ...)\", use just the bare struct name.

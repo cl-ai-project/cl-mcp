@@ -417,6 +417,10 @@ execution_status is \"execution-unknown\"."
             (gethash "execution_status" ht) "execution-unknown"))
     ;; Build enriched text for content[].text so MCP clients see everything
     (let* ((preview (gethash "result_preview" ht))
+           (details (gethash "error_context" ht))
+           (ctype (or (and details (gethash "condition_type" details)) "ERROR"))
+           (message (and details (gethash "message" details)))
+           (same-message (and details (equal printed message)))
            (next (and preview (inspection-continuation-text preview)))
            (marker (when object-id (format nil "[object-id: ~A]~@[~%~A~]" object-id next)))
            ;; Keep the continuation visible to a text-only client even when
@@ -426,6 +430,8 @@ execution_status is \"execution-unknown\"."
            (enriched
             (with-output-to-string (s)
               (when lead-with-marker (write-line marker s))
+              ;; Keep the headline at the top even when stdout fills the budget.
+              (when same-message (format s "[~A] " ctype))
               (write-string printed s)
               (when (and marker (not lead-with-marker))
                 (format s "~&~A" marker))
@@ -434,12 +440,13 @@ execution_status is \"execution-unknown\"."
               (when (and stderr (plusp (length stderr)))
                 (format s "~&~%;; stderr~%~A" stderr))
               (when error-context
-                (let ((ctype (sanitize-for-json
-                              (getf error-context :condition-type)))
-                      (msg (sanitize-for-json
-                            (getf error-context :message)))
-                      (restarts (getf error-context :restarts)))
-                  (format s "~&~%[~A] ~A" (or ctype "ERROR") (or msg ""))
+                (let ((restarts (getf error-context :restarts)))
+                  (cond
+                    ((not same-message)
+                     (format s "~&~%[~A] ~A" ctype (or message "")))
+                    ((and (or restarts (getf error-context :frames))
+                          (or (plusp (length stdout)) (plusp (length stderr))))
+                     (format s "~&~%")))
                   (when restarts
                     (format s "~&Restarts: ~{~A~^, ~}"
                             (mapcar (lambda (r)
@@ -1893,7 +1900,7 @@ second there is nothing to expand at all."
     (loop for result in results
           for index from 1
           for label = (getf result :label)
-          for shadowed = (and label (search *shadowed-binding-marker* label))
+          for shadowed = (and sub-form-p label (search *shadowed-binding-marker* label))
           do (format stream "~%[~D] ~A~%" index (or label "form"))
              (cond
                ((getf result :error)

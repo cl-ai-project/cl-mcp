@@ -38,12 +38,15 @@
   (:import-from #:cl-mcp/src/utils/paths
                 #:normalize-path-for-display)
   (:import-from #:cl-mcp/src/utils/sanitize
+                #:encode-json-text
                 #:sanitize-for-json
                 #:sanitize-error-message)
   (:import-from #:cl-mcp/src/utils/nesting #:lisp-nesting-limit)
   (:import-from #:cl-mcp/src/utils/strings
                 #:ensure-trailing-newline)
   (:import-from #:cl-mcp/src/lisp-edit-form-core
+                #:%symbol-name-text #:%flatten-symbol-lines
+                #:%downcase-name #:%collapse-whitespace
                 #:%feature-prefix-end
                 #:%skipped-feature-node-p
                 #:%wrapper-head-p
@@ -95,12 +98,8 @@ Unlike *SOURCE-PPRINT-DISPATCH*, DEFVAR is correct here: the entire value is
 the literal 0, so nothing is lost when a reload skips the initializer.")
 
 (defun %print-homeless-symbol-name (stream name)
-  "Write NAME to STREAM with case conversion honoring *PRINT-CASE*."
-  (write-string (ecase *print-case*
-                  (:downcase (string-downcase name))
-                  (:upcase name)
-                  (:capitalize (string-capitalize name)))
-                stream))
+  "Write NAME to STREAM with reader escapes and without a package prefix."
+  (write-string (%symbol-name-text name *print-case*) stream))
 
 (defun %print-source-symbol (stream sym)
   "Pprint-dispatch handler for symbols in lisp-read-file output.
@@ -346,27 +345,35 @@ PATTERN is a non-empty string that is not valid regex syntax."
           line))))
 
 (defun %definition-name-text (name)
-  "Return NAME, a definition's name, as the text name_pattern matches and the
-collapsed view shows: lower-cased, on one line, every whitespace run made one
-space.  A symbol gives its name without a package or #:, as the nine definers
-have always shown it.  Anything else -- a string, a list such as (setf foo) or
-(show :require-token t) -- is printed as a signature is, by
-*SIGNATURE-PPRINT-DISPATCH*, so a symbol left homeless by the reader's
-temporary package prints without #:.  name_pattern used to match
-PRIN1-TO-STRING, which kept the #: and could wrap a long name over lines, so a
-list name shown as (show ...) had to be matched as (#:show ...).  The whole
-text is lower-cased, a string's contents included, as name_pattern has always
-matched it and as the nine definers show their names."
-  (string-downcase
-   (%collapse-whitespace-runs
-    (if (symbolp name)
-        (symbol-name name)
-        (let ((*print-case* :downcase)
-              (*print-circle* (circular-p name))
-              (*print-pprint-dispatch* *signature-pprint-dispatch*)
-              (*print-right-margin* most-positive-fixnum))
-          (with-output-to-string (out)
-            (write name :stream out :pretty t :escape t :case :downcase)))))))
+  "Return the spelling shared by name_pattern and the collapsed signature.
+A symbol omits its package and retains the escapes needed to name it again.
+In a list, keep whitespace inside escapes, and keep the source printer's
+distinction between an uninterned symbol and a temporary package. For a
+multiline list also return its old one-line spelling for name_pattern."
+  (cond
+    ;; A literal line break cannot appear in a single-line outline. Retain
+    ;; the old flattened display for these names and for string designators.
+    ((symbolp name)
+     (let ((text (symbol-name name)))
+       (if (or (find #\Newline text) (find #\Return text))
+           (%flatten-symbol-lines text)
+           (%symbol-name-text text))))
+    ((stringp name)
+     (string-downcase (%collapse-whitespace-runs (prin1-to-string name))))
+    (t
+     (let* ((*print-case* :downcase)
+            (*print-circle* (circular-p name))
+            (*print-pprint-dispatch* *signature-pprint-dispatch*)
+            (*print-right-margin* most-positive-fixnum)
+            (printed (write-to-string name :pretty t :escape t :case :downcase))
+            (text (%downcase-name (%collapse-whitespace printed))))
+       ;; A break left inside an escape is data. Flattening it could show
+       ;; another writer's exact (SETF |X Y|) selector. Give the JSON string
+       ;; the caller can use as form_name, including the escaped line break.
+       (if (or (find #\Newline text) (find #\Return text))
+           (values (format nil "#<multiline name ~A>" (encode-json-text text))
+                   (%downcase-name (%collapse-whitespace-runs printed)))
+           text)))))
 
 (defun %ffi-lisp-name (head name)
   "Return the Lisp name an FFI definer gives the definition named NAME, or NIL:
@@ -381,7 +388,7 @@ such a definition by that name, so name_pattern does too."
      (let ((symbol (find-if (lambda (part) (and part (symbolp part))) name))
            (string (find-if #'stringp name)))
        (and symbol string (not (keywordp symbol))
-            (string-downcase (symbol-name symbol)))))
+            (%symbol-name-text (symbol-name symbol)))))
     ((and (stringp name) (plusp (length name))
           (every (lambda (ch) (or (alphanumericp ch) (char= ch #\_))) name)
           (not (digit-char-p (char name 0))))
@@ -403,11 +410,9 @@ name_pattern finds it (issue #322)."
           (cond
             ((or (and (>= (length n) 3) (string= n "DEF" :end1 3))
                  (and (>= (length n) 7) (string= n "DEFINE-" :end1 7)))
-             (let ((text (%definition-name-text name))
-                   (lisp-name (%ffi-lisp-name head name)))
-               (if (and lisp-name (string/= lisp-name text))
-                   (list text lisp-name)
-                   (list text))))
+             (multiple-value-bind (text flat) (%definition-name-text name)
+               (remove-duplicates (remove nil (list text flat (%ffi-lisp-name head name)))
+                                  :test #'string= :from-end t)))
             ;; Not a COMMON-LISP operator -- (setf *x* ...), (format t ...) are
             ;; calls, not definitions -- nor in-package.
             ((and name (symbolp name) (not (keywordp name))
@@ -536,16 +541,10 @@ qualifiers and the docstring are found by walking its spine."
                  text)))
          (doc (%truncate-doc (%definition-docstring form kind)))
          ;; Use ~S to preserve colon for keyword qualifiers
-         (qual-str (when qualifiers (format nil "~{~(~S~)~^ ~}" qualifiers))))
-    (let ((*print-circle* (circular-p name)))
-      (if qual-str
-          (format nil "(~(~A~) ~(~A~) ~A ~A ...~@[ ;; ~A~])" head name qual-str
-                  args-display doc)
-          (format nil "(~(~A~) ~(~A~) ~A ...~@[ ;; ~A~])" head
-                  (if name
-                      name
-                      "")
-                  args-display doc)))))
+         (qual-str (when qualifiers (format nil "~{~S~^ ~}" qualifiers)))
+         (spelling (if name (%definition-name-text name) "")))
+    (format nil "(~(~A~) ~A ~@[~A ~]~A ...~@[ ;; ~A~])"
+            head spelling qual-str args-display doc)))
 
 (defparameter *definition-name-max-chars* 80
   "Characters of a definition's name shown in the collapsed line that
@@ -882,6 +881,10 @@ read plus the error as a second value: those forms are rendered, and the same
 guidance is appended below them, because a prefix shown without a word about
 where it stops would read as the whole file. Meta then carries \"unparseable\"
 and, when the diagnosis names it, \"unparseable_from_line\"."
+  ;; Ignore only a leading byte order mark in the collapsed view. The raw
+  ;; reader still returns it and subsequent lines keep their source numbers.
+  (when (and (plusp (length text)) (char= (char text 0) (code-char #xfeff)))
+    (setf text (subseq text 1)))
   (multiple-value-bind (source-lines-count comment-lines blank-lines)
       (%line-stats text)
     (let ((document
@@ -1041,7 +1044,10 @@ and, when the diagnosis names it, \"unparseable_from_line\"."
                               (and past (first past))
                               (file-unparseable-message condition))
                       meta))
-            (values display meta))))))
+            (values (if (and (zerop total-forms) (zerop (length display)))
+                        (format nil "No top-level forms in this file.~%")
+                        display)
+                    meta))))))
 
 (defun %read-lines-slice (pathname offset limit)
   "Return three values: sliced text, truncated?, and total line count."
@@ -1250,7 +1256,8 @@ or relative to project root")
                     :description "When true (default) collapse Lisp definitions to signatures")
          (name_pattern :type :string
                        :description "Regex to match definition names to expand (CL-PPCRE syntax),
-matched against the lower-cased name; a string name keeps its double quotes, so (define-tool \"x\"
+matched against the displayed name. Ordinary symbols are lowercase, escaped ones keep their
+case and bars. A string name keeps its double quotes, so (define-tool \"x\"
 ...) is matched by ^\"x\"$, and a list name is matched as the collapsed line shows it, so
 (defun (setf foo) ...) is matched by ^\\(setf foo\\)$. Ignored when collapsed=false")
          (content_pattern :type :string

@@ -593,6 +593,25 @@ USE-WORKER-POOL to take the proxy branch instead."
            (ok (search "(* 2 base)" text)
                "the nested call was expanded, not the enclosing defun")))))))
 
+(deftest lisp-macroexpand-escaped-sub-form
+  (let ((*project-root* (asdf:system-source-directory :cl-mcp)))
+    (call-with-temp-source
+     "tests/tmp/macroexpand-escaped-subform.lisp"
+     "(in-package #:cl-mcp/tests/lisp-macroexpand-test)
+
+(defun 3d (n)
+  (list (double-it n) (|Double-It| n)))"
+     (lambda (path)
+       (flet ((calls (name)
+                (lisp-macroexpand :path path :form-type "defun" :form-name "3d" :sub-form name)))
+         (let ((plain (calls "|DOUBLE-IT|"))
+               (mixed (calls "pkg:|Double-It|")))
+           (ok (= 1 (gethash "count" plain)))
+           (ok (search "(* 2 n)" (response-text plain)))
+           (ok (= 1 (gethash "count" mixed)))
+           (ok (not (search "(* 2 n)" (response-text mixed))))
+           (ok (= 2 (gethash "count" (calls "double-it"))))))))))
+
 (deftest lisp-macroexpand-file-mode-runs-the-expander-in-the-file-package
   ;; Issue #238 in file mode, through sub_form: the expansion of a call inside
   ;; a defun must use the file's package, as compiling the file does.
@@ -672,6 +691,17 @@ USE-WORKER-POOL to take the proxy branch instead."
                                       :package *fixture-package*))
            (text (response-text payload)))
       (ok (search "(* 2 5)" text)))))
+
+(deftest code-mode-labels-the-macro-read-for-expansion
+  (let* ((payload (lisp-macroexpand :code "; ignore this line
+ (double-it 5)" :package *fixture-package*))
+         (entry (aref (gethash "expansions" payload) 0)))
+    (ok (equal "double-it" (gethash "label" entry)))
+    (ok (search "[1] double-it" (response-text payload))))
+  (let ((plain (lisp-macroexpand :code "(+ 1 2)")))
+    (ok (search "[1] form" (response-text plain))))
+  (let ((call (first (macroexpand-forms '(("source line 1" . "(when t 1)"))))))
+    (ok (equal "source line 1" (getf call :label)))))
 
 (deftest lisp-macroexpand-rejects-an-unknown-level
   (testing "an unknown level is a validation error, not a generic internal error"
