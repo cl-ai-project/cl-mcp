@@ -116,8 +116,9 @@
                  (registered-system-source (asdf:primary-system-name system)))))
     (and asd (uiop:native-namestring asd))))
 
-(defun test-image (system)
-  "Snapshot the live project's packages under the load lock, without loading SYSTEM."
+(defun test-image (system &key inline)
+  "Snapshot the live project's packages under the load lock, without loading SYSTEM.
+In INLINE mode the server itself is present in the image, unlike a regular worker."
   (multiple-value-bind (names candidates) (%project-packages system)
     (let ((image (%signatures names))
           (pending (make-hash-table :test 'equal)))
@@ -125,7 +126,14 @@
         (setf (gethash name pending) (%signatures (list name))))
       (setf (gethash "packages" image) (coerce names 'vector)
             (gethash "candidates" image) pending
-            (gethash "systems" image) (coerce (asdf:already-loaded-systems) 'vector)
+            (gethash "systems" image)
+            (coerce (if inline
+                        (set-difference
+                         (asdf:already-loaded-systems)
+                         (cons "cl-mcp" (%transitive-dependency-names "cl-mcp" :max-systems nil))
+                         :test #'equal)
+                        (asdf:already-loaded-systems))
+                    'vector)
             (gethash "source" image) (%source system))
       image)))
 

@@ -12,6 +12,7 @@
   (:import-from #:cl-mcp/src/request-lifecycle #:find-request)
   (:import-from #:cl-mcp/src/state #:*current-session-id* #:*transport-session-id*
                 #:protocol-version)
+  (:import-from #:cl-mcp/src/test-runner/clean)
   (:import-from #:cl-mcp/src/test-runner/image #:compare-test-image)
   (:import-from #:cl-mcp/src/tools/helpers #:make-ht)
   (:import-from #:cl-mcp/src/utils/sanitize #:encode-json-line)
@@ -171,6 +172,27 @@
     (ok (equal "unavailable" (gethash "status" (gethash "image_drift" failed))))
     (ok (not (find-session-worker *current-session-id*)))))
 
+(deftest inline-snapshot-excludes-the-server
+  (let* ((*use-worker-pool* nil)
+         (image (cl-mcp/src/test-runner/clean::%snapshot nil "absent-project"))
+         (systems (gethash "systems" image)))
+    (ok (find "cl-mcp/tests/test-helpers" systems :test #'equal))
+    (ok (not (find "cl-mcp/server" systems :test #'equal)))
+    (ok (not (find "cl-mcp/src/lisp-edit-form" systems :test #'equal)))))
+
+(defun %timeout-in-test (state)
+  ;; An uninterruptible test may outlive the deadline, but the load
+  ;; finished and we can still report its warnings.
+  (%write-file "checks.lisp"
+               "(defpackage #:clmcp-drift (:use #:cl #:rove))
+(in-package #:clmcp-drift)
+(eval-when (:compile-toplevel) (warn 'style-warning))
+(deftest stuck (sb-sys:without-interrupts (sleep 30)) (ok t))")
+  (let ((report (%run state "clean" t "timeout_seconds" 7)))
+    (ok (equal "timeout" (gethash "verdict" report)) (gethash "summary" report))
+    (ok (plusp (gethash "load_warning_count" report 0)))
+    (ok (equal "compared" (gethash "status" (gethash "image_drift" report))))))
+
 (deftest same-primary-name-does-not-imply-dependency
   (let* ((image (make-ht "systems" #("ghost" "ghost/tests" "bootstrap")))
          (comparison (compare-test-image "ghost/tests" image '("bootstrap"))))
@@ -236,6 +258,7 @@
                    (ok (gethash "isError" reply))
                    (ok (equal "not-executed" (gethash "execution_status" reply)))
                    (ok (eq worker (find-session-worker *current-session-id*)))))
+               (%timeout-in-test state)
                (%cancel-verification state)
                (%cancel-verification state :shutdown t))
           (uiop:delete-directory-tree *project-root* :validate t :if-does-not-exist :ignore)))))

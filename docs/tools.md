@@ -2154,6 +2154,8 @@ The report adds the following fields.
 - `clean` is true. `load_warning_count` counts load warnings other than
   redefinitions. `load_warnings` shows the last 20 messages of up to 1,000
   characters each, including late warnings about undefined functions.
+  These fields remain available if the tests time out after loading.
+  They are omitted if the loader is still active at the deadline.
 - `image_drift.status` is `"compared"` when a comparison was possible.
   `packages_checked` counts packages whose recorded defining file belongs
   to the registered ASDF project in the live image. When `repl-eval` has
@@ -2168,7 +2170,8 @@ The report adds the following fields.
   this comparison.
 - `image_drift.systems` lists loaded systems outside the test system's
   declared dependency closure, excluding the worker's startup systems and
-  the Rove reporter loaded by the test runner. Those systems can satisfy
+  the Rove reporter loaded by the test runner. With the worker pool off,
+  the server's dependencies are excluded too. These systems can satisfy
   an undeclared dependency even in the fresh worker, so a passing run
   cannot guarantee a complete `:depends-on` list.
   These are candidates to review. A system loaded for unrelated work can

@@ -32,7 +32,7 @@
   ;; The session worker never runs the tests. In particular, cancelling the
   ;; request must never signal it, even while collecting comparison data.
   (handler-case
-      (cond ((not *use-worker-pool*) (test-image system))
+      (cond ((not *use-worker-pool*) (test-image system :inline t))
             (worker
              (worker-rpc worker "worker/test-image" (make-ht "system" system)
                          :lock-timeout 0.1 :timeout 30))

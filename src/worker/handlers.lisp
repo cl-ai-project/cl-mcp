@@ -255,8 +255,9 @@ caller is answered at the deadline even while the suite is still blocked."
     ;; Always enforce a server-side deadline so the worker's connection
     ;; thread is never blocked indefinitely.  Use the documented default
     ;; (300 s) when the client omits timeout_seconds.
-    (let ((effective-timeout (or timeout 300))
-          (observations (and (gethash "clean" params) (make-ht))))
+    (let* ((effective-timeout (or timeout 300))
+           (observations (and (gethash "clean" params) (make-ht)))
+           (load-done (and observations (sb-thread:make-semaphore))))
       (flet ((do-run ()
                ;; The lock covers RUN-TESTS' force-reload only; see the
                ;; docstring for why the test run itself must stay outside it.
@@ -271,8 +272,10 @@ caller is answered at the deadline even while the suite is still blocked."
                                  (* effective-timeout 9/10)))
                            (with-asdf-load-lock
                              (if observations
-                                 (call-with-saved-load thunk system (gethash "image" params)
-                                                       observations)
+                                 (unwind-protect
+                                     (call-with-saved-load thunk system (gethash "image" params)
+                                                           observations)
+                                 (sb-thread:signal-semaphore load-done))
                                  (funcall thunk)))))))
                  (run-tests system
                             :framework framework
@@ -289,8 +292,11 @@ caller is answered at the deadline even while the suite is still blocked."
                         (:error (error result))))
                  (report (build-run-tests-response raw :retain-objects (not observations))))
             (if observations
-                ;; A timed-out thread might still be writing its observations.
-                (attach-saved-report report (if thread-leaked (make-ht) observations))
+                ;; Publish only after the load has stopped writing. A test
+                ;; still running at the deadline cannot change the snapshot.
+                (attach-saved-report
+                 report (when (or (not thread-leaked) (sb-thread:try-semaphore load-done))
+                          observations))
                 report)))))))
 
 (defun %handle-test-image (params)

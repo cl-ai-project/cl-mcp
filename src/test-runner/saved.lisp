@@ -56,22 +56,25 @@ Capture warnings without muffling them or changing ASDF's failure policy."
             (error () (unavailable-drift "Could not compare the loaded definitions."))))))
 
 (defun attach-saved-report (report observations)
-  "Put the observations in REPORT and in its human-readable summary."
-  (let ((warnings (gethash "load_warnings" observations #()))
-        (count (gethash "load_warning_count" observations 0))
-        (drift (or (gethash "image_drift" observations)
-                   (unavailable-drift "The saved system did not finish loading.")))
+  "Put OBSERVATIONS in REPORT and its summary. NIL means the loader is still active."
+  (let ((warnings (and observations (gethash "load_warnings" observations #())))
+        (count (and observations (gethash "load_warning_count" observations 0)))
+        (drift (if observations
+                   (or (gethash "image_drift" observations)
+                       (unavailable-drift "The saved system did not finish loading."))
+                   (unavailable-drift "Load results unavailable at the test deadline.")))
         (summary (gethash "text" (aref (gethash "content" report) 0))))
+    (when observations
+      (setf (gethash "load_warnings" report) warnings
+            (gethash "load_warning_count" report) count))
     (setf (gethash "clean" report) t
-          (gethash "load_warning_count" report) count
-          (gethash "load_warnings" report) warnings
           (gethash "image_drift" report) drift
           (gethash "content" report)
           (text-content
            (with-output-to-string (out)
              (write-string summary out)
              (format out "~&Saved source checked in a disposable worker with a private cache.~%")
-             (when (plusp count)
+             (when (and count (plusp count))
                (format out "Load warnings (~D):~%" count)
                (when (> count (length warnings))
                  (format out "  ... ~D earlier warnings omitted~%" (- count (length warnings))))
