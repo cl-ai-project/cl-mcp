@@ -1054,6 +1054,115 @@ suites, and the directory."
            (ok (= 1 (gethash "passed" result)))
            (ok (zerop (gethash "failed" result)))))))))
 
+(deftest discover-rove-tests-from-the-current-components
+  (%call-with-sibling-rove-fixture
+   (lambda (dir shared)
+     (declare (ignore shared))
+     (let ((system "clmcp-sib")
+           (prefix "CLMCP-SIB/TESTS/A::"))
+       (asdf:load-system "clmcp-sib-other")
+       (let ((first (run-tests system :discover-only t)))
+         (ok (equal "rove" (gethash "framework" first)))
+         (ok (equal system (gethash "system" first)))
+         (ok (equal (list (concatenate 'string prefix "DOOMED")
+                          (concatenate 'string prefix "KEPT"))
+                    (coerce (gethash "tests" first) 'list))))
+       ;; In the same image, remove one registration and add a mixed-case name.
+       (%write-fixture-file dir "tests/a.lisp"
+                            "(defpackage #:clmcp-sib/tests/a (:use #:cl #:rove))
+(in-package #:clmcp-sib/tests/a)
+(defvar *runs* 0)
+(deftest kept (incf *runs*) (ok t))
+(deftest |Check: input| (incf *runs* 10) (ok t))
+")
+       (let* ((report (run-tests system :discover-only t))
+              (names (gethash "tests" report))
+              (counter (find-symbol "*RUNS*" "CLMCP-SIB/TESTS/A")))
+         (ok (equal (list (concatenate 'string prefix "KEPT")
+                          (concatenate 'string prefix "|Check: input|"))
+                    (coerce names 'list)))
+         (ok (zerop (symbol-value counter)))
+         (ok (= 1 (gethash "passed" (run-tests system :test (aref names 1)))))
+         (ok (= 10 (symbol-value counter)))
+         (ok (= 2 (gethash "passed" (run-tests system :tests names))))
+         (ok (= 21 (symbol-value counter))))))))
+
+(deftest discovery-round-trips-lisp-symbol-names
+  (%call-with-sibling-rove-fixture
+   (lambda (dir shared)
+     (declare (ignore shared))
+     (%write-fixture-file dir "tests/a.lisp"
+                          "(defpackage #:clmcp-sib/tests/a (:use #:cl #:rove) (:export #:open-test))
+(in-package #:clmcp-sib/tests/a)
+(deftest || (ok t))
+(deftest :clmcp-sib-keyword (ok t))
+(deftest |foo:bar| (ok t))
+(deftest open-test (ok t))
+(deftest internal-test (ok t))
+")
+     (let* ((system "clmcp-sib")
+            (report (run-tests system :discover-only t))
+            (names (gethash "tests" report)))
+       (ok (equal '(":CLMCP-SIB-KEYWORD"
+                    "CLMCP-SIB/TESTS/A::INTERNAL-TEST"
+                    "CLMCP-SIB/TESTS/A::OPEN-TEST"
+                    "CLMCP-SIB/TESTS/A::|foo:bar|"
+                    "CLMCP-SIB/TESTS/A::||")
+                  (coerce names 'list)))
+       (ok (eql 5 (gethash "passed" (run-tests system :tests names))))
+       (ok (eql 1 (gethash "passed" (run-tests system :test "clmcp-sib/tests/a:open-test"))))
+       (dolist (name '("clmcp-sib/tests/a:internal-test" "clmcp-sib/tests/a::never-read"))
+         (ok (equal "unresolved" (gethash "framework" (run-tests system :test name)))))
+       (ok (not (find-symbol "NEVER-READ" "CLMCP-SIB/TESTS/A")))))))
+
+(deftest discover-tests-through-tool
+  (let ((cl-mcp/src/proxy:*use-worker-pool* nil)
+        (system "cl-mcp/tests/test-runner-test-counts")
+        (state (cl-mcp/src/state:make-state)))
+    (setf (cl-mcp/src/state:protocol-version state) "2025-11-25")
+    (flet ((call (name &rest extra)
+             (gethash "result"
+                      (cl-mcp/src/test-runner::run-tests-handler
+                       state 11 (apply #'cl-mcp/src/tools/helpers:make-ht
+                                       "system" name "discover_only" t extra)))))
+      (let* ((report (call system))
+             (data (gethash "structuredContent" report))
+             (names (gethash "tests" report)))
+        (ok (equal "discovered" (gethash "verdict" report)))
+        (ok (eql 7 (gethash "discovered" report)))
+        (ok (null (gethash "passed" report)))
+        (ok (equal system (gethash "system" data)))
+        (ok (gethash "resolved_asd" data))
+        (ok (equalp names (gethash "tests" data)))
+        (ok (eql 7 (length names)))
+        (when (plusp (length names))
+          (ok (search (aref names 0) (gethash "summary" data)))
+          (let* ((selection (subseq names 0 2))
+                 (args (cl-mcp/src/tools/helpers:make-ht "system" system "tests" selection))
+                 (reply (cl-mcp/src/test-runner::run-tests-handler state 12 args)))
+            (ok (= 2 (gethash "test_bodies_entered" (gethash "result" reply)))))))
+      (let* ((report (call "cl-mcp-absent-discovery-system"))
+             (summary (gethash "summary" (gethash "structuredContent" report))))
+        (ok (equal "load-failed" (gethash "verdict" report)))
+        (ok (search "Check the name" summary)))
+      (dolist (args '(("test" "x::y") ("tests" #("x::y")) ("framework" "prove")
+                      ("framework" "asdf")))
+        (let ((report (apply #'call system args)))
+          (ok (equal "unresolved" (gethash "verdict" report)))
+          (ok (null (gethash "tests" report))))))))
+
+(deftest discovery-keeps-complete-selectors-within-the-response-budget
+  (let* ((long (make-string 40000 :initial-element #\X))
+         (names (vector "PKG::A" long))
+         (raw (cl-mcp/src/tools/helpers:make-ht
+               "system" "demo" "framework" "rove" "tests" names "discovered" 2))
+         (report (build-run-tests-response raw)))
+    (ok (equal '("PKG::A") (coerce (gethash "tests" report) 'list)))
+    (ok (eql 1 (gethash "tests_omitted" report)))
+    (ok (eql 2 (gethash "discovered" report)))
+    (ok (gethash "tests_object_id" report))
+    (ok (search "object-id" (gethash "text" (aref (gethash "content" report) 0))))))
+
 (deftest run-tests-proves-the-source-of-selected-rove-tests
   (%call-with-sibling-rove-fixture
    (lambda (dir shared)

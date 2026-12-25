@@ -269,6 +269,7 @@ caller is answered at the deadline even while the suite is still blocked."
                            (with-asdf-load-lock (funcall thunk))))))
                  (run-tests system
                             :framework framework
+                            :discover-only (gethash "discover_only" params)
                             :test test
                             :tests tests))))
         (multiple-value-bind (result status thread-leaked)

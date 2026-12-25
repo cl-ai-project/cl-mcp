@@ -57,7 +57,8 @@ and a load, resolution or timeout failure, which has no index, appears in
 summary. The count in passed stands for passed_tests."
   (let ((report (gethash "result" reply)))
     (when (and version (string>= version "2025-06-18") (hash-table-p report)
-               (nth-value 1 (gethash "passed" report)))
+               (or (nth-value 1 (gethash "passed" report))
+                   (gethash "discovered" report)))
       (let* ((data (copy-hash-table report))
              (content (gethash "content" report))
              (part (and (typep content 'sequence) (plusp (length content))
@@ -78,6 +79,8 @@ summary. The count in passed stands for passed_tests."
 
 (define-tool "run-tests"
   :description "Run tests for a system and return structured results.
+Set discover_only=true to list selectable Rove or FiveAM test names. Loading
+still runs top-level code. Use a returned name in test or an array in tests.
 Check resolved_asd and asd_location to confirm which copy of the test system ran.
 
 The system is reloaded from disk first, so no load-system is needed after an
@@ -111,6 +114,9 @@ Supports multiple test frameworks with automatic detection:
   pass: read stdout
 
 Returns:
+- Discovery returns verdict=discovered, system, framework, discovered (count)
+  and tests (qualified names). For a large list, tests_omitted counts the rest
+  and tests_object_id gives inspect-object the full list.
 - content (summary text): opens with the verdict headline (PASS, FAIL, NO TESTS
   RAN, RAN, RESULT UNKNOWN, ...).  Under Failures (one per failed
   assertion) it details the first 10, a field over 1000 characters cut at its
@@ -211,6 +217,9 @@ Examples:
          (framework :type :string :required nil
                     :description "Force framework: 'rove', 'fiveam', 'prove', 'asdf', or 'auto'
 (default: auto-detect from the system's :depends-on). Any other value runs the ASDF fallback")
+         (discover-only :type :boolean :default nil
+                        :description "List test names without executing tests. Rove and FiveAM
+only. Omit test and tests, then pass names from the result to a second call.")
          (test :type :string :required nil
                :description "Run only this specific test, written 'package::test-name' (double
 colon). Rove and FiveAM only; exclusive with tests")
@@ -225,6 +234,7 @@ and FiveAM only; exclusive with test")
    (with-proxy-dispatch (id "worker/run-tests"
                            (make-ht "system" system
                                     "framework" framework
+                                    "discover_only" discover-only
                                     "test" test
                                     "tests" tests
                                     "timeout_seconds" timeout-seconds))
@@ -234,6 +244,7 @@ and FiveAM only; exclusive with test")
             (lambda ()
               (run-tests system
                          :framework framework
+                         :discover-only discover-only
                          :test test
                          :tests tests))
             effective-timeout)

@@ -32,6 +32,7 @@
   (:import-from #:cl-mcp/src/test-runner/protocol
                 #:%selected-test-symbols
                 #:backend-forget-after-asd-reload
+                #:backend-discover-tests
                 #:backend-registered-tests
                 #:backend-run-selected
                 #:backend-run-system
@@ -660,14 +661,37 @@ detects test sub-systems from ASDF dependencies and runs each individually."
              (build-report passed failed pending observations (nreverse failure-details))
              system-name pkgs-var ran))))))
 
+(defun %rove-scope-files (system-name)
+  "Source files and FASLs accepted for a selection in SYSTEM-NAME."
+  (%reloaded-files (cons system-name (%transitive-dependency-names system-name :max-systems nil))))
+
+(defmethod backend-discover-tests ((framework (eql :rove)) system-name)
+  ;; Rove stores the last body on the symbol, even if two suites registered
+  ;; distinct bodies there. Use the same suite and source as selection does.
+  (let ((files (%rove-scope-files system-name))
+        (suites (symbol-value (uiop:find-symbol* '#:*package-suites* :rove/core/suite/package)))
+        (names nil))
+    (maphash
+     (lambda (package suite)
+       (when (package-name package)
+         (dolist (name (uiop:symbol-call :rove/core/suite/package :suite-tests suite))
+           (multiple-value-bind (key file) (%rove-suite-test suite name)
+             (when (member file files :test #'equal)
+               (cond ((eq name (find-symbol (symbol-name name) package))
+                      (push (%test-id name package) names))
+                     ;; A keyword (or a symbol written with another package
+                     ;; prefix) can only select the last body on that symbol.
+                     ((and (eq key name) (symbol-package name))
+                      (push (%test-id name) names))))))))
+     suites)
+    names))
+
 (defun %select-rove-tests (system-name test tests)
   "Return runnable keys and their defining packages for the entire selection.
 Use the same per-suite registration as a whole run. Rove's global GET-TEST
 only holds the last body registered on an imported symbol."
   (multiple-value-bind (names packages) (%selected-test-symbols test tests :rove)
-    (let* ((systems (cons system-name
-                          (%transitive-dependency-names system-name :max-systems nil)))
-           (files (%reloaded-files systems)))
+    (let ((files (%rove-scope-files system-name)))
       (loop for name in names
             for package in packages
             for suite = (uiop:symbol-call :rove/core/suite/package :find-suite package)

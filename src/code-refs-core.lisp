@@ -40,7 +40,7 @@ after it crosses the worker's JSON parser; everything that walks scan data
 goes through this so the two paths cannot diverge."
   (coerce (or sequence '()) 'list))
 
-(defun parse-symbol-text (text &key require-package)
+(defun parse-symbol-text (text &key require-package report-marker)
   "Split TEXT, a symbol as it would be written in source, without reading it.
 
 Returns (values NAME PACKAGE-PART PROBLEM).  NAME and PACKAGE-PART follow the
@@ -51,7 +51,9 @@ separate the package from the name, unless escaped either way.
 PACKAGE-PART is NIL for an unqualified symbol and
 \"KEYWORD\" for :NAME.  When TEXT is not a symbol name, NAME and PACKAGE-PART
 are NIL and PROBLEM is a sentence saying why.
-REQUIRE-PACKAGE requires one qualified token with an explicit package name."
+REQUIRE-PACKAGE requires one qualified token with an explicit package name.
+With REPORT-MARKER, also return :EXTERNAL, :INTERNAL, :KEYWORD or NIL as
+a fourth value so callers can enforce package visibility without reading."
   (let* ((text (string-trim '(#\Space #\Tab #\Newline #\Return) (or text "")))
          (length (length text))
          (buffer (make-string-output-stream))
@@ -105,13 +107,17 @@ REQUIRE-PACKAGE requires one qualified token with an explicit package name."
       (when (and require-package (or (null package-part) (zerop (length package-part))))
         (fail "symbol must be package-qualified"))
       (let ((name (get-output-stream-string buffer)))
-        (when (zerop (length name))
+        ;; A trailing package marker lacks a name, but || names the empty symbol.
+        (when (and (zerop (length name)) (eql marker-end length))
           (fail "~A has no symbol name" text))
-        (values name
-                (cond ((null package-part) nil)
-                      ((zerop (length package-part)) "KEYWORD")
-                      (t package-part))
-                nil)))))
+        (let ((home (if (eql first-marker 0) "KEYWORD" package-part)))
+          (if report-marker
+              (values name home nil
+                      (cond ((null first-marker) nil)
+                            ((zerop first-marker) :keyword)
+                            ((= marker-end (1+ first-marker)) :external)
+                            (t :internal)))
+              (values name home nil)))))))
 
 (defun parse-target-designator (text)
   "Return (values NAME PACKAGE-PART) for TEXT, the symbol a caller asked about.

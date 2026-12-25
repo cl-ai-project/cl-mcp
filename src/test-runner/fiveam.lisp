@@ -25,6 +25,7 @@
                 #:%qualified-test-name
                 #:%selected-test-symbols
                 #:backend-forget-before-clear
+                #:backend-discover-tests
                 #:backend-registered-tests
                 #:backend-run-selected
                 #:backend-run-system
@@ -506,6 +507,20 @@ every potential branch of a test's dependency expression."
                          (when live (visit (car child) live))))
                      (dependency (slot-value object depends-on))))))
       (mapc #'visit names))))
+
+(defmethod backend-discover-tests ((framework (eql :fiveam)) system-name)
+  ;; Check the actual test objects, independent of the naming convention
+  ;; used to choose top-level suites for a whole-system run.
+  (let ((files (%fiveam-scope-files system-name)))
+    (loop for name being the hash-keys of (backend-registered-tests framework)
+            using (hash-value object)
+          when (and (symbol-package name)
+                    (not (%fiveam-suite-p object))
+                    (%fiveam-in-scope-p name files object)
+                    ;; A local test may depend on a foreign test or suite.
+                    (handler-case (progn (%check-fiveam-scope system-name (list name) files) t)
+                      (test-resolution-error () nil)))
+            collect (%qualified-test-name name))))
 
 (defun %fiveam-purge-ghost-tests (system-names)
   "Remove from FiveAM the tests made by a file the reload of SYSTEM-NAMES loads

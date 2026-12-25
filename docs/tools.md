@@ -2055,6 +2055,47 @@ Notes:
 ## `run-tests`
 Run tests for a system and return structured results with pass/fail counts and failure details.
 
+### Discover tests before selecting them
+
+Set `discover_only` to `true` to list individual tests that Rove or FiveAM can
+select. Start with the ASDF test system. The runner reloads it as usual, so
+top-level forms in the system still run. Discovery itself calls no test bodies,
+fixtures or ASDF test operation.
+
+```json
+{"system":"my-project/tests","discover_only":true}
+```
+
+A successful discovery has `verdict` set to `"discovered"`. It reports the
+`system`, `framework`, ASDF source, total `discovered` count and a sorted `tests`
+array. It makes no pass or failure claim. Only tests with a source in the system
+or its dependencies qualify. FiveAM suites are omitted, as are tests whose
+dependencies fail the selection checks. An empty list means no selectable
+tests were found. An unknown system gives the usual `load-failed` report.
+Prove and the ASDF fallback have no selectable test registry and give
+`unresolved`. Combining discovery with `test` or `tests` also gives `unresolved`.
+
+Pass a name from `tests` unchanged in a second call. The selector accepts
+`package::name`, `package:exported-name` and `:keyword`. Vertical bars preserve
+case, spaces and colons. For example, run one test and then a pair of tests
+with the following calls.
+
+```json
+{"system":"my-project/tests","test":"MY-PROJECT/TESTS::ADD"}
+```
+
+```json
+{"system":"my-project/tests","tests":["MY-PROJECT/TESTS::ADD","MY-PROJECT/TESTS::|Read input|"]}
+```
+
+The tool shows up to 200 complete names using at most 32,768 characters of
+name text. If more remain, `tests_omitted` gives their count. Use
+`inspect-object` with `id` set to `tests_object_id` and `offset` set to the
+number of names already seen to continue through the full vector.
+Each selection reloads its system and checks the names again.
+
+### Run tests
+
 After loading the target, the report includes the same `resolved_asd` and `asd_location`
 fields as `load-system`. They describe only the requested test system. The summary
 flags an external target without listing its dependencies.
@@ -2092,6 +2133,7 @@ Input:
 - `system` (string, required): ASDF system name to test (e.g., `"my-project/tests"`). A system ASDF does not know yet is looked for under the project root, as `load-system` does; a name found nowhere is reported as such, not as a broken worker. The system and its direct `<system>/...` dependencies are cleared and their `.asd` read again, so every system defined there that the test system reaches is loaded again; any other file of a package-inferred system, or of a system defined in another `.asd`, is loaded again only when its FASL is stale, so a definition made in `repl-eval` there stays for the run. A file of its tree written in the same second as its fasl has the fasl deleted first, so an edit made right after a compile is what runs (ASDF's timestamps have one-second resolution). Rove keeps every test and hook (`setup`, `teardown`, `defhook`) it has loaded, so before that load the ones made by the files it is about to load again (as ASDF's plan for it names them) are dropped, and the load makes again what those files still hold: a `deftest` deleted from one of them no longer runs, and a file the load leaves alone -- one another system shares, or one sharing a package with a reloaded file -- keeps all its tests. The runner records each test's ASDF component by suite. For hooks and tests without that record, it uses the file in SBCL's function name. If no file is available, as can happen under `repl-eval`, it drops the entry only when a reloaded file defines its package.
 - `framework` (string, optional): Force a specific framework (`"rove"`, `"fiveam"`, `"prove"`, `"asdf"`, or `"auto"` for auto-detect). Auto-detection reads the test system's own `:depends-on`: a framework the system declares directly wins, then one reached transitively, and only for a system ASDF has not registered does it fall back to guessing from the loaded packages. Detection never loads anything.
 - `test` (string, optional): Run only a specific test by fully qualified name (e.g., `"my-package::my-test-name"`)
+- `discover_only` (boolean, default `false`) lists selectable tests for Rove or FiveAM.
 - `tests` (array of strings, optional): Run only the listed fully qualified tests
   Rove and FiveAM resolve selections against the requested ASDF system and its dependencies.
   A foreign test or one whose source cannot be verified makes the entire selection
