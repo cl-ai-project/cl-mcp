@@ -259,6 +259,15 @@ semantics."
       (or (ignore-errors (format nil "#<unprintable ~A>" (type-of value)))
           "#<unprintable>"))))
 
+(defun %package-error-message (condition)
+  ;; SBCL appends a dump of the temporary input stream when it prints a
+  ;; reader condition. Its simple-condition message already names the
+  ;; offending package and symbol. Leave other reports alone.
+  (if (typep condition '(and reader-error simple-condition))
+      (apply #'format nil (simple-condition-format-control condition)
+             (simple-condition-format-arguments condition))
+      (princ-to-string condition)))
+
 (defun %do-repl-eval (input package safe-read print-level print-length max-output-length
                       &key locals-preview-frames locals-preview-max-depth
                            locals-preview-max-elements locals-preview-skip-internal
@@ -307,7 +316,8 @@ ERROR-CONTEXT is a plist with structured error info when an error occurs, NIL ot
       ;; are evaluated is caught inside %EVAL-FORMS, within its compilation unit.
       (handler-bind ((package-error
                        (lambda (e)
-                         (let* ((raw-msg (format nil "Package error: ~A" e))
+                         (let* ((raw-msg (format nil "Package error: ~A"
+                                                 (%package-error-message e)))
                                 (msg (%truncate-output raw-msg max-output-length)))
                            (return-from %do-repl-eval
                              (values msg msg

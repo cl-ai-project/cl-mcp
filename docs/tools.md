@@ -437,6 +437,9 @@ Output fields:
 
 - `error_context` (object|null): when `repl-eval` returns a structured in-process error result,
   contains `condition_type`, `message`, `restarts`, and `frames` with local variable inspection.
+  When the printed result repeats the condition message, the text shows one
+  `[CONDITION-TYPE] message` headline. Reader package errors keep the package
+  diagnostic and omit the temporary input stream.
   `frames` holds the frames of the code you evaluated: from the one that signalled down to the
   form itself. Which frames those are is decided by where they stand, not by whose code they
   look like: above them, the frames of the handler that captured the error and of the
@@ -1004,6 +1007,9 @@ session with your current working directory to ensure file operations work corre
 
 ## `lisp-read-file`
 Read a file with Lisp-aware collapsing and optional pattern-based expansion.
+The collapsed view ignores a leading UTF-8 byte order mark and reports
+`No top-level forms in this file.` when an empty or comment-only file
+would otherwise give a blank result. Use `collapsed=false` for the raw text.
 
 Inputs:
 - `path` (string, required): absolute path or project-relative.
@@ -1015,8 +1021,10 @@ Inputs:
   lambda list (or value, superclasses, first slot); every other form whose head starts
   with `def` or `define-` -- `deftest`, `define-condition`, `deftype`, `defpackage`,
   `defsystem`, a project's own `define-*` -- shows its name alone, `(deftest my-test ...)`,
-  in exactly the text `name_pattern` matches: lower-cased, on one line, each whitespace run
-  made one space -- a symbol without its package or `#:` (`(defpackage my-app ...)`), a
+  with the spelling matched by `name_pattern`. Ordinary symbols appear in lower
+  case without their package or `#:` (`(defpackage my-app ...)`). Escaped names
+  retain case and spaces, so `|Foo|`, `|foo|` and `foo` are distinct. The outline
+  stays on one line even if a name contains a line break. It shows a
   string with its quotes (`(defsystem "mylib" ...)` for `"MyLib"`), and a list such as
   `(define-controller (show :require-token t) ...)`. A name over 80 characters is cut at
   the last space before the limit, or at 80 when it has none. A top-level call whose head
@@ -1344,6 +1352,12 @@ Input:
   not a silent fall-back to an unguarded edit. Omit the argument entirely to edit without a
   guard. A token that is present but cannot be read is likewise a guard *conflict*, not a
   missing guard: the edit is refused, never downgraded.
+
+For both `lisp-edit-form` and `lisp-patch-form`, copy the symbol spelling
+from the collapsed view, including any vertical bars. For example, `"foo"`
+matches `(defun foo ...)` and `"|Foo|"` matches `(defun |Foo| ...)`.
+A missing `foo` cannot fall back to `|Foo|`, even if that is the only
+definition. Use `"|weird name)|"` for a name containing a closing parenthesis.
 
 Matching a `defmethod`: package prefixes (`pkg:`, `pkg::`) and line breaks in `form_name` are
 ignored, so `"sb-gray:stream-write-char ((s my-pkg::sink)\n    character)"` matches
@@ -1802,7 +1816,9 @@ form inside `macrolet` or `symbol-macrolet` may expand differently than the comp
 
 Output:
 - `content`: a header `lisp-macroexpand (level: L, package: P)` (plus any note), then one block
-  per expansion, headed `[i] LABEL` — `form` in code mode, `TYPE NAME (file line N)` for a whole
+  per expansion, headed `[i] LABEL`. Code mode shows the macro's name for
+  a macro call (also in `expansions[i].label`) and `form` otherwise. File
+  mode uses `TYPE NAME (file line N)` for a whole
   form, `NAME (file line N)` for a `sub_form` match (with `[i/total]` when there are several). A block then says one of:
   - `expanded in N step(s)` (or `expanded (full code walk)`), followed by the expansion,
     printed lower-case and relative to the target package;

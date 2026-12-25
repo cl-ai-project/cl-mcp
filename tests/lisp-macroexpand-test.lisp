@@ -673,6 +673,17 @@ USE-WORKER-POOL to take the proxy branch instead."
            (text (response-text payload)))
       (ok (search "(* 2 5)" text)))))
 
+(deftest code-mode-labels-the-macro-read-for-expansion
+  (let* ((payload (lisp-macroexpand :code "; ignore this line
+ (double-it 5)" :package *fixture-package*))
+         (entry (aref (gethash "expansions" payload) 0)))
+    (ok (equal "double-it" (gethash "label" entry)))
+    (ok (search "[1] double-it" (response-text payload))))
+  (let ((plain (lisp-macroexpand :code "(+ 1 2)")))
+    (ok (search "[1] form" (response-text plain))))
+  (let ((call (first (macroexpand-forms '(("source line 1" . "(when t 1)"))))))
+    (ok (equal "source line 1" (getf call :label)))))
+
 (deftest lisp-macroexpand-rejects-an-unknown-level
   (testing "an unknown level is a validation error, not a generic internal error"
     (ok (handler-case

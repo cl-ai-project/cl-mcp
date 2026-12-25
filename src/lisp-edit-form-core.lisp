@@ -90,6 +90,9 @@
            #:feature-key
            #:feature-verdict
            #:inactive-form-nodes
+           #:%symbol-name-text
+           #:%downcase-name
+           #:%collapse-whitespace
            #:%normalize-string
            #:%defmethod-candidates
            #:%definition-candidates
@@ -129,17 +132,51 @@
 
 (in-package #:cl-mcp/src/lisp-edit-form-core)
 
+(defun %symbol-name-text (name &optional (case :downcase))
+  "Print the symbol name NAME without package syntax, escaping it when necessary.
+A new, uninterned symbol lets the Lisp printer handle mixed case, delimiters
+and numeric tokens without modifying any package."
+  (write-to-string (make-symbol name) :case case :gensym nil :pretty nil :readably nil))
+
+(defun %symbol-spellings (symbol)
+  "Return the selector spellings for SYMBOL, with the printable one last.
+Old listings omitted bars. Keep that alias for names like |weird name)| and
+|a:foo|, where the punctuation cannot belong to a plain symbol token.
+A case-only alias could select an entirely different definition."
+  (let* ((name (symbol-name symbol))
+         (printed (%symbol-name-text name)))
+    (if (find-if (lambda (ch)
+                   (member ch '(#\Space #\Tab #\Newline #\Return #\Page #\( #\) #\:)))
+                 name)
+        (list (string-downcase name) printed)
+        (list printed))))
+
+(defun %downcase-name (text)
+  "Keep the case of escaped symbol characters while folding ordinary names.
+String names and strings in signatures retain their historical case folding."
+  (let ((delimiter nil)
+        (escaped nil))
+    (map 'string
+         (lambda (ch)
+           (cond
+             (escaped (setf escaped nil) ch)
+             ((char= ch #\\) (setf escaped t) ch)
+             ((eql delimiter ch) (setf delimiter nil) ch)
+             ((eql delimiter #\|) ch)
+             ((and (null delimiter) (find ch "\"|")) (setf delimiter ch) ch)
+             (t (char-downcase ch))))
+         text)))
+
 (defun %normalize-string (thing)
-  "Normalize THING to a lowercase string for form matching.
+  "Normalize THING for matching, preserving the spelling of escaped symbols.
 Uses SYMBOL-NAME for symbols to avoid package prefix in the output.  Anything
 else is PRINCed, with circle notation when it is circular (#n= is standard
 syntax, so a name such as #1=(a . #1#) reads), where printing would otherwise
 never end."
-  (string-downcase
-   (if (symbolp thing)
-       (symbol-name thing)
-       (let ((*print-circle* (circular-p thing)))
-         (princ-to-string thing)))))
+  (if (symbolp thing)
+      (%symbol-name-text (symbol-name thing))
+      (let ((*print-circle* (circular-p thing)))
+        (string-downcase (princ-to-string thing)))))
 
 (defun %names-only (tree)
   "Return TREE with each symbol outside COMMON-LISP and KEYWORD replaced by an
@@ -186,7 +223,7 @@ copy it forever, and printing it without labels would never end."
          (*print-right-margin* most-positive-fixnum)
          (*print-readably* nil)
          (*print-circle* circular))
-    (string-downcase (prin1-to-string (if circular object (%names-only object))))))
+    (%downcase-name (prin1-to-string (if circular object (%names-only object))))))
 
 (defun %defmethod-candidates (form)
   "Return candidate signature strings for a DEFMETHOD FORM.
@@ -207,7 +244,7 @@ was read in."
       (dolist (part rest)
         (when (listp part) (setf lambda-list part) (return))
         (push part qualifiers))
-      (let ((name-str (%normalize-string name))
+      (let ((name-str (if (consp name) (%signature-text name) (%normalize-string name)))
             (lambda-str (and lambda-list (%signature-text lambda-list)))
             (qual-str
              (and qualifiers
@@ -235,6 +272,17 @@ CFFI's defcfun, defcvar and define-foreign-type have."
          (some (lambda (part) (search part name)) '("CFUN" "CVAR" "FOREIGN")))
        t))
 
+(defun %list-name-spellings (name princ-text)
+  "Keep old unquoted listings when they do not erase symbol identity."
+  (let ((printed (%collapse-whitespace (%signature-text name))))
+    (if (or (not (find #\| printed))
+            ;; The old spelling of (SETF |a:foo|) is (setf a:foo).
+            ;; Retain this only for names with a distinct bare spelling.
+            (and (eq (first name) 'setf) (consp (rest name)) (null (cddr name))
+                 (symbolp (second name)) (rest (%symbol-spellings (second name)))))
+        (list (%collapse-whitespace princ-text) printed)
+        (list printed))))
+
 (defun %definition-candidates (form form-type)
   "Return candidate strings that identify FORM with FORM-TYPE.
 The last one is the name a \"not found\" listing shows.  A list-valued name --
@@ -256,10 +304,10 @@ turn (SETF |foo:bar|) into (setf bar), another function's name."
       ((null name)
        (list "()" (%normalize-string name)))
       ((symbolp name)
-       (list (%normalize-string name)))
+       (%symbol-spellings name))
       ;; defstruct: (defstruct (name &rest options) ...) — first element is the name
       ((and (string= form-type "defstruct") (listp name) (symbolp (car name)))
-       (list (%normalize-string (car name))))
+       (%symbol-spellings (car name)))
       ((consp name)
        ;; Measured whitespace-collapsed, so the printer's indentation does
        ;; not decide which side of the gate a name falls on.
@@ -282,9 +330,8 @@ turn (SETF |foo:bar|) into (setf bar), another function's name."
                                   (find-if (lambda (part)
                                              (and part (symbolp part) (not (keywordp part))))
                                            name))))
-                 (and symbol (list (%normalize-string symbol))))
-               (list (%collapse-whitespace princ-text)
-                     (%collapse-whitespace (%signature-text name))))
+                 (and symbol (%symbol-spellings symbol)))
+               (%list-name-spellings name princ-text))
               :test #'string=))))
       (t (list (%normalize-string name))))))
 
@@ -602,45 +649,25 @@ Handles uninterned symbols (#:pkg), keywords (:pkg), and string literals (\"pkg\
     (t name)))
 
 (defun %strip-hash-colon (s)
-  "Return S with every '#:' reader-macro prefix removed.
-Normalizes uninterned symbol prints (produced by PRIN1 on symbols from
-package-inferred-system sources) so candidate strings and user-supplied
-form-name strings compare equal regardless of whether the original
-source used interned or uninterned symbols. Keyword prefixes ':foo' are
-preserved, so defmethod qualifiers like ':after' still match.
-
-Scans S as a simple state machine that tracks whether the cursor is
-inside a string literal. Only '#:' occurrences OUTSIDE string literals
-are removed; '#:' embedded in an EQL specializer like \"#:tag\" is
-preserved so two defmethods differing only by a string literal prefix
-remain distinguishable."
+  "Remove uninterned-symbol prefixes from S outside strings and escaped names.
+In a selector, #:x designates the bare name x. Neither |a#:b| nor a string
+containing #: is shorthand for a different name."
   (with-output-to-string (out)
-    (let ((len (length s))
-          (in-string nil)
-          (i 0))
-      (loop while (< i len) do
-        (let ((c (char s i)))
-          (cond
-            ;; Escaped character inside a string literal: emit both as-is.
-            ((and in-string (char= c #\\) (< (1+ i) len))
-             (write-char c out)
-             (write-char (char s (1+ i)) out)
-             (incf i 2))
-            ;; String delimiter: toggle state and pass through.
-            ((char= c #\")
-             (write-char c out)
-             (setf in-string (not in-string))
-             (incf i))
-            ;; '#:' outside a string literal: drop both characters.
-            ((and (not in-string)
-                  (char= c #\#)
-                  (< (1+ i) len)
-                  (char= (char s (1+ i)) #\:))
-             (incf i 2))
-            ;; Everything else: pass through unchanged.
-            (t
-             (write-char c out)
-             (incf i))))))))
+    (let ((delimiter nil)
+          (len (length s)))
+      (loop for i from 0 below len
+            for c = (char s i)
+            do (cond
+                 ((and (char= c #\\) (< (1+ i) len))
+                  (write-char c out)
+                  (write-char (char s (incf i)) out))
+                 ((and (null delimiter) (char= c #\#)
+                       (< (1+ i) len) (char= (char s (1+ i)) #\:))
+                  (incf i))
+                 (t
+                  (cond ((eql delimiter c) (setf delimiter nil))
+                        ((and (null delimiter) (find c "\"|")) (setf delimiter c)))
+                  (write-char c out)))))))
 
 (defun %token-end-and-colon (s start)
   "Return (values END COLON) for the token of S starting at START: END is where
@@ -654,8 +681,8 @@ the position of its last package colon outside |...|, or NIL."
       (let ((ch (char s i)))
         (cond
           ((char= ch #\|) (setf in-bars (not in-bars)))
-          (in-bars)
           ((char= ch #\\) (incf i))
+          (in-bars)
           ((or (%whitespace-char-p ch) (find ch "()\"'`,")) (loop-finish))
           ((char= ch #\:) (setf colon i))))
       (incf i))
@@ -683,6 +710,36 @@ escapes made one space, and none at either end."
                      ((and quote-char (char= ch quote-char)) (setf quote-char nil))
                      ((and (null quote-char) (member ch '(#\" #\|)))
                       (setf quote-char ch))))))))))
+
+(defun %decode-name-token (text)
+  "Read a symbol token's name without invoking the reader or interning anything.
+Return its name, whether any escape or package syntax occurred, and whether
+the escapes are complete. Ordinary letters follow the standard reader case."
+  (let ((out (make-string-output-stream))
+        (in-bars nil)
+        (escape nil)
+        (marked nil))
+    (loop for ch across text
+          do (cond (escape (write-char ch out) (setf escape nil))
+                   ((char= ch #\\) (setf escape t marked t))
+                   ((char= ch #\|) (setf in-bars (not in-bars) marked t))
+                   (in-bars (write-char ch out))
+                   ((char= ch #\:)
+                    (setf marked t)
+                    (get-output-stream-string out))
+                   (t (write-char (char-upcase ch) out))))
+    (values (get-output-stream-string out) marked (not (or escape in-bars)))))
+
+(defun %canonical-escaped-token (text)
+  "Match alternative escapes of one symbol, such as |FOO| for foo.
+Keep string names containing several tokens or package syntax as written."
+  (when (or (find #\| text) (find #\\ text))
+    (multiple-value-bind (end colon) (%token-end-and-colon text 0)
+      (when (and (not colon) (= end (length text)))
+        (multiple-value-bind (name marked complete) (%decode-name-token text)
+          (when (and marked complete)
+            (return-from %canonical-escaped-token (%symbol-name-text name)))))))
+  text)
 
 (defun %normalize-form-name-text (s)
   "Return S, a form_name a caller wrote, as the candidates are written.
@@ -725,12 +782,19 @@ is kept."
                    ;; between |...| escapes is part of the name, not a
                    ;; package marker, and whitespace there does not end it.
                    (multiple-value-bind (end colon) (%token-end-and-colon s i)
-                     (write-string s out :start (if colon (1+ colon) i) :end end)
+                     (let ((token (subseq s (if colon (1+ colon) i) end)))
+                       (write-string (%canonical-escaped-token token) out))
                      (setf i end))
                    (progn
                      (when (char= c #\") (setf in-string t))
                      (write-char c out)
                      (incf i)))))))))))
+
+(defun %selector-targets (form form-type plain lists strings)
+  ;; Escapes in a string name are data, even if it looks like a symbol.
+  (cond ((stringp (second form)) strings)
+        ((%list-valued-name-p form form-type) lists)
+        (t plain)))
 
 (defun %locate-name (nodes form-type form-name &optional (base-name form-name) index)
   "Find BASE-NAME in NODES, selecting INDEX among its matches when supplied.
@@ -738,9 +802,9 @@ FORM-NAME is the original request for diagnostics. Return the node and NIL,
 or NIL and a reason for an invalid or ambiguous request. A plain absence
 returns two NIL values."
   ;; Feature expressions choose among NODES in %FIND-TARGET.
-  (let ((stripped (%strip-hash-colon
-                   (string-downcase
-                    (%strip-name-prefix (%split-feature-qualified-name base-name))))))
+  (let* ((name (%strip-name-prefix (%split-feature-qualified-name base-name)))
+         (stripped (%strip-hash-colon (%downcase-name name)))
+         (string-targets (list (string-downcase name))))
     ;; A method's signature and a list-valued name are compared as
     ;; %DEFINITION-CANDIDATES writes them: whitespace collapsed, no
     ;; package prefixes; the text with only its whitespace collapsed
@@ -757,7 +821,7 @@ returns two NIL values."
                                 (char= (char trimmed 0) #\()))
            (target (if (string= form-type "defmethod")
                        (%normalize-form-name-text trimmed)
-                       stripped))
+                       (%canonical-escaped-token stripped)))
            (list-targets (if list-reading-p
                              (remove-duplicates
                               (list stripped
@@ -787,9 +851,9 @@ provide a non-empty name (e.g. \"my-pkg\" instead of \"#:\" alone)"))
                                     (symbolp (car value))
                                     (consp (cdr value))
                                     (string= (string-downcase (symbol-name (car value))) form-type)
-                                    (let ((targets (if (%list-valued-name-p value form-type)
-                                                       list-targets
-                                                       plain-targets)))
+                                    (let ((targets (%selector-targets
+                                                    value form-type plain-targets
+                                                    list-targets string-targets)))
                                       (some (lambda (cand)
                                               (member cand targets :test #'string=))
                                             (%definition-candidates value form-type))))
@@ -802,7 +866,10 @@ provide a non-empty name (e.g. \"my-pkg\" instead of \"#:\" alone)"))
             (unless (string= form-type "defmethod")
               (let ((verbatim (remove-if-not
                                (lambda (match)
-                                 (member stripped (%definition-candidates (cdr match) form-type)
+                                 (member (if (stringp (second (cdr match)))
+                                             (first string-targets)
+                                             stripped)
+                                         (%definition-candidates (cdr match) form-type)
                                          :test #'string=))
                                matches)))
                 (when verbatim
@@ -817,9 +884,8 @@ provide a non-empty name (e.g. \"my-pkg\" instead of \"#:\" alone)"))
             (let ((exact (remove-if-not
                           (lambda (match)
                             (member (car (last (%definition-candidates (cdr match) form-type)))
-                                    (if (%list-valued-name-p (cdr match) form-type)
-                                        list-targets
-                                        plain-targets)
+                                    (%selector-targets (cdr match) form-type plain-targets
+                                                       list-targets string-targets)
                                     :test #'string=))
                           matches)))
               (when exact
@@ -828,8 +894,10 @@ provide a non-empty name (e.g. \"my-pkg\" instead of \"#:\" alone)"))
               ((null matches) (values nil nil))
               ((and index (< index (length matches))) (values (car (nth index matches)) nil))
               (index
-               (values nil (format nil "Index [~D] out of range, only ~D match~:P found for ~A"
-                                    index (length matches) form-name)))
+               (values nil (format nil "Index [~D] out of range, only ~D ~A found for ~A"
+                                    index (length matches)
+                                    (if (= 1 (length matches)) "match" "matches")
+                                    form-name)))
               ((= (length matches) 1) (values (car (first matches)) nil))
               (t
                (let ((descriptions
@@ -884,34 +952,12 @@ everything up to the last one is dropped, and the rest is lower-cased -- so
 (|DEF:THING| ...).  Only the head's name is compared, never its package.
 UNQUALIFIED is NIL when the token holds no marker and no escape, or reads the
 same as WHOLE."
-  (let ((whole (string-downcase form-type))
-        (name (make-string-output-stream))
-        (in-bar nil)
-        (marked nil)
-        (escaped nil)
-        (length (length form-type))
-        (i 0))
-    (loop while (< i length)
-          do (let ((ch (char form-type i)))
-               (cond ((char= ch #\\)
-                      (incf i)
-                      (setf escaped t)
-                      (when (< i length)
-                        (write-char (char form-type i) name)))
-                     ((char= ch #\|)
-                      (setf in-bar (not in-bar)
-                            escaped t))
-                     ((and (char= ch #\:) (not in-bar))
-                      (setf marked t)
-                      (get-output-stream-string name))
-                     (t (write-char ch name))))
-             (incf i))
-    (let ((unqualified (string-downcase (get-output-stream-string name))))
-      (values whole
-              (and (or marked escaped)
-                   (plusp (length unqualified))
-                   (string/= unqualified whole)
-                   unqualified)))))
+  (let ((whole (string-downcase form-type)))
+    (multiple-value-bind (name qualified) (%decode-name-token form-type)
+      (let ((unqualified (string-downcase name)))
+        (values whole
+                (and qualified (plusp (length unqualified))
+                     (string/= unqualified whole) unqualified))))))
 
 (defun %locate-reading (nodes form-type form-name base-name index)
   "Match one reading of FORM-NAME against both spellings of FORM-TYPE in NODES.
@@ -1044,7 +1090,7 @@ then says how to name one."
                                          #'< :key #'cst-node-start)
                       for value = (cst-node-value node)
                       when (and (consp value) (symbolp (car value)))
-                        collect (let* ((type (%normalize-string (car value)))
+                        collect (let* ((type (string-downcase (symbol-name (car value))))
                                        (name (and (consp (cdr value))
                                                   (car (last (ignore-errors
                                                               (%definition-candidates

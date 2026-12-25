@@ -417,6 +417,35 @@ budget pressure a real response is under."
     (when (and (vectorp content) (plusp (length content)))
       (gethash "text" (aref content 0)))))
 
+(deftest repl-error-headline-appears-once
+  (flet ((check (input needle)
+           (multiple-value-bind (printed value stdout stderr context) (repl-eval input)
+             (let* ((response (cl-mcp/src/tools/response-builders:build-eval-response
+                               printed value stdout stderr context))
+                    (text (gethash "text" (aref (gethash "content" response) 0)))
+                    (details (gethash "error_context" response))
+                    (message (gethash "message" details)))
+               (ok (search needle message) message)
+               (ok (search (format nil "[~A] ~A" (gethash "condition_type" details) message)
+                           text)
+                   text)
+               (ok (eql (search needle text) (search needle text :from-end t)) text)
+               (ok (not (search "STRING-INPUT-STREAM" message)))
+               (ok (not (search "Stream:" text)))
+               text))))
+    (let ((text (check "(progn (write-line \"progress\") (error \"unique message\"))"
+                       "unique message")))
+      (ok (search "progress" text))
+      (ok (search "Backtrace:" text)))
+    (check "(absent-package-312:missing)" "ABSENT-PACKAGE-312"))
+  (testing "a different printed diagnostic is preserved"
+    (let* ((response (cl-mcp/src/tools/response-builders:build-eval-response
+                      "additional detail" nil "" ""
+                      '(:condition-type "ERROR" :message "original")))
+           (text (gethash "text" (aref (gethash "content" response) 0))))
+      (ok (search "additional detail" text))
+      (ok (search "[ERROR] original" text)))))
+
 (deftest backtrace-text-carries-each-frames-locals
   (testing "a frame's locals reach content[].text, not only the JSON"
     ;; Clients that render content[].text rely on the backtrace text for locals.

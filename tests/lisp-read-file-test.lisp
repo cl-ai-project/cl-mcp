@@ -62,6 +62,43 @@
       (ok (not (search "#:version" content)))
       (ok (not (search "(defun version () ...)" content))))))
 
+(deftest collapsed-symbol-spellings-distinguish-case-and-escapes
+  (with-temp-lisp-file "tests/tmp/read-symbol-spellings.lisp"
+      (format nil "(in-package :read-pkg-312)~%(defun foo () :plain)~%~
+                   (defun |Foo| () :mixed)~%(defun |foo| () :lower)~%~
+                   (defun |a  b#:C| () :spaced)~%(defun |x\\|Y| () :pipe)~%~
+                   (defun (setf |Foo|) (v) v)~%(defthing |Odd Case| 1)~%")
+    (lambda (path)
+      (let* ((result (lisp-read-file path))
+             (text (gethash "content" result)))
+        (dolist (name '("foo" "|Foo|" "|foo|" "|a  b#:C|" "|x\\|Y|" "(setf |Foo|)"))
+          (ok (search (format nil "(defun ~A " name) text) text))
+        (ok (search "(defthing |Odd Case| " text) text))
+      (let* ((result (lisp-read-file path :name-pattern "^\\|Foo\\|$"))
+             (text (gethash "content" result)))
+        (ok (= 1 (gethash "name_matches" (gethash "meta" result))) text)
+        (ok (search ":mixed" text))
+        (ng (search ":lower" text))))))
+
+(deftest collapsed-empty-files-and-initial-byte-order-mark
+  (dolist (source (list "" "    " (format nil "; note~%#| only comments |#~%")))
+    (with-temp-lisp-file "tests/tmp/read-empty.lisp" source
+      (lambda (path)
+        (let ((report (lisp-read-file path)))
+          (ok (search "No top-level forms" (gethash "content" report)))
+          (ok (zerop (gethash "total_forms" (gethash "meta" report))))))))
+  (let ((source (format nil "~C(defun first-item () ~S)~%(defun second-item () t)~%"
+                        (code-char #xfeff) (string (code-char #xfeff)))))
+    (with-temp-lisp-file "tests/tmp/read-bom.lisp" source
+      (lambda (path)
+        (let* ((report (lisp-read-file path))
+               (text (gethash "content" report)))
+          (ok (= 2 (gethash "total_forms" (gethash "meta" report))))
+          (ok (search "1: (defun first-item" text))
+          (ok (search "2: (defun second-item" text))
+          (ng (find (code-char #xfeff) text)))
+        (ok (string= source (gethash "content" (lisp-read-file path :collapsed nil))))))))
+
 (deftest lisp-read-file-no-hash-colon-prefix-pollution
   (testing "expanded body text has no bogus #: prefixes on normal symbols"
     (with-temp-lisp-file

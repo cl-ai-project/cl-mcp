@@ -2194,6 +2194,83 @@ handling and return the file's text afterwards."
             (ok (search "(list x new)" (gethash "original" preview))
                 "(setf bar) is the plain one, never the |foo:bar| one")))))))
 
+(deftest escaped-form-names-select-only-their-own-definition
+  (with-temp-file "tests/tmp/edit-form-symbol-spelling.lisp"
+      (format nil "(defun |Foo| () :mixed)~%(defun foo () :plain)~%~
+                   (defun |foo| () :lower)~%(defun |weird name)| () :odd)~%~
+                   (defun |a  b#:C| () :spaces)~%(defun |x\\|Y| () :pipe)~%~
+                   (defun (setf |Foo|) (v) :writer)~%(defun (setf foo) (v) :other)~%~
+                   (defmethod |Foo| ((x |Bar|)) :method)~%(defmethod foo ((x bar)) :usual)~%")
+    (lambda (path)
+      (flet ((original (name &optional (type "defun"))
+               (handler-case
+                   (gethash "original"
+                            (lisp-edit-form :file-path path :form-type type :form-name name
+                                            :operation "replace" :dry-run t
+                                            :content "(defun preview () t)"))
+                 (error (e) (princ-to-string e)))))
+        (loop for (name needle) in '(("foo" ":plain") ("FoO" ":plain") ("|Foo|" ":mixed")
+                                     ("|FOO|" ":plain") ("F\\o\\o" ":mixed")
+                                     ("|foo|" ":lower") ("|weird name)|" ":odd")
+                                     ("weird name)" ":odd") ("|a  b#:C|" ":spaces")
+                                     ("|x\\|Y|" ":pipe") ("(setf |Foo|)" ":writer")
+                                     ("(SETF FOO)" ":other") ("(setf |FOO|)" ":other"))
+              do (let ((text (original name))) (ok (search needle text) text)))
+        (ok (search ":method" (original "|Foo| ((x |Bar|))" "defmethod")))
+        (ok (search ":usual" (original "foo ((x bar))" "defmethod")))
+        (ok (search ":usual" (original "|FOO| ((x |BAR|))" "defmethod")))
+        (ok (search "(defun |Foo|)" (original "missing")))
+        (lisp-patch-form :file-path path :form-type "defun" :form-name "|Foo|"
+                         :old-text ":mixed" :new-text ":patched")
+        (lisp-edit-form :file-path path :form-type "defun" :form-name "foo" :operation "delete")
+        (let ((after (fs-read-file path)))
+          (ok (search "(defun |Foo| () :patched)" after))
+          (ok (search "(defun |foo| () :lower)" after))
+          (ng (search ":plain" after)))))))
+
+(deftest symbol-escapes-do-not-reinterpret-string-names
+  (with-temp-file "tests/tmp/edit-form-bar-string-name.lisp"
+      (format nil "(defthing \"|FOO|\" :bars)~%(defthing \"foo\" :plain)~%")
+    (lambda (path)
+      (let ((preview (lisp-edit-form :file-path path :form-type "defthing"
+                                     :form-name "|FOO|" :operation "delete" :dry-run t)))
+        (ok (search ":bars" (gethash "original" preview)))))))
+
+(deftest a-plain-name-never-falls-back-to-a-case-distinct-symbol
+  (dolist (pair '(("foo" "|Foo|") ("foo" "|foo|") ("(setf foo)" "(setf |Foo|)")))
+    (destructuring-bind (requested defined) pair
+      (with-temp-file "tests/tmp/edit-form-symbol-refusal.lisp"
+          (format nil "(defun ~A () :untouched)~%" defined)
+        (lambda (path)
+          (let ((before (fs-read-file path)))
+            (flet ((refuses (operation)
+                     (handler-case (progn (funcall operation) nil)
+                       (error (e) (search "not found" (princ-to-string e))))))
+              (ok (refuses (lambda ()
+                             (lisp-edit-form :file-path path :form-type "defun"
+                                             :form-name requested :operation "replace"
+                                             :content "(defun foo () :wrong)" :dry-run t))))
+              (ok (refuses (lambda ()
+                             (lisp-patch-form :file-path path :form-type "defun"
+                                              :form-name requested :old-text ":untouched"
+                                              :new-text ":wrong" :dry-run t))))
+              (ok (refuses (lambda ()
+                             (lisp-edit-form :file-path path :form-type "defun"
+                                             :form-name requested :operation "delete"))))
+              (ok (string= before (fs-read-file path))))))))))
+
+(deftest out-of-range-index-pluralizes-match
+  (with-temp-file "tests/tmp/edit-form-plural.lisp"
+      (format nil "(defun f () 1)~%(defun f () 2)~%(defun g () 3)~%")
+    (lambda (path)
+      (flet ((message (name)
+               (handler-case
+                   (lisp-edit-form :file-path path :form-type "defun" :form-name name
+                                   :operation "delete" :dry-run t)
+                 (error (e) (princ-to-string e)))))
+        (ok (search "only 2 matches found" (message "f[2]")))
+        (ok (search "only 1 match found" (message "g[1]")))))))
+
 (deftest lisp-edit-form-index-counts-the-forms-the-ambiguity-listing-shows
   (with-temp-file "tests/tmp/edit-form-index-listing.lisp"
       (format nil "(defun (setf |Foo|) (v) :escaped)~%~%~

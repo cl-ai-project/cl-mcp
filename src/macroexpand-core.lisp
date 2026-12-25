@@ -351,10 +351,11 @@ never terminate."
                   t)
           (values (sanitize-for-json prefix) nil)))))
 
-(defun %expand-one-entry (source package readtable level
+(defun %expand-one-entry (label source package readtable level
                           print-level print-length max-output-length)
   "Expand SOURCE in the already-resolved PACKAGE.
-Returns the tail of the result plist (everything except :LABEL).
+Keep source locations supplied by file mode. For an unlabelled code snippet,
+identify a macro call from the same read that feeds the expander.
 
 The expander runs with *PACKAGE* bound to PACKAGE, as COMPILE-FILE runs it
 after the file's IN-PACKAGE, and *READTABLE* to READTABLE when the caller gave
@@ -365,14 +366,19 @@ compiler makes.  Before issue #238 only reading and printing were bound, so the
 expander ran in the worker's CL-USER: the result showed
 common-lisp-user::*foo-flag* under a header naming the target package, and
 left that symbol behind in CL-USER."
-  (let ((form (%read-source source package readtable)))
+  (let* ((form (%read-source source package readtable))
+         (head (and (consp form) (car form)))
+         (title (or label
+                    (and head (symbolp head) (macro-function head)
+                         (%print-expansion head package nil nil 160)))))
     (multiple-value-bind (expansion steps capped-p)
         (let ((*package* package)
               (*readtable* (or readtable *readtable*)))
           (%expand form level))
       (multiple-value-bind (printed truncated-p)
           (%print-expansion expansion package print-level print-length max-output-length)
-        (list :printed printed
+        (list :label title
+              :printed printed
               :expanded-p (plusp steps)
               :steps steps
               :steps-capped-p capped-p
@@ -401,35 +407,35 @@ apply to the whole request."
     (unless (member effective-level '("once" "full" "all") :test #'string-equal)
       (error "Unknown level ~S: expected \"once\", \"full\" or \"all\"."
              effective-level))
-    (flet ((failure (condition)
-             (list :printed nil
+    (flet ((failure (label condition)
+             (list :label label
+                   :printed nil
                    :expanded-p nil
                    :steps 0
                    :steps-capped-p nil
                    :truncated-p nil
                    :error (sanitize-for-json (princ-to-string condition)))))
       (loop for (label . source) in entries
-            collect (list* :label label
-                           (handler-case
-                               (%expand-one-entry source resolved-package
-                                                  resolved-readtable
-                                                  effective-level
-                                                  print-level print-length
-                                                  max-output-length)
-                             ;; STORAGE-CONDITION is named explicitly rather than
-                             ;; catching all of SERIOUS-CONDITION.  It is a
-                             ;; backstop for a heap exhaustion, NOT for a runaway
-                             ;; level "all" walk: measurement shows control-stack
-                             ;; exhaustion there is fatal and signals nothing at
-                             ;; all, so %MAKE-WALK-GUARD has to stop the walk
-                             ;; before it gets that far.  But
-                             ;; SB-EXT:TIMEOUT is a SERIOUS-CONDITION too, and a
-                             ;; deadline the caller set must abort the request --
-                             ;; turning it into a per-entry note that the loop then
-                             ;; ignores would silently defeat every enclosing
-                             ;; WITH-TIMEOUT.
-                             (storage-condition (condition) (failure condition))
-                             (error (condition) (failure condition))))))))
+            collect (handler-case
+                        (%expand-one-entry label source resolved-package
+                                           resolved-readtable
+                                           effective-level
+                                           print-level print-length
+                                           max-output-length)
+                      ;; STORAGE-CONDITION is named explicitly rather than
+                      ;; catching all of SERIOUS-CONDITION.  It is a
+                      ;; backstop for a heap exhaustion, NOT for a runaway
+                      ;; level "all" walk: measurement shows control-stack
+                      ;; exhaustion there is fatal and signals nothing at
+                      ;; all, so %MAKE-WALK-GUARD has to stop the walk
+                      ;; before it gets that far.  But
+                      ;; SB-EXT:TIMEOUT is a SERIOUS-CONDITION too, and a
+                      ;; deadline the caller set must abort the request --
+                      ;; turning it into a per-entry note that the loop then
+                      ;; ignores would silently defeat every enclosing
+                      ;; WITH-TIMEOUT.
+                      (storage-condition (condition) (failure label condition))
+                      (error (condition) (failure label condition)))))))
 
 (defun macroexpand-source (source &key package level readtable
                                        print-level print-length
