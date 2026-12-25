@@ -4385,6 +4385,16 @@ handling and return the file's text afterwards."
         (%check-content-diagnostic path "(a) #|x|#," "reader-error" "," :readtable table)
         (%check-content-diagnostic path "(a) #5?" "reader-error" "#5?" :readtable table)))))
 
+(deftest lisp-edit-form-reports-skipped-trailing-content
+  ;; The reader returns no object for the last expression. A package restart
+  ;; during the first read must not provide the offset for the second one.
+  (with-temp-file "tests/tmp/edit-form-suppressed-tail.lisp"
+      (format nil "(defun target () :old)~%")
+    (lambda (path)
+      (%check-content-diagnostic path "(a) #+(or) (b)" "reader-error" "#+")
+      (%check-content-diagnostic path (format nil "(unknown-edit-pkg-58::foo)~%  #+(or) (b)")
+                                 "reader-error" "#+"))))
+
 (deftest lisp-edit-form-handler-broken-file-is-tool-error
   (testing "a file that does not parse yields guidance as an isError result"
     (with-temp-file "tests/tmp/edit-form-handler-broken.lisp"

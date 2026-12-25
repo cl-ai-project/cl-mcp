@@ -339,7 +339,10 @@ comments near a target form."
                  (handler-bind ((error (lambda (e)
                                          (setf read-offset
                                                (ignore-errors (%reader-offset e in text start))))))
-                   (values (source-read in nil eof) (+ start (file-position in))))))
+                   (let ((form (source-read in nil eof)))
+                     ;; A package restart may have recovered a previous error.
+                     (setf read-offset nil)
+                     (values form (+ start (file-position in)))))))
              (whitespace-char-p (ch)
                (member ch '(#\Space #\Tab #\Newline #\Return)))
              (comment-only-p (text)
@@ -426,11 +429,16 @@ comments near a target form."
                               ((comment-only-p (subseq text rest-start)) nil)
                               ((rest-parses-as-complete-forms-p text rest-start)
                                (error 'multiple-top-level-forms-error))
-                              (t
+                              (trailing-error
                                (error "content has trailing malformed characters ~
-                                       after the first form~@[: ~A~]"
-                                      (and trailing-error
-                                           (sanitize-condition-text trailing-error))))))
+                                       after the first form: ~A"
+                                      (sanitize-condition-text trailing-error)))
+                              (t
+                               ;; A conditional false in this image can reach
+                               ;; EOF without signaling any reader error.
+                               (setf read-offset rest-start)
+                               (error "the reader skipped the remaining content ~
+                                       after the first form"))))
                           (values text nil (%line-comment-at-end-p text pos)))))
                     :source-path source-path)
                  (error (e)
