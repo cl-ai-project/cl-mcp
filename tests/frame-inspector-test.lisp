@@ -374,7 +374,19 @@
 (defstruct debugger-preview-record payload)
 
 #+sbcl
-(defstruct frame-preview-packet header flags data)
+(defstruct frame-preview-packet
+  "Three slots to check preview order, total slot count and a nested array handle."
+  header
+  flags
+  data)
+
+#+sbcl
+(setf (documentation 'frame-preview-packet-header 'function)
+      "First marker in the preview, before the flags."
+      (documentation 'frame-preview-packet-flags 'function)
+      "Second marker in the preview, between the header and the array."
+      (documentation 'frame-preview-packet-data 'function)
+      "Large heap array whose handle must survive in the final preview row.")
 
 #+sbcl
 (deftest frame-previews-count-all-slots-and-keep-large-slot-handles
@@ -388,7 +400,8 @@
              (preview (getf local :preview))
              (slots (gethash "slots" preview)))
         (ok (eql 3 (gethash "slot_count" (gethash "meta" preview))))
-        (ok (= 3 (length slots)))
+        (ok (equal '("HEADER" "FLAGS" "DATA")
+                   (mapcar (lambda (slot) (gethash "name" slot)) slots)))
         (let ((id (gethash "id" (gethash "value" (third slots)))))
           (ok (and id (eq data (lookup-object id)))))))))
 
