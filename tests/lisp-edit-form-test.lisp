@@ -3839,6 +3839,38 @@ handling and return the file's text afterwards."
         (check "defun" "g" "(defun g (y))")
         (check "defun" "h" "(defun h (z))")))))
 
+(deftest lisp-edit-form-shows-the-diff-when-a-preview-is-shortened
+  (flet ((body (arg)
+           (with-output-to-string (out)
+             (format out "(defun target (x y)~%")
+             (dotimes (i 401)
+               (format out "  (step-~D ~A)~%" i (if (= i 390) arg "x")))
+             (write-string "  y)" out))))
+    (let ((old (body "x"))
+          (new (body "y"))
+          (short "(defun target (x y) x)"))
+      (dolist (case (list (list old new t) (list old short t) (list short new t)
+                          (list old old nil) (list short "(defun target (x y) y)" nil)))
+        (destructuring-bind (original replacement show-diff) case
+          (with-temp-file "tests/tmp/edit-preview-text-diff.lisp"
+              (format nil "~A~%(defun unrelated () t)~%" original)
+            (lambda (path)
+              (let* ((args (make-ht "file_path" path "form_type" "defun" "form_name" "target"
+                                    "operation" "replace" "content" replacement "dry_run" t))
+                     (reply (cl-mcp/src/lisp-edit-form::lisp-edit-form-handler
+                             (cl-mcp/src/state:make-state) 59 args))
+                     (p (gethash "result" reply))
+                     (text (gethash "text" (aref (gethash "content" p) 0))))
+                (if show-diff
+                    (ok (search (gethash "diff" p) text))
+                    (ng (search "--- diff ---" text)))
+                (when (and (eq original old) (eq replacement new))
+                  (ok (search "-  (step-390 x)" text))
+                  (ok (search "+  (step-390 y)" text)))
+                (ng (search "unrelated" text))
+                (ok (equal replacement (gethash "preview_form" p)))
+                (ok (equal original (gethash "original" p)))))))))))
+
 (deftest lisp-edit-form-dry-run-summary-excludes-whole-file
   (testing "dry-run replace summary shows the edited form, not the updated file"
     (with-temp-file "tests/tmp/edit-form-dry-run-large.lisp"

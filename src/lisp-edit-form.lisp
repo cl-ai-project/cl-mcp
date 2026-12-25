@@ -2096,17 +2096,19 @@ without a guard."))
                             :readtable (%parse-readtable-designator readtable)
                             :guard (%resolve-guard-argument args guard guard-token))
           (if dry_run
-              ;; The summary inlines only the edited FORM (preview_form), never
-              ;; the whole updated file: "preview" holds the full file and is
-              ;; kept as a sibling JSON field for backward compatibility. The
-              ;; relocation note is computed against the untrimmed content the
-              ;; repair line numbers refer to, not the trimmed preview form.
+              ;; Keep the whole file in "preview". A text-only client also
+              ;; needs the diff when the shortened snippets can hide an edit.
+              ;; Repair line numbers refer to the untrimmed content.
               (let* ((preview (gethash "preview" updated))
                      (preview-form (gethash "preview_form" updated))
                      (would-change (eq t (gethash "would_change" updated)))
                      (original-form (gethash "original" updated))
                      (signature (gethash "matched_signature" updated))
                      (counts (gethash "summary" updated))
+                     (diff (gethash "diff" updated))
+                     (show-diff (and would-change
+                                     (or (> (length original-form) +dry-run-snippet-limit+)
+                                         (> (length preview-form) +dry-run-snippet-limit+))))
                      (pw (gethash "parinfer_warning" updated))
                      (bw (gethash "bracket_warning" updated))
                      (block-forms (gethash "forms" updated))
@@ -2119,6 +2121,7 @@ without a guard."))
                                    ~%Matched ~A~%~D inserted, ~D replaced, ~D deleted. ~
                                    Line delta ~@D.~
                                    ~@[~A~]~@[~A~]~@[~A~]~@[~A~]~@[~%WARNING: ~A~]~
+                                   ~@[~%~%--- diff ---~%~A~]~
                                    ~@[~%~%--- original ---~%~A~]~
                                    ~@[~%~%--- preview ---~%~A~]"
                               operation block-forms form_type form_name
@@ -2136,6 +2139,7 @@ without a guard."))
                                                    preview-form)
                                                :moved (gethash "repair_reparented" updated))
                               bw
+                              (and show-diff diff)
                               (%truncate-snippet original-form)
                               (%truncate-snippet preview-form))))
                 (setf (gethash "would_change" counts) (json-bool would-change))
@@ -2149,7 +2153,7 @@ without a guard."))
                                "target" (gethash "target" updated)
                                "matched_signature" signature
                                "summary" counts
-                               "diff" (gethash "diff" updated)
+                               "diff" diff
                                "original" original-form
                                "preview" preview
                                "preview_form" preview-form

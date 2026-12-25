@@ -1429,7 +1429,9 @@ Dry-run output (when `dry_run` is true):
   counts as one line ending and a final line without a newline counts too.
 - `diff` is a unified diff excerpt of at most 2,048 characters. It shows a
   single hunk without surrounding context. Each side has its own space and
-  marks omitted text with `truncated`. Use `preview` for the complete result.
+  marks omitted text with `truncated`. When the text summary shortens either
+  the original or the proposed form, it also shows the diff for a changed edit.
+  Use `preview` for the complete result.
   A no-op returns an empty diff, zero counts and `would_change: false`.
 - `original` (string): the matched form text before changes
 - `preview` (string): full file preview with changes applied, including surrounding comments
