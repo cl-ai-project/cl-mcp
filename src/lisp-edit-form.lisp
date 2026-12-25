@@ -13,6 +13,7 @@
                 #:cst-node-start-line
                 #:source-form-body
                 #:parse-top-level-forms
+                #:%in-readtable-form-p
                 #:%feature-expression-problem
                 #:%skip-whitespace-and-comments
                 #:stray-right-parenthesis
@@ -84,6 +85,7 @@
                 #:%whitespace-char-p
                 #:%normalize-paths
                 #:%locate-target-form
+                #:%find-target
                 #:form-location-path
                 #:form-location-text
                 #:form-location-nodes
@@ -103,12 +105,13 @@
 (in-package #:cl-mcp/src/lisp-edit-form)
 
 (defun %multiple-top-level-forms-error-message ()
-  "Return the user-facing error message for multiple top-level form content.
-Only replace signals it: insert_before and insert_after take several forms."
+  "Explain how to keep the original definition available while adding helpers."
   (concatenate 'string
-               "replace takes exactly one top-level form; replace the form with the "
-               "first one, then insert the rest with one insert_after on it "
-               "(insert_before and insert_after take several forms)"))
+               "replace takes exactly one top-level form. No changes were written. "
+               "Before a rename, insert all helpers together with insert_before or "
+               "insert_after on the original definition, then replace it. "
+               "If you replace first, use the new form_type and form_name for the next edit. "
+               "If using a guard, refresh it after each change."))
 
 (define-condition multiple-top-level-forms-error (error)
   ()
@@ -122,6 +125,7 @@ Only replace signals it: insert_before and insert_after take several forms."
            "next_tool" "lisp-edit-form"
            "action" "replace_then_insert_after"
            "example_operation_sequence" (vector "replace" "insert_after")
+           "rename_operation_sequence" (vector "insert_after" "replace")
            "required_args"
            (vector "file_path" "form_type" "form_name" "operation" "content")))
 
@@ -1665,6 +1669,42 @@ same words. The bracket-opener reminder is part of WARNING, built by
       (when include-form
         (format s "~%~%--- repaired form ---~%~A" (%truncate-snippet repaired-form))))))
 
+(defun %replacement-target (location spliced file-path readtable)
+  "Give the next edit a selector only if it resolves to the replacement itself.
+For an active top-level definition only its node changes. Keep the other
+nodes at their original offsets so the selector can still check skipped forms.
+Do not run custom readers again to produce a hint."
+  (let ((nodes (form-location-nodes location))
+        (target (form-location-node location))
+        (package-name (form-location-package-name location)))
+    (when (and (not (form-location-inactive-p location))
+               (member target nodes :test #'eq)
+               (member readtable '(nil :standard))
+               (notany (lambda (node) (%in-readtable-form-p (cst-node-value node))) nodes))
+      ;; Ambiguous selectors and unreadable replacement identities have no hint.
+      (ignore-errors
+        (multiple-value-bind (forms problem)
+            (parse-top-level-forms spliced :initial-package package-name
+                                           :source-path (form-location-path location))
+          (let* ((node (find :expr forms :key #'cst-node-kind))
+                 (identity (and node (%definition-identity (cst-node-value node))))
+                 (type (car identity))
+                 (name (cdr identity)))
+            (when (and (not problem) identity (uiop:string-prefix-p "def" type)
+                       (<= (+ (length type) (length name)) +preview-signature-limit+)
+                       (not (feature-key name 0))
+                       (eq node (%find-target (substitute node target nodes) type name
+                                             :text (form-location-text location)
+                                             :readtable readtable :package-name package-name)))
+              (make-ht "file_path" file-path "form_type" type "form_name" name))))))))
+
+(defun %next-edit-note (target)
+  "Describe a replacement to callers who see only the tool's text."
+  (if target
+      (format nil "~%For the next edit use form_type ~S and form_name ~S."
+              (gethash "form_type" target) (gethash "form_name" target))
+      (format nil "~%Use lisp-read-file to choose a target before the next edit.")))
+
 (defun lisp-edit-form
        (&key file-path form-type form-name operation content dry-run
         (normalize-blank-lines nil) readtable guard)
@@ -1735,6 +1775,20 @@ count as \"forms\", kept expressions as \"kept_feature_expression\", and blank
 line changes as \"blank_lines_normalized\". Its \"target\" and \"matched_signature\"
 describe the original definition. The \"summary\" counts forms and the net
 change in lines, and \"diff\" shows a bounded excerpt of the final splice."
+  ;; Keep the twelve-value Lisp API independent of the tool's next-edit hint.
+  (multiple-value-bind (updated warning changed fixes validated bracket moved forms
+                        kept normalized line inactive)
+      (%edit-form :file-path file-path :form-type form-type :form-name form-name
+                  :operation operation :content content :dry-run dry-run
+                  :normalize-blank-lines normalize-blank-lines :readtable readtable :guard guard)
+    (if dry-run
+        updated
+        (values updated warning changed fixes validated bracket moved forms
+                kept normalized line inactive))))
+
+(defun %edit-form (&key file-path form-type form-name operation content dry-run
+                        normalize-blank-lines readtable guard include-next-target)
+  "Perform LISP-EDIT-FORM and optionally return the next tool target as a final value."
   (unless
       (and (stringp file-path) (stringp form-type) (stringp form-name)
            (stringp operation))
@@ -1828,15 +1882,17 @@ change in lines, and \"diff\" shows a bounded excerpt of the final splice."
                              (setf (gethash "inactive_form" preview) inactive-feature))
                            (%annotate-preview preview location file-path form-type form-name
                                               inserted))
-                         (progn
+                         (let ((next (and include-next-target would-change (eq op-key :replace)
+                                          (%replacement-target location spliced file-path
+                                                               readtable))))
                            (when would-change
                              (fs-write-file rel updated))
                            (values updated parinfer-warning would-change repair-fixes
                                    validated-content bracket-warning reparented several-forms
                                    kept-feature (and would-change blank-lines-normalized)
-                                   line inactive-feature))))))
+                                   line inactive-feature next))))))
             (when (eq op-key :delete)
-              (return-from lisp-edit-form
+              (return-from %edit-form
                 (finish-edit (%apply-operation original target end op-key nil
                                                normalize-blank-lines active-readtable
                                                (%comment-floor nodes target)))))
@@ -1991,14 +2047,13 @@ value is NIL, and only a call that sent neither key runs unguarded."
         (t nil)))))
 
 (define-tool "lisp-edit-form"
-  :description "Structure-aware edit of a top-level Lisp form using Eclector CST parsing.
-Supports replace, insert_before, insert_after, and delete operations while preserving
-formatting and comments. insert_before/insert_after take several top-level forms in
-one call.
-PREFERRED METHOD for editing existing Lisp source code.
-Automatically repairs missing closing parentheses using parinfer (non-delete ops).
-ALWAYS use this tool instead of 'fs-write-file' when modifying Lisp forms to ensure
-safety and structure preservation."
+  :description "Edit an existing Lisp definition while preserving surrounding comments and
+formatting. Use replace for exactly one top-level form. Before a rename, add all helpers
+together with insert_before or insert_after on the original definition, then replace it.
+If you replace first, use the new form_type and form_name from next_target when
+available, or re-read the file with lisp-read-file.
+Use delete to remove a definition. Non-delete operations can repair missing closing
+parentheses using parinfer. Use dry_run to preview the edit."
   :args ((file_path :type :string :required t
                     :description "Target file path: relative to the project root, or absolute inside
 it (absolute recommended). Files outside the project root, registered ASDF sources included, are
@@ -2089,16 +2144,17 @@ without a guard."))
         (multiple-value-bind (updated parinfer-warning changed-p repair-fixes
                               repaired-form bracket-warning reparented forms
                               kept-feature blank-lines-normalized target-line
-                              inactive-feature)
-            (lisp-edit-form :file-path file_path
-                            :form-type form_type
-                            :form-name form_name
-                            :operation operation
-                            :content content
-                            :dry-run dry_run
-                            :normalize-blank-lines normalize_blank_lines
-                            :readtable (%parse-readtable-designator readtable)
-                            :guard (%resolve-guard-argument args guard guard-token))
+                              inactive-feature next-target)
+            (%edit-form :file-path file_path
+                       :form-type form_type
+                       :form-name form_name
+                       :operation operation
+                       :content content
+                       :dry-run dry_run
+                       :normalize-blank-lines normalize_blank_lines
+                       :readtable (%parse-readtable-designator readtable)
+                       :include-next-target t
+                       :guard (%resolve-guard-argument args guard guard-token))
           (if dry_run
               ;; Keep the whole file in "preview". A text-only client also
               ;; needs the diff when the shortened snippets can hide an edit.
@@ -2190,9 +2246,12 @@ without a guard."))
                                 bracket-warning))
                        (t
                         (format nil "Applied ~A~@[ of ~D forms~] to ~A ~A~@[ (line ~D)~] in ~A ~
-                                     (~D chars)~@[~A~]~@[~A~]~@[~A~]~@[~A~]~@[~%WARNING: ~A~]"
+                                     (~D chars)~@[~A~]~@[~A~]~@[~A~]~@[~A~]~@[~A~]~
+                                     ~@[~%WARNING: ~A~]"
                                 operation forms form_type form_name target-line file_path
                                 (length updated)
+                                (when (string-equal operation "replace")
+                                  (%next-edit-note next-target))
                                 (%inactive-form-note inactive-feature)
                                 (%kept-feature-note kept-feature)
                                 (%blank-lines-note blank-lines-normalized)
@@ -2210,6 +2269,8 @@ without a guard."))
                                "bytes" (length updated)
                                "content" (text-content summary)
                                (append
+                                (when next-target
+                                  (list "next_target" next-target))
                                 (when bracket-warning
                                   (list "bracket_warning" bracket-warning))
                                 (when forms

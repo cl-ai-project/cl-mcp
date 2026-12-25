@@ -765,10 +765,10 @@ collapsed signatures view that saves ~70% of context window tokens."
       (result id ht))))
 
 (define-tool "fs-write-file"
-  :description "Write text content to a file relative to project root.
-Parent directories are automatically created if they do not exist.
-Use this for creating NEW files or editing non-Lisp files (e.g., markdown, config files).
-For existing .lisp/.asd files use lisp-edit-form to preserve structure and comments.
+  :description "For existing .lisp/.asd files, use lisp-edit-form to add or replace definitions
+and lisp-patch-form for a local text change within a definition.
+Use fs-write-file to create new files or edit non-Lisp files. Paths are relative to the
+project root. Missing parent directories are created automatically.
 For a confirmed repair only, allow_unparseable_overwrite=true permits replacing a
 file the editors cannot handle (a delimiter error, a comma outside backquote in
 standard syntax, unreadable #<...>, excessive nesting or a bounded decoding error)

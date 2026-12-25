@@ -216,7 +216,8 @@
         (with-open-file (out abs-path :direction :output :if-exists :supersede)
           (write-string initial out))
         (unwind-protect
-             (let* ((resp (%pjl req))
+             (let* ((before (cl-mcp/src/fs:fs-read-source-octets tmp-path))
+                    (resp (%pjl req))
                     (obj (parse resp))
                     (err (gethash "error" obj))
                     (msg (and err (gethash "message" err)))
@@ -233,7 +234,8 @@
                (ok (vectorp required))
                (ok (= (length required) 5))
                (ok (string= (aref required 0) "file_path"))
-               (ok (string= (uiop:read-file-string abs-path) initial)))
+               (ok (string= (uiop:read-file-string abs-path) initial))
+               (ok (equalp before (cl-mcp/src/fs:fs-read-source-octets tmp-path))))
           (ignore-errors (delete-file abs-path)))))))
 
 (deftest tools-call-fs-write-allows-unparseable-lisp
@@ -1014,6 +1016,19 @@
           (ignore-errors
             (delete-file (merge-pathnames tmp-path cl-mcp/src/project-root:*project-root*))))))))
 
+(deftest tools-list-explains-how-to-add-helpers
+  (let* ((tools (nth-value 2 (%tools-list)))
+         (edit (gethash "description" (%find-tool-descriptor tools "lisp-edit-form")))
+         (write (gethash "description" (%find-tool-descriptor tools "fs-write-file"))))
+    (ok (search "one top-level form" edit :test #'char-equal))
+    (ok (search "insert_before" edit))
+    (ok (search "insert_after" edit))
+    (ok (search "rename" edit :test #'char-equal))
+    (ok (search "next_target" edit))
+    (ok (search "lisp-edit-form" write))
+    (ok (search "lisp-patch-form" write))
+    (ok (search "allow_unparseable_overwrite" write))))
+
 (deftest tools-call-lisp-edit-form-multiple-forms-guidance
   (testing "tools/call lisp-edit-form returns actionable guidance for multiple forms"
     (with-test-project-root
@@ -1038,8 +1053,11 @@
           (ok (hash-table-p data))
           (ok (string= (gethash "code" data) "multiple_forms_not_supported"))
           (ok (string= (gethash "next_tool" data) "lisp-edit-form"))
-          ;; insert_before/insert_after take several forms (issue #189), so a
-          ;; replace with several is one replace plus one insert_after.
+          (ok (search "form_type" msg))
+          (ok (search "form_name" msg))
+          (ok (equalp #("insert_after" "replace") (gethash "rename_operation_sequence" data)))
+          ;; Clients using the original example can still replace first, then
+          ;; insert against the replacement's own type and name.
           (ok (string= (gethash "action" data) "replace_then_insert_after"))
           (ok (equalp example #("replace" "insert_after"))))))))
 

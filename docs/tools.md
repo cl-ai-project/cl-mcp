@@ -1499,6 +1499,27 @@ Operations:
 - **insert_after**: Insert the forms of `content` after the matched form
 - **delete**: Remove the matched form (`content` is ignored)
 
+**Adding helpers and renaming a definition.** Insert all the helpers in one
+`insert_before` or `insert_after` call while the original name still works.
+Then use `replace` on the original definition. For example, to rename `old`
+to `fresh` and add two helpers below it, send these arguments in separate calls
+and check that the first succeeded before sending the second.
+
+```json
+{"file_path":"src/f.lisp","form_type":"defun","form_name":"old",
+ "operation":"insert_after","content":"(defun helper () 1)\n(defun other () 2)"}
+```
+
+```json
+{"file_path":"src/f.lisp","form_type":"defun","form_name":"old",
+ "operation":"replace","content":"(defun fresh () (+ (helper) (other)))"}
+```
+
+Each call writes independently. If the second fails, the helpers are still
+in the file. When using `guard` or `guard_token`, obtain a fresh guard after
+the insertion because it changes the file digest. If you replace first, use
+the replacement's type and name for the insertion.
+
 Auto-repair: when `content` does not read, missing `)` are inferred from
 **indentation** (parinfer indent mode) and the repaired form is written. The
 inference can place a `)` on the wrong line when the indentation is not what
@@ -1524,7 +1545,15 @@ the file) that actually changes the syntax switches these standard-syntax
 verdicts off and leaves the verdict to the reader.
 
 Output:
-- `path`, `operation`, `form_type`, `form_name`
+- `path`, `operation`, `form_type`, `form_name` describe the original request.
+- `next_target` (optional) gives the selector for the resulting definition after
+  a `replace` that changed the file. For the example above, `form_name` stays
+  `"old"` and `next_target` is
+  `{"file_path":"src/f.lisp","form_type":"defun","form_name":"fresh"}`.
+  This selector does not check for later file changes. Use a guard for that.
+  The tool only supplies it when the new top-level definition can be
+  identified unambiguously. If it is absent, use `lisp-read-file` to choose
+  the next target.
 - `would_change` (boolean): whether the file was modified
 - `bytes`: size of the updated file content, in characters
 - `forms` (integer, only when `content` held more than one form): how many it held (also in
@@ -1609,8 +1638,12 @@ from 0 in the submitted `content`, including any leading feature expressions.
 (`feature-expression`), or a delimiter problem (`unclosed`, `extra-close`,
 `mismatch`, `unclosed-string`, or `unclosed-block-comment`). For more detail
 on delimiters, pass the original `content` as `code` to `lisp-check-parens`.
-Several complete forms supplied to `replace` still yield
-`multiple_forms_not_supported` with instructions for inserting the rest.
+Several complete forms supplied to `replace` yield `multiple_forms_not_supported`.
+The tool leaves the file unchanged. The remediation includes
+`"rename_operation_sequence": ["insert_after", "replace"]` for adding helpers
+below the original definition before renaming it. The existing
+`example_operation_sequence` shows the alternative order, which requires
+targeting the replacement in the second call.
 
 **Edit guard.** Without `guard`, `lisp-edit-form` matches `form_type`/`form_name` against
 whatever is on disk right now — there is no guarantee that form is the same one an earlier
