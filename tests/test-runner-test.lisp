@@ -1115,6 +1115,31 @@ suites, and the directory."
          (ok (equal "unresolved" (gethash "framework" (run-tests system :test name)))))
        (ok (not (find-symbol "NEVER-READ" "CLMCP-SIB/TESTS/A")))))))
 
+(deftest discovery-refuses-a-rove-selector-for-a-different-body
+  ;; Without an import the local suite cannot use its package as a selector.
+  ;; The home package already has a test on this symbol. Selecting that one
+  ;; would run a passing dependency in place of the failing local body.
+  (dolist (depends '(t nil))
+    (%call-with-sibling-rove-fixture
+     (lambda (dir shared)
+       (declare (ignore shared))
+       (unless depends
+         (%write-fixture-file dir "clmcp-sib-other.asd"
+                              "(asdf:defsystem \"clmcp-sib-other\" :depends-on (\"rove\")
+  :components ((:file \"other\")))"))
+       (asdf:load-system "clmcp-sib")
+       (%write-fixture-file dir "other.lisp"
+                            "(defpackage #:clmcp-sib-other (:use #:cl #:rove))
+(in-package #:clmcp-sib-other)
+(deftest clmcp-sib/tests/a::kept (ok nil))
+")
+       (let ((report (run-tests "clmcp-sib-other" :discover-only t)))
+         (ok (equal "unresolved" (gethash "framework" report)))
+         (ok (not (gethash "tests" report)))
+         (let ((failure (elt (gethash "failed_tests" report) 0)))
+           (ok (search "CLMCP-SIB-OTHER" (gethash "reason" failure)))
+           (ok (search "KEPT" (gethash "reason" failure)))))))))
+
 (deftest discover-tests-through-tool
   (let ((cl-mcp/src/proxy:*use-worker-pool* nil)
         (system "cl-mcp/tests/test-runner-test-counts")

@@ -665,6 +665,31 @@ detects test sub-systems from ASDF dependencies and runs each individually."
   "Source files and FASLs accepted for a selection in SYSTEM-NAME."
   (%reloaded-files (cons system-name (%transitive-dependency-names system-name :max-systems nil))))
 
+(defun %rove-selection (name package)
+  "Return the runnable key, source file and suite package chosen by PACKAGE::NAME."
+  (let* ((suite (uiop:symbol-call :rove/core/suite/package :find-suite package))
+         (member-p (and suite (member name (uiop:symbol-call :rove/core/suite/package
+                                                             :suite-tests suite)))))
+    (multiple-value-bind (key file) (%rove-suite-test (and member-p suite) name)
+      (values key file (and member-p package)))))
+
+(defun %rove-selector (system package name key file)
+  "Find a selector for this body, refusing to substitute a different one."
+  (when (eq name (find-symbol (symbol-name name) package))
+    (return-from %rove-selector (%test-id name package)))
+  ;; A keyword, or a symbol written with an explicit package prefix, may
+  ;; have no binding in this suite. Its home can have a test of its own.
+  (let ((home (symbol-package name)))
+    (when home
+      (multiple-value-bind (selected source) (%rove-selection name home)
+        (when (and (eq selected key) (equal source file))
+          (return-from %rove-selector (%test-id name home))))))
+  (error 'test-resolution-error
+         :system-name system
+         :detail (format nil "No unique selector for ~A in the Rove suite ~A."
+                         (%test-id name) (package-name package))
+         :hint "Import the test symbol into its suite package or use a distinct local name."))
+
 (defmethod backend-discover-tests ((framework (eql :rove)) system-name)
   ;; Rove stores the last body on the symbol, even if two suites registered
   ;; distinct bodies there. Use the same suite and source as selection does.
@@ -677,12 +702,7 @@ detects test sub-systems from ASDF dependencies and runs each individually."
          (dolist (name (uiop:symbol-call :rove/core/suite/package :suite-tests suite))
            (multiple-value-bind (key file) (%rove-suite-test suite name)
              (when (member file files :test #'equal)
-               (cond ((eq name (find-symbol (symbol-name name) package))
-                      (push (%test-id name package) names))
-                     ;; A keyword (or a symbol written with another package
-                     ;; prefix) can only select the last body on that symbol.
-                     ((and (eq key name) (symbol-package name))
-                      (push (%test-id name) names))))))))
+               (push (%rove-selector system-name package name key file) names))))))
      suites)
     names))
 
@@ -694,11 +714,7 @@ only holds the last body registered on an imported symbol."
     (let ((files (%rove-scope-files system-name)))
       (loop for name in names
             for package in packages
-            for suite = (uiop:symbol-call :rove/core/suite/package :find-suite package)
-            for member-p = (and suite
-                                (member name (uiop:symbol-call :rove/core/suite/package
-                                                              :suite-tests suite)))
-            for (key file) = (multiple-value-list (%rove-suite-test (and member-p suite) name))
+            for (key file owner) = (multiple-value-list (%rove-selection name package))
             unless (member file files :test #'equal)
               do (error 'test-resolution-error
                         :system-name system-name
@@ -706,7 +722,7 @@ only holds the last body registered on an imported symbol."
                                         (%test-id name package) system-name)
                         :hint "Select a test defined by the requested system or its dependencies.")
             collect key into keys
-            collect (and member-p package) into owners
+            collect owner into owners
             finally (return (values keys owners))))))
 
 (defmethod backend-run-system ((framework (eql :rove)) system-name)

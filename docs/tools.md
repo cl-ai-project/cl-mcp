@@ -2074,6 +2074,9 @@ dependencies fail the selection checks. An empty list means no selectable
 tests were found. An unknown system gives the usual `load-failed` report.
 Prove and the ASDF fallback have no selectable test registry and give
 `unresolved`. Combining discovery with `test` or `tests` also gives `unresolved`.
+If a Rove suite defines a test on another package's symbol and the only
+available name would select a different body, discovery returns `unresolved`.
+Import the symbol into the suite package or give the test a local name.
 
 Pass a name from `tests` unchanged in a second call. The selector accepts
 `package::name`, `package:exported-name` and `:keyword`. Vertical bars preserve
