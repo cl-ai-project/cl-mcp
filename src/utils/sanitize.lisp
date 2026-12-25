@@ -393,8 +393,11 @@ first such character is copied whole and only the rest is gone through."
 
 (defun copy-stack-string (string)
   "Return STRING for a JSON value, copying it if its storage ends at unwind.
-Frame previews can outlive a dynamic-extent string reached through a heap local."
-  (if (sb-ext:stack-allocated-p string) (copy-seq string) string))
+A displaced string may be a heap view onto a dynamic-extent array. Copy
+its visible contents without keeping any part of the displacement chain."
+  (if (or (sb-ext:stack-allocated-p string) (array-displacement string))
+      (copy-seq string)
+      string))
 
 (defun json-number-p (object)
   "True when OBJECT is a number yason writes as a JSON number: an integer, a

@@ -103,8 +103,8 @@ NAME = VALUE beneath it.
 Non-primitive locals can include 'object_id' for drill-down via 'inspect-object',
 shown on the same line. A local with stack-allocated data keeps its text with
 'object_id_omitted' because the data expires at unwind. The same flag marks
-a container too large for the bounded lifetime check. A heap container holding
-stack data can still show immediate preview rows without IDs or continuations.
+a container too large for the bounded lifetime check. In either case a heap
+container can show immediate preview rows without IDs or continuations.
 Set 'locals_preview_frames' > 0 to auto-expand local variable previews in top N frames,
 providing immediate insight without extra inspect-object calls during debugging: a
 non-primitive local in one of those frames has its entries, elements or slots

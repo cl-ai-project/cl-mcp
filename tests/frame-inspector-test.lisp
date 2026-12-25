@@ -59,9 +59,9 @@
 
 #+sbcl
 (deftest stack-locals-have-text-but-no-persistent-handles
-  (let* ((*object-registry* (make-object-registry))
-         (heap (list :live))
-         (temporary (list :temporary)))
+  (let ((*object-registry* (make-object-registry))
+        (heap (list :live))
+        (temporary (list :temporary)))
     (declare (dynamic-extent temporary))
     (let ((on-stack (sb-ext:stack-allocated-p temporary)))
       (ok on-stack "exercise an actual stack allocation"))
@@ -100,6 +100,8 @@
 #+sbcl
 (deftest preview-values-do-not-keep-a-stack-string
   (let* ((text (make-string 7 :initial-element #\a))
+         (view (make-array 5 :element-type 'character :displaced-to text
+                             :displaced-index-offset 1))
          (on-stack (sb-ext:stack-allocated-p text)))
     (declare (dynamic-extent text))
     (ok on-stack)
@@ -107,13 +109,17 @@
     ;; assertion arguments, so check only the results of the live comparisons.
     (dolist (build (list #'cl-mcp/src/inspect-core:generate-result-preview
                          #'cl-mcp/src/debugger-preview:generate-debugger-preview))
-      (let* ((preview (funcall build (list text) :id-for (constantly "local")))
-             (child (elt (gethash "elements" preview) 0))
-             (value (gethash "value" child))
-             (same-text (equal "aaaaaaa" value))
-             (retained (sb-ext:stack-allocated-p value)))
-        (ok same-text)
-        (ok (not retained))))))
+      (let* ((preview (funcall build (list text view) :id-for (constantly "local")))
+             (rows (gethash "elements" preview)))
+        (ok (= 2 (length rows)))
+        (loop for expected in '("aaaaaaa" "aaaaa")
+              for row in rows
+              for value = (gethash "value" row)
+              for same-text = (equal expected value)
+              for retained = (or (sb-ext:stack-allocated-p value)
+                                 (not (null (array-displacement value))))
+              do (ok same-text)
+                 (ok (not retained)))))))
 
 #+sbcl
 (deftest heap-containers-must-not-retain-stack-children
@@ -188,22 +194,88 @@
       (cl-mcp/src/object-registry:clear-registry))))
 
 #+sbcl
+(deftest large-heap-locals-keep-paged-inspection
+  (let ((table (make-hash-table)))
+    (dotimes (i 20000) (setf (gethash i table) i))
+    (dolist (object (list (loop for i below 20000 collect i)
+                          (loop for i below 5000 collect (list :x i :y i :z i))
+                          (make-array 100000 :initial-element 42)
+                          table))
+      (dolist (debugger '(nil t))
+        (let* ((*object-registry* (make-object-registry))
+               (frame (list :locals (list (list "DATA" "..." object t))))
+               (publish (nth-value 1 (cl-mcp/src/frame-inspector::%finish-frame-locals
+                                      (list frame) debugger 1 3 :defer t)))
+               (local (first (getf frame :locals)))
+               (id (getf local :object-id))
+               (preview (getf local :preview))
+               (key (if (hash-table-p object) "entries" "elements")))
+          (ok (funcall publish))
+          (ok (and preview (= 3 (length (gethash key preview)))))
+          (when (ok (stringp id))
+            (ok (eq object (lookup-object id)))
+            (ok (equal id (gethash "id" preview)))
+            (let ((page (cl-mcp/src/inspect-core:inspect-object-by-id
+                         id :offset 4999 :max-elements 1)))
+              (ok (= 1 (length (gethash key page))))
+              (ok (eql 4999 (gethash "offset" (gethash "meta" page)))))))))))
+
+#+sbcl
+(deftest frame-lifetime-scan-checks-late-values-and-counts-shared-tables-once
+  (let ((vector (make-array 40000 :initial-element nil))
+        (temporary (list :expires))
+        (table (make-hash-table :size 70000)))
+    (declare (dynamic-extent temporary))
+    (setf (aref vector 39999) temporary)
+    (unwind-protect
+         (flet ((reason (object)
+                  (cl-mcp/src/frame-inspector::%frame-id-omission object)))
+           (let ((status (reason vector)))
+             (ok (eq :stack status)))
+           (ok (null (reason (list table table))))
+           (ok (eq :scan-limit (reason (list table (make-hash-table :size 70000))))))
+      (setf (aref vector 39999) nil))))
+
+#+sbcl
 (deftest frame-lifetime-check-bounds-work-and-skips-unboxed-data
-  (let* ((*object-registry* (make-object-registry))
-         (large (make-array 100000 :initial-element nil))
-         (bytes (make-array 100000 :element-type '(unsigned-byte 8) :initial-element 1))
-         (frame (list :locals (list (list "LARGE" "#(...)" large nil)
-                                    (list "BYTES" "#(...)" bytes nil))))
-         (frames (list frame)))
-    (cl-mcp/src/frame-inspector::%finish-frame-locals frames t 1 5)
-    (let ((locals (getf frame :locals)))
-      (ok (eq :scan-limit (getf (first locals) :object-id-omitted)))
-      (ok (null (getf (first locals) :object-id)))
-      (ok (eq bytes (lookup-object (getf (second locals) :object-id))))
-      (let* ((context (list :condition-type "ERROR" :message "test" :frames frames))
-             (response (build-eval-response "" nil "" "" context))
-             (text (gethash "text" (aref (gethash "content" response) 0))))
-        (ok (search "lifetime check limit" text))))))
+  (let ((large (make-array 200000 :initial-element nil))
+        (bytes (make-array 200000 :element-type '(unsigned-byte 8) :initial-element 1))
+        (temporary (list :expires)))
+    (declare (dynamic-extent temporary))
+    ;; Treat an incomplete scan as unknown even if the visible rows are safe.
+    (setf (aref large 0) (list :first)
+          (aref large 1) :after
+          (aref large (1- (length large))) temporary)
+    (unwind-protect
+         (dolist (debugger '(nil t))
+           (let* ((*object-registry* (make-object-registry))
+                  (frame (list :index 0 :function "LIMIT"
+                               :locals (list (list "LARGE" "#(...)" large t)
+                                             (list "BYTES" "#(...)" bytes nil))))
+                  (frames (list frame)))
+             (cl-mcp/src/frame-inspector::%finish-frame-locals frames debugger 2 2)
+             (let* ((locals (getf frame :locals))
+                    (context (list :condition-type "ERROR" :message "test" :frames frames))
+                    (response (build-eval-response "" nil "" "" context))
+                    (report (gethash "error_context" response))
+                    (top (aref (gethash "frames" report) 0))
+                    (data (aref (gethash "locals" top) 0))
+                    (preview (gethash "preview" data))
+                    (text (gethash "text" (aref (gethash "content" response) 0))))
+               (ok (eq :scan-limit (getf (first locals) :object-id-omitted)))
+               (ok (gethash "object_id_omitted" data))
+               (ok (not (nth-value 1 (gethash "object_id" data))))
+               (ok (eq bytes (lookup-object (getf (second locals) :object-id))))
+               (ok (= 1 (registry-count)))
+               (ok (search "lifetime check limit" text))
+               (ok (search "[1] :AFTER" text :test #'char-equal))
+               (when (ok (hash-table-p preview))
+                 (ok (not (nth-value 1 (gethash "id" preview))))
+                 (ok (null (gethash "continuation" (gethash "meta" preview))))
+                 (let ((first (elt (gethash "elements" preview) 0)))
+                   (ok (stringp (gethash "summary" first)))
+                   (ok (not (nth-value 1 (gethash "id" first)))))))))
+      (setf (aref large (1- (length large))) nil))))
 
 #+sbcl
 (defclass diagnostic-preview-printer () ())
@@ -302,6 +374,25 @@
 (defstruct debugger-preview-record payload)
 
 #+sbcl
+(defstruct frame-preview-packet header flags data)
+
+#+sbcl
+(deftest frame-previews-count-all-slots-and-keep-large-slot-handles
+  (let* ((data (make-array 40000 :initial-element 7))
+         (record (make-frame-preview-packet :header 1 :flags 2 :data data)))
+    (dolist (ordinary-p '(nil t))
+      (let* ((*object-registry* (make-object-registry))
+             (context (capture-preview-local record #'error ordinary-p))
+             (locals (getf (first (getf context :frames)) :locals))
+             (local (find "OBJECT" locals :key (lambda (item) (getf item :name)) :test #'equal))
+             (preview (getf local :preview))
+             (slots (gethash "slots" preview)))
+        (ok (eql 3 (gethash "slot_count" (gethash "meta" preview))))
+        (ok (= 3 (length slots)))
+        (let ((id (gethash "id" (gethash "value" (third slots)))))
+          (ok (and id (eq data (lookup-object id)))))))))
+
+#+sbcl
 (deftest debugger-positive-preview-preserves-bounds-and-references
   (let ((object (make-hash-table)))
     (setf (gethash :items object) (vector '(nested) 20 #\A 40 50 60 70)
@@ -388,12 +479,11 @@
 #+sbcl
 (deftest all-frame-locals-share-one-id-budget
   (dolist (debugger-p '(nil t))
-    (let* ((*object-registry* (make-object-registry))
-           (frames (getf (capture-wide-locals debugger-p 2) :frames))
-           (checked 0)
-           (children 0)
-           (cut nil))
-      (loop for frame in frames
+    (let ((*object-registry* (make-object-registry))
+          (checked 0)
+          (children 0)
+          (cut nil))
+      (loop for frame in (getf (capture-wide-locals debugger-p 2) :frames)
             for index from 0 below 3
             do (dolist (local (getf frame :locals))
                  (let* ((name (getf local :name))

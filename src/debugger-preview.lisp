@@ -170,9 +170,10 @@ It depends only on the registry, not on the ordinary inspector's tool graph."
                                            (%table "kind" "unbound"
                                                    "summary" "#<unbound-slot>")))
                        slots)))
+             (setf slots (nreverse slots))
              (%table "kind" (if structure-p "structure" "instance")
                      "class" (%type-name value) "summary" (%print-preview value)
-                     "slots" (nreverse slots) "meta" (%table "slot_count" (length slots)))))
+                     "slots" slots "meta" (%table "slot_count" (length slots)))))
          (expand (value depth)
            (let ((id (handle value)))
              (when (and (null id) (plusp depth))

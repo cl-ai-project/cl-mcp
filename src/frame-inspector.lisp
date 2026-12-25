@@ -113,13 +113,19 @@ been visited. In a debugger capture every diagnostic condition must escape."
     (nreverse locals)))
 
 #+sbcl
+(defconstant +frame-id-scan-limit+ 131072
+  "Work per candidate handle, including repeated references and hash table capacity.
+A cons costs two visits after its own. Allow ordinary large locals such as
+a list of 5,000 six-element plists (70,001 visits) to remain pageable.")
+
+#+sbcl
 (defun %frame-id-omission (object)
   "Return why OBJECT cannot have a persistent frame handle, or NIL.
 SB-DI can expose stack temporaries directly or inside a heap container.
 Walk readily accessible data without calling user accessors or following
 opaque objects into the rest of the image. Bound work even for a sparse
 hash table, heavily shared graph, cycle or deep list."
-  (let ((remaining 32768)
+  (let ((remaining +frame-id-scan-limit+)
         (seen (make-hash-table :test #'eq))
         (pending nil))
     (labels ((visit (value)
@@ -147,7 +153,8 @@ hash table, heavily shared graph, cycle or deep list."
                            (dotimes (i (array-total-size item))
                              (visit (row-major-aref item i)))))))
                  (hash-table
-                  (when (> (hash-table-size item) remaining)
+                  ;; MAPHASH can visit empty buckets. Charge each distinct table.
+                  (when (minusp (decf remaining (hash-table-size item)))
                     (return-from %frame-id-omission :scan-limit))
                   (maphash (lambda (key value) (visit key) (visit value)) item)))))))
 
@@ -190,7 +197,9 @@ Replace every temporary record with just the data intended for the client."
                           (when expand-p
                             (cond
                               (id (setf (getf local :preview) (preview value #'id-for)))
-                              ((and (eq reason :stack) (not (sb-ext:stack-allocated-p value)))
+                              ;; The live frame still permits a bounded snapshot, even
+                              ;; when we could not finish checking the whole container.
+                              ((and reason (not (sb-ext:stack-allocated-p value)))
                                (setf (getf local :preview) (preview value #'snapshot)))))))
                       local))))
          (dolist (frame frames)

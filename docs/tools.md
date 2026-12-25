@@ -469,15 +469,19 @@ Output fields:
 A stack-allocated local is valid only while its frame is live. The same risk
 applies to a heap container holding a stack temporary. Before assigning an ID,
 the diagnostic checks the object, conses, boxed array elements, displaced array
-storage and hash keys and values. It follows at most 32,768 values per candidate
-and also bounds hash table capacity. It does not invoke accessors to walk opaque
-objects such as instances and closures.
+storage and hash keys and values. The check has a budget of 131,072 per
+candidate. Each value visited costs one, including repeated references.
+Each distinct hash table also costs its capacity, since a sparse table can
+take time to traverse. The check stops at opaque objects such as instances
+and closures, so an ID cannot guarantee that their contents will still be
+valid after unwind.
 
-When it finds stack storage or reaches that limit, the diagnostic keeps the
-printed value, sets `object_id_omitted: true` and gives the reason in the text.
-A heap container holding stack data can still show its immediate preview rows.
-These snapshots contain no IDs or continuation links. A local itself on the
-stack, or a container past the lifetime check limit, gets no preview.
+When the check finds stack storage or runs out of budget, the diagnostic
+keeps the printed value, sets `object_id_omitted: true` and gives the reason
+in the text. With previews enabled, a heap container in either case still
+shows its immediate rows up to `locals_preview_max_elements`. These snapshots
+contain no IDs or continuation links. A local itself on the stack gets no
+preview.
 
 All frames in one error response share the 1000-id limit. The worker reserves
 ids for the non-primitive locals first, then expands previews from the
