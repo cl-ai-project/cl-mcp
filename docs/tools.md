@@ -1418,6 +1418,35 @@ Dry-run output (when `dry_run` is true):
 - `parinfer_warning` (string, optional): auto-repair warning when closing delimiters are added
 - `content`: human-readable summary
 
+**Invalid content.** If the proposed `content` still fails to parse after any
+permitted repair, the file stays unchanged. With MCP 2025-11-25 or later, look
+for `result.isError: true` and read `result.remediation`. Earlier versions
+return JSON-RPC error `-32602` with the same object in `error.data`.
+For example, submitting `"(a)\n  #?"` gives this diagnostic.
+
+```json
+{
+  "code": "content_parse_error",
+  "kind": "reader-error",
+  "line": 2,
+  "column": 3,
+  "offset": 6,
+  "snippet": "  #?",
+  "next_tool": "lisp-check-parens",
+  "required_args": ["code"]
+}
+```
+
+When available, `line` and `column` count from 1 and `offset` counts characters
+from 0 in the submitted `content`, including any leading feature expressions.
+`snippet` shows up to 160 characters of that line around the failure.
+`kind` identifies a reader error, a malformed feature expression
+(`feature-expression`), or a delimiter problem (`unclosed`, `extra-close`,
+`mismatch`, `unclosed-string`, or `unclosed-block-comment`). For more detail
+on delimiters, pass the original `content` as `code` to `lisp-check-parens`.
+Several complete forms supplied to `replace` still yield
+`multiple_forms_not_supported` with instructions for inserting the rest.
+
 **Edit guard.** Without `guard`, `lisp-edit-form` matches `form_type`/`form_name` against
 whatever is on disk right now — there is no guarantee that form is the same one an earlier
 read (a `clos-describe` call, say) observed; something else may have replaced, moved or

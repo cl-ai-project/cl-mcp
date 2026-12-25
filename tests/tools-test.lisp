@@ -1042,8 +1042,13 @@
           (ok (stringp msg))
           (ok (search "trailing malformed characters" msg))
           (ok (null (search "replace takes exactly one top-level form" msg)))
-          (ok (not (and (stringp code)
-                        (string= code "multiple_forms_not_supported")))))))))
+          (ok (eql -32602 (gethash "code" err)))
+          (ok (equal "content_parse_error" code))
+          (when data
+            (ok (eql 1 (gethash "line" data)))
+            (ok (eql (1+ (search "#<" content)) (gethash "column" data)))
+            (ok (search "#<" (gethash "snippet" data)))
+            (ok (equal "lisp-check-parens" (gethash "next_tool" data)))))))))
 
 (deftest tools-call-lisp-edit-form-insert-reports-a-block-of-forms
   (testing "a multi-form insert carries forms, a single-form one does not (dry run only)"

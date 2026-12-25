@@ -56,6 +56,7 @@
   (:import-from #:cl-mcp/src/source-reader
                 #:*read-with-cl-reader*
                 #:read-time-evaluation-p
+                #:source-read
                 #:source-read-from-string)
   ;; These helpers used to be local. A running worker may still have them.
   (:shadowing-import-from #:cl-mcp/src/lisp-edit-form-core
@@ -118,9 +119,52 @@ Only replace signals it: insert_before and insert_after take several forms."
            (vector "file_path" "form_type" "form_name" "operation" "content")))
 
 (define-condition content-unrepairable-error (error)
-  ((message :initarg :message :reader content-unrepairable-message))
+  ((message :initarg :message :reader content-unrepairable-message
+            :documentation "The diagnostic, including the outcome of any attempted repair.")
+   (kind :initarg :kind :initform "reader-error" :reader content-error-kind
+         :documentation "Delimiter, reader or feature expression failure.")
+   (offset :initarg :offset :initform nil :reader content-error-offset
+           :documentation "Character index in the caller's content, when known."))
   (:report (lambda (c s) (write-string (content-unrepairable-message c) s)))
-  (:documentation "Signaled when CONTENT is unbalanced and parinfer cannot make it readable."))
+  (:documentation "The proposed content still fails validation after any permitted repair."))
+
+(defun %reader-offset (condition input text start)
+  "Locate the reader failure in TEXT while INPUT, opened at START, is live.
+Eclector gives a range relative to its stream position. For a named readtable
+the CL reader typically just consumed the character it could not read."
+  (let* ((position (or (ignore-errors (eclector.base:stream-position condition))
+                       (file-position input)))
+         (offset (or (ignore-errors (eclector.base:position-offset condition))
+                     (if (typep condition 'end-of-file) 0 -1)))
+         (index (min (length text) (+ start (max 0 (+ position offset))))))
+    ;; For an unknown dispatch sub-character, show the # with it.
+    (if (and (> index start) (< index (length text))
+             (char= #\# (char text (1- index))))
+        (1- index)
+        index)))
+
+(defun %content-error-data (condition content)
+  "Report a bounded portion of the submitted line around the original error."
+  (let ((data (make-ht "code" "content_parse_error" "kind" (content-error-kind condition)
+                       "next_tool" "lisp-check-parens" "required_args" (vector "code")))
+        (offset (content-error-offset condition)))
+    (when offset
+      (let* ((start (1+ (or (position #\Newline content :end offset :from-end t) -1)))
+             (end (or (position #\Newline content :start offset) (length content)))
+             (left (max start (- offset 80))))
+        (setf (gethash "offset" data) offset
+              (gethash "line" data) (1+ (count #\Newline content :end offset))
+              (gethash "column" data) (1+ (- offset start))
+              (gethash "snippet" data)
+              (sanitize-for-json
+               (string-right-trim '(#\Return) (subseq content left (min end (+ left 160))))))))
+    data))
+
+(defun %edit-remediation (id version message data)
+  "Send the same input guidance on both sides of the MCP tool-error change."
+  (if (and version (string>= version "2025-11-25"))
+      (result id (make-ht "content" (text-content message) "isError" t "remediation" data))
+      (rpc-error id -32602 message data)))
 
 (defun %repair-warning (fixes &optional repaired nonstandard-rt)
   "Describe FIXES (from REPAIR-LINE-DIFFERENCES) as a parinfer warning string,
@@ -245,7 +289,7 @@ blank line. For EOF boundary use a single newline."
                 (error () t))))))))
 
 (defun %validate-and-repair-content (content &optional readtable-designator
-                                             package-name source-path)
+                                             package-name source-path (submitted content))
   "Ensure CONTENT is a single valid form. If parsing fails, attempt to repair
 using parinfer:apply-indent-mode. Returns the validated
 (possibly repaired) content, a parinfer warning string or NIL, the repair
@@ -255,6 +299,7 @@ forms the repair moved out of the form CONTENT's own parens put them in
 whether adjoining source needs a line break after the trimmed content.
 When READTABLE-DESIGNATOR is provided, use that named-readtable for parsing.
 Unknown package prefixes are handled leniently via stub packages.
+SUBMITTED includes any feature prefix stripped before this check.
 
 As a convenience, CONTENT consisting entirely of comments (and whitespace)
 is accepted verbatim. This allows `replace' to delete a form by replacing
@@ -269,8 +314,21 @@ comments near a target form."
          ;; Standard-syntax verdicts are withheld only for a readtable that
          ;; really changes the syntax; :standard (or a plain copy of it) must
          ;; not become a loophole around the ] refusal.
-         (nonstandard-rt (%nonstandard-readtable-p readtable-designator)))
-    (labels ((whitespace-char-p (ch)
+         (nonstandard-rt (%nonstandard-readtable-p readtable-designator))
+         (shift (- (length submitted) (length content)))
+         (read-offset nil)
+         (trailing-error nil))
+    (labels ((read-at (text start)
+               ;; READ-FROM-STRING closes its stream before a handler can
+               ;; inspect it. Retain the position of a failed trailing read
+               ;; even when REST-PARSES-AS-COMPLETE-FORMS-P returns NIL.
+               (with-input-from-string (in text :start start)
+                 ;; Observe errors without unwinding the reader's package restarts.
+                 (handler-bind ((error (lambda (e)
+                                         (setf read-offset
+                                               (ignore-errors (%reader-offset e in text start))))))
+                   (values (source-read in nil :eof) (+ start (file-position in))))))
+             (whitespace-char-p (ch)
                (member ch '(#\Space #\Tab #\Newline #\Return)))
              (comment-only-p (text)
                ;; Return T when TEXT contains at least one `;' line comment
@@ -299,13 +357,14 @@ comments near a target form."
                               (when (>= cursor len)
                                 (return saw-form))
                               (multiple-value-bind (next-form next-pos)
-                                  (source-read-from-string text :eof-error-p nil :eof-value :eof
-                                                                :start cursor :end len)
+                                  (read-at text cursor)
                                 (when (eq next-form :eof)
                                   (return saw-form))
                                 (setf saw-form t
                                       cursor next-pos)))
-                   (error nil nil))))
+                   (error (e)
+                     (setf trailing-error e)
+                     nil))))
              (stray-close-check (text)
                ;; The same structural evidence cst uses: after whitespace and
                ;; comments, a ) where a form should start is a stray ) -- a
@@ -326,18 +385,20 @@ comments near a target form."
                               :stream s
                               :message "Unmatched closing parenthesis character )."))))))
              (try-parse (text)
+               (setf read-offset nil trailing-error nil)
                (handler-case
                    (call-with-package-context
                     package-name
                     (lambda ()
                       (stray-close-check text)
-                      (multiple-value-bind (form pos)
-                          (source-read-from-string text :eof-error-p nil :eof-value :eof)
+                      (multiple-value-bind (form pos) (read-at text 0)
                         (when (eq form :eof)
                           (if (comment-only-p text)
                               (return-from try-parse
                                 (values text nil (%line-comment-at-end-p text 0)))
-                              (error "content is empty")))
+                              (progn
+                                (setf read-offset 0)
+                                (error "content is empty"))))
                         (let* ((len (length text))
                                (rest-start
                                  (or (position-if-not #'whitespace-char-p
@@ -352,23 +413,40 @@ comments near a target form."
                                (error 'multiple-top-level-forms-error))
                               (t
                                (error "content has trailing malformed characters ~
-                                       after the first form"))))
+                                       after the first form~@[: ~A~]"
+                                      (and trailing-error
+                                           (sanitize-condition-text trailing-error))))))
                           (values text nil (%line-comment-at-end-p text pos)))))
                     :source-path source-path)
                  (error (e)
-                   (values nil e)))))
+                   (values nil e nil read-offset (or trailing-error e))))))
       (when (comment-only-p content)
         (return-from %validate-and-repair-content
           (values content nil nil nil nil
                   (call-with-package-context
                    package-name (lambda () (%line-comment-at-end-p content 0))
                    :source-path source-path))))
-      (multiple-value-bind (result err line-comment-p)
+      (multiple-value-bind (result err line-comment-p original-offset cause)
           (try-parse content)
         (if result
             (values result nil nil (%bracket-warning result nonstandard-rt) nil
                     line-comment-p)
-            (let ((diagnosis (diagnose-delimiters content)))
+            (let* ((diagnosis (diagnose-delimiters content))
+                   ;; The next read can reject #? before a later delimiter,
+                   ;; or a ) at exactly the position the scan identified.
+                   (reader-p (and (%reader-level-failure-p cause)
+                                  (not (eql original-offset (getf diagnosis :offset)))))
+                   (delimiter-p (and (not nonstandard-rt) (not (getf diagnosis :ok))
+                                     (not reader-p)))
+                   (kind (if delimiter-p (getf diagnosis :kind) "reader-error"))
+                   (at (if delimiter-p (getf diagnosis :offset) original-offset))
+                   (offset (and at (+ shift at))))
+              ;; Stripping a feature prefix preserves its line breaks. A
+              ;; diagnostic on that same line also needs its original column.
+              (when (and (plusp shift) (getf diagnosis :offset))
+                (let ((point (+ shift (getf diagnosis :offset))))
+                  (setf (getf diagnosis :column)
+                        (- point (or (position #\Newline submitted :end point :from-end t) -1)))))
               ;; Under a custom readtable the standard delimiter scan is not
               ;; trustworthy (a reader macro may consume raw parentheses as
               ;; data), so its verdicts are not used to refuse or explain;
@@ -392,12 +470,11 @@ comments near a target form."
                 ;; delimiter (an unknown #?), the bracket may
                 ;; well be a symbol character: describe it, but do not
                 ;; instruct; the reader's own complaint is the actionable part.
-                (error 'content-unrepairable-error
+                (error 'content-unrepairable-error :kind kind :offset offset
                        :message (format nil "~A (reader: ~A)"
                                         (format-delimiter-diagnosis
                                          diagnosis :target "content"
-                                                   :false-positive
-                                                   (%reader-level-failure-p err))
+                                                   :false-positive reader-p)
                                         (sanitize-condition-text err))))
               ;; Parinfer already ran inside DIAGNOSE-DELIMITERS when the
               ;; scan found a delimiter problem; reuse its output. Only a
@@ -431,22 +508,25 @@ comments near a target form."
                      ;; comment, which the reader's "end of input" would only
                      ;; restate. A reader stopped elsewhere makes the
                      ;; bracket verdict a finding, not an instruction.
-                     (error 'content-unrepairable-error
+                     (error 'content-unrepairable-error :kind kind :offset offset
                             :message
                             (format nil "~A~@[ (repair also failed: ~A)~]"
                                     (format-delimiter-diagnosis
                                      diagnosis :target "content"
                                                :false-positive
-                                               (%reader-level-failure-p repaired-err))
+                                               (or reader-p
+                                                   (%reader-level-failure-p repaired-err)))
                                     (and (not (member (getf diagnosis :kind)
                                                       '("unclosed-string"
                                                         "unclosed-block-comment")
                                                       :test #'string=))
                                          (sanitize-condition-text repaired-err)))))
                     (t
-                     (error "content parse error: ~A (repair also failed: ~A)"
-                            (sanitize-condition-text err)
-                            (sanitize-condition-text repaired-err))))))))))))
+                     (error 'content-unrepairable-error :kind kind :offset offset
+                            :message
+                            (format nil "content parse error: ~A (repair also failed: ~A)"
+                                    (sanitize-condition-text err)
+                                    (sanitize-condition-text repaired-err)))))))))))))
 
 (defun %block-spans (text package-name source-path)
   "Read TEXT as a sequence of complete top-level forms under the current
@@ -692,9 +772,9 @@ configuration unconditional."
     (and (/= start end) (subseq text start end))))
 
 (defun %split-feature-prefix (content)
-  "Return (values STRIPPED PREFIX) for CONTENT: PREFIX the #+/#- feature
+  "Return (values STRIPPED PREFIX START) for CONTENT: PREFIX the #+/#- feature
 expressions in front of its form, as written, and STRIPPED CONTENT without them
--- each replaced by the line breaks it held, so the lines a repair reports keep
+at START, each replaced by the line breaks it held, so the lines a repair reports keep
 their numbers.  Content is validated by its form, which the reader skips when
 the new condition is false in this process: #-sbcl (defun ...) on SBCL read as
 no form at all.  CONTENT and NIL when it starts with none."
@@ -707,9 +787,9 @@ no form at all.  CONTENT and NIL when it starts with none."
                                (subseq content 0 lead-end)
                                (remove #\Newline prefix :test-not #'char=)
                                (subseq content prefix-end))
-                  prefix)))))
+                  prefix lead-end)))))
 
-(defun %check-feature-prefix (prefix)
+(defun %check-feature-prefix (prefix start)
   "Signal an error naming the first malformed feature expression in PREFIX, the
 #+/#- expressions %SPLIT-FEATURE-PREFIX set aside from a replace's content.
 Setting them aside is what lets a condition false here through, so they are not
@@ -739,13 +819,19 @@ package is left homeless by the deletion; one written with a package keeps it."
                               (source-read-from-string prefix :start (+ pos 2)
                                                               :preserve-whitespace t))
                           (error (e)
-                            (error "content's feature expression ~A cannot be read: ~A"
-                                   (subseq prefix pos) (sanitize-condition-text e))))
+                            (error 'content-unrepairable-error
+                                   :kind "feature-expression" :offset (+ start pos)
+                                   :message (format nil "content's feature expression ~A ~
+                                                         cannot be read: ~A"
+                                                    (subseq prefix pos)
+                                                    (sanitize-condition-text e)))))
                      (delete-package package))
                  (let ((problem (%feature-expression-problem expression)))
                    (when problem
-                     (error "content's feature expression ~A is malformed: ~A"
-                            (subseq prefix pos end) problem)))
+                     (error 'content-unrepairable-error
+                            :kind "feature-expression" :offset (+ start pos)
+                            :message (format nil "content's feature expression ~A is malformed: ~A"
+                                             (subseq prefix pos end) problem))))
                  (push (cons (char prefix (1+ pos)) expression) expressions)
                  (setf pos (%skip-blank-and-comments prefix end)))))
     (nreverse expressions)))
@@ -1567,10 +1653,15 @@ line changes as \"blank_lines_normalized\"."
                    (form-content (first split))
                    (own-prefix (second split))
                    ;; Checked here, before anything else reads the content.
-                   (own-expressions (and own-prefix (%check-feature-prefix own-prefix))))
+                   (own-expressions (and own-prefix
+                                         (%check-feature-prefix own-prefix (third split)))))
               (when (and own-prefix (null (%form-start form-content)))
-                (error "content has the feature expression ~A but no form after it"
-                       (string-right-trim '(#\Space #\Tab #\Newline #\Return) own-prefix)))
+                (error 'content-unrepairable-error
+                       :kind "feature-expression" :offset (third split)
+                       :message (format nil "content has the feature expression ~A ~
+                                             but no form after it"
+                                        (string-right-trim '(#\Space #\Tab #\Newline #\Return)
+                                                           own-prefix))))
               (multiple-value-bind (validated-content parinfer-warning repair-fixes
                                     bracket-warning reparented form-count spans
                                     replacement-line-comment-p)
@@ -1580,7 +1671,7 @@ line changes as \"blank_lines_normalized\"."
                       (multiple-value-bind (validated warning fixes bracket reparented
                                             line-comment-p)
                           (%validate-and-repair-content form-content content-readtable
-                                                        file-package-name abs)
+                                                        file-package-name abs content)
                         (values validated warning fixes bracket reparented
                                 nil nil line-comment-p)))
                 ;; Replacing an active form with an inactive feature twin
@@ -1752,7 +1843,8 @@ Under the standard readtable, formatting line breaks use the file's dominant lin
 Newlines in literal data are kept as supplied. Missing closing parentheses are
 automatically repaired using parinfer; a block
 is repaired as a whole and must then read as complete forms, or nothing is
-written.")
+written. A content_parse_error gives a line and column within content when
+available. Pass the same content as code to lisp-check-parens for details.")
          (dry_run :type :boolean
                   :description "When true, return a preview without writing to disk")
          (normalize_blank_lines :type :boolean
@@ -1913,8 +2005,13 @@ without a guard."))
                                 (when inactive-feature
                                   (list "inactive_form" inactive-feature))))))))
       (content-unrepairable-error (e)
-        (tool-error id (sanitize-for-json (princ-to-string e))
-                    :protocol-version (protocol-version state)))
+        (let* ((data (%content-error-data e content))
+               (message
+                 (format nil "~A~%Check content~@[ at line ~D, column ~D~]. ~
+                              Pass it as code to lisp-check-parens."
+                         (sanitize-for-json (princ-to-string e))
+                         (gethash "line" data) (gethash "column" data))))
+          (%edit-remediation id (protocol-version state) message data)))
       (edit-guard-conflict-error (e)
         (let* ((conflict (edit-guard-conflict e))
                (message (sanitize-for-json (princ-to-string e)))
@@ -1931,14 +2028,9 @@ without a guard."))
         (tool-error id (sanitize-for-json (princ-to-string e))
                     :protocol-version (protocol-version state)))
       (multiple-top-level-forms-error ()
-        (if (and (protocol-version state)
-                 (string>= (protocol-version state) "2025-11-25"))
-            (result id (make-ht "content"
-                                (text-content (%multiple-top-level-forms-error-message))
-                                "isError" t
-                                "remediation" (%multiple-top-level-forms-error-data)))
-            (rpc-error id -32602 (%multiple-top-level-forms-error-message)
-                       (%multiple-top-level-forms-error-data))))
+        (%edit-remediation id (protocol-version state)
+                           (%multiple-top-level-forms-error-message)
+                           (%multiple-top-level-forms-error-data)))
       ;; A rejected guard argument is an argument error, not an internal one.
       ;; Without this clause the generic ERROR clause below would relabel it
       ;; -32603, unlike every other argument this tool refuses -- and
