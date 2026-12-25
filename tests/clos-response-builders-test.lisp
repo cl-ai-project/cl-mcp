@@ -550,15 +550,20 @@ CLOS.LISP's inline (worker pool disabled) path does."
              (with-open-file (out file :direction :output :if-exists :supersede)
                (format out (concatenate 'string header "(defmethod bulk ((x box)) :boxed)~%")))
              (%compile-and-load file)
-             ;; Rewrite the file so the recorded line now defines something else,
-             ;; without reloading: the in-image identity is now stale relative to
-             ;; what is on disk (a genuine mismatch, spec 3.1).
-             (with-open-file (out file :direction :output :if-exists :supersede)
-               (format out (concatenate 'string header "(defmethod bulk ((x integer)) :int)~%")))
+             ;; Change the specializer without advancing the file's write date.
+             ;; Otherwise crossing a second boundary makes both entries stale
+             ;; and masks the method mismatch with a request to reload.
+             (let ((stat (sb-posix:stat file)))
+               (with-open-file (out file :direction :output :if-exists :supersede)
+                 (format out (concatenate 'string header
+                                          "(defmethod bulk ((x integer)) :int)~%")))
+               (sb-posix:utimes file (sb-posix:stat-atime stat) (sb-posix:stat-mtime stat)))
              (let* ((report (clos-describe-report "cl-mcp-clos-mismatch-fixture:bulk"))
                     (gf (elt (sequence->list (gethash "generic_functions" report)) 0))
                     (method (elt (sequence->list (gethash "methods" gf)) 0))
                     (text (%text (build-clos-describe-response report #'%verify-inline))))
+               (ok (equal "matched" (gethash "source_match" gf))
+                   "the unchanged generic function still matches the source")
                (ok (equal "mismatched" (gethash "source_match" method)))
                (ok (stringp (gethash "source_match_reason" method)))
                (ok (null (gethash "form_type" method)))
