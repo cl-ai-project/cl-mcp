@@ -141,6 +141,27 @@
        (ok (= 1 (gethash "passed" (run-tests "fa-scope/all" :test name)))))
      (ok (equal '(:unit :unit :unit :unit) *started*)))))
 
+(deftest fiveam-discovers-only-selectable-tests
+  (%call-with-fixture
+   (lambda ()
+     (asdf:load-system "fa-scope/integration")
+     (let* ((system "fa-scope/all")
+            (report (run-tests system :discover-only t))
+            (names (gethash "tests" report)))
+       (ok (equal "fiveam" (gethash "framework" report)))
+       (ok (equal '("FA-SCOPE/TESTS::FOREIGN" "FA-SCOPE/TESTS::GREEN")
+                  (coerce names 'list)))
+       (ok (null *started*))
+       ;; The test belongs to this file, but one dependency has no local source.
+       (let ((linked (run-tests "fa-scope/linked" :discover-only t)))
+         (ok (zerop (length (gethash "tests" linked))))
+         (ok (null *started*)))
+       (ok (= 1 (gethash "passed" (run-tests system :test (aref names 1)))))
+       (ok (equal '(:unit) *started*))
+       (setf *started* nil)
+       (ok (= 2 (gethash "passed" (run-tests system :tests names))))
+       (ok (equal '(:foreign :unit) (sort *started* #'string<)))))))
+
 (deftest fiveam-recognizes-implicit-suites-across-reloads
   (%call-with-fixture
    (lambda ()

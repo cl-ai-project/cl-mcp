@@ -5,6 +5,7 @@
 
 (defpackage #:cl-mcp/src/test-runner/protocol
   (:use #:cl)
+  (:import-from #:cl-mcp/src/code-refs-core #:parse-symbol-text)
   (:import-from #:cl-mcp/src/test-runner/result
                 #:%test-id
                 #:test-resolution-error)
@@ -12,6 +13,7 @@
            #:%qualified-test-name
            #:%selected-test-symbols
            #:*test-backends*
+           #:backend-discover-tests
            #:backend-forget-after-asd-reload
            #:backend-forget-before-clear
            #:backend-registered-tests
@@ -84,6 +86,15 @@ or NIL when FRAMEWORK keeps no registry of its own.")
     (declare (ignore framework))
     nil))
 
+(defgeneric backend-discover-tests (framework system-name)
+  (:documentation "List the qualified names of individual tests selectable in SYSTEM-NAME.
+The caller has reloaded the system. Never run a test or invoke ASDF:TEST-SYSTEM.")
+  (:method (framework system-name)
+    (error 'test-resolution-error
+           :system-name system-name
+           :detail (format nil "Test discovery is unavailable for ~A." framework)
+           :hint "Use discover_only with a Rove or FiveAM test system.")))
+
 (defgeneric backend-forget-before-clear (framework system-names)
   (:documentation "Forget FRAMEWORK's tests made by the files a reload of SYSTEM-NAMES will
 load again.  Called before ASDF:CLEAR-SYSTEM, while those systems are still
@@ -139,21 +150,26 @@ will load.  Called after the system's .asd has been read again.")
      (%resolve-registered-test (symbol-name test-name) (symbol-package test-name)
                                framework registered))
     ((stringp test-name)
-     (let* ((name (string-upcase test-name))
-            (colon-pos (search "::" name)))
-       (unless colon-pos
+     (multiple-value-bind (name pkg-name problem marker)
+         (parse-symbol-text test-name :report-marker t)
+       (unless pkg-name
          (error 'test-resolution-error
-                :detail (format nil "Test name must be fully qualified (pkg::name): ~A"
-                                test-name)
-                :hint "Use the form \"package::test-name\"."))
-       (let* ((pkg-name (subseq name 0 colon-pos))
-              (pkg (find-package pkg-name)))
+                :detail (or problem
+                            (format nil "Test name must be fully qualified (pkg::name): ~A"
+                                    test-name))
+                :hint "Use a qualified name returned by discover_only."))
+       (let ((pkg (find-package pkg-name)))
          (unless pkg
            (error 'test-resolution-error
                   :detail (format nil "Test package not found: ~A (selected ~A)."
-                                pkg-name test-name)
+                                  pkg-name test-name)
                   :hint "The system was already reloaded. Check the system and package names."))
-         (%resolve-registered-test (subseq name (+ colon-pos 2)) pkg framework registered))))
+         (when (and (eq marker :external)
+                    (not (eq :external (nth-value 1 (find-symbol name pkg)))))
+           (error 'test-resolution-error
+                  :detail (format nil "~A is not an exported test name." test-name)
+                  :hint "Use the package::name selector returned by discover_only."))
+         (%resolve-registered-test name pkg framework registered))))
     (t
      (error 'test-resolution-error
             :detail (format nil "Test name must be a string or symbol: ~S" test-name)))))

@@ -1099,6 +1099,25 @@ Cleans up server and socket on exit. AUTHENTICATED selects post-auth tests."
              (err (gethash "error" response)))
         (ok err "response has error when system is missing")))))
 
+(deftest worker-discovers-and-selects-tests
+  (with-handler-server (stream :authenticated t)
+    (let ((params (make-hash-table :test 'equal))
+          (system "cl-mcp/tests/utils/strings-test"))
+      (setf (gethash "system" params) system
+            (gethash "discover_only" params) t)
+      (let* ((report (%result-of (%send-and-receive stream 302 "worker/run-tests" params)))
+             (names (gethash "tests" report)))
+        (ok (equal "discovered" (gethash "verdict" report)))
+        (ok (equal system (gethash "system" report)))
+        (ok (equal "rove" (gethash "framework" report)))
+        (ok (plusp (length names)))
+        (when (plusp (length names))
+          (remhash "discover_only" params)
+          (setf (gethash "test" params) (elt names 0))
+          (let ((run (%result-of (%send-and-receive stream 303 "worker/run-tests" params))))
+            (ok (equal "pass" (gethash "verdict" run)))
+            (ok (= 1 (gethash "passed" run)))))))))
+
 (deftest worker-code-find-references-returns-result
   (testing "worker/code-find-references with cl:car returns result"
     (with-handler-server (stream :authenticated t)

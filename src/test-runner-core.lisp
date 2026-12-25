@@ -7,6 +7,7 @@
   (:use #:cl)
   (:documentation "Run tests with RUN-TESTS; the names other modules import from the test runner.")
   (:import-from #:cl-mcp/src/project-root #:*project-root*)
+  (:import-from #:cl-mcp/src/tools/helpers #:make-ht)
   (:import-from #:cl-mcp/src/utils/project-files
                 #:registered-system-source #:add-system-source)
   (:import-from #:cl-mcp/src/log
@@ -25,6 +26,7 @@
                 #:make-timeout-result
                 #:test-resolution-error)
   (:import-from #:cl-mcp/src/test-runner/protocol
+                #:backend-discover-tests
                 #:backend-run-selected
                 #:backend-run-system)
   (:import-from #:cl-mcp/src/test-runner/asdf-fallback
@@ -122,17 +124,26 @@ result instead of a timeout."
                   "thread" "mcp-run-tests")))
     (values (if (eq status :ok) (first result) result) status leaked)))
 
-(defun %run-loaded-tests (system-name framework test tests)
+(defun %run-loaded-tests (system-name framework test tests discover-only)
   "Dispatch the loaded system outside the ASDF load lock."
   (handler-case
       (let ((fw (%resolve-framework system-name framework))
             (selective-requested-p (or test tests)))
-        (log-event :info "test.runner" "action" "run-tests" "system" system-name
+        (log-event :info "test.runner" "action" (if discover-only "discover" "run-tests")
+                   "system" system-name
                    "framework" (string-downcase (symbol-name fw)) "test"
                    (cond (test (princ-to-string test)) (tests "selected")
                          (t "all")))
         (let ((library (case fw (:rove "Rove") (:fiveam "FiveAM"))))
           (cond
+            (discover-only
+             (when (and library (not (find-package fw)))
+               (error 'test-resolution-error
+                      :detail (format nil "~A is not loaded for ~A." library system-name)
+                      :hint "Check the test system and its framework."))
+             (let ((names (sort (backend-discover-tests fw system-name) #'string<)))
+               (make-ht "system" system-name "framework" (string-downcase (symbol-name fw))
+                        "discovered" (length names) "tests" (coerce names 'vector))))
             ((and library (not (find-package fw)))
              (when selective-requested-p
                (error
@@ -148,10 +159,12 @@ result instead of a timeout."
     (test-resolution-error (e)
       (make-resolution-failure-result e system-name))))
 
-(defun run-tests (system-name &key framework test tests)
+(defun run-tests (system-name &key framework test tests discover-only)
   "Run tests for SYSTEM-NAME using the specified or auto-detected FRAMEWORK.
 If TEST is provided, run only that specific test.
 If TESTS is provided, run those specific tests (array/list of fully qualified names).
+With DISCOVER-ONLY, reload and list selectable Rove or FiveAM tests without
+running them. Loading a system can itself execute arbitrary top-level code.
 Returns a hash table with structured results.
 
 Two failure categories are converted into structured hashes so callers always
@@ -167,6 +180,13 @@ failures remain visible.
 Only the load phase runs through *LOAD-LOCK-WRAPPER* (see its docstring).
 The framework run is deliberately left outside it: test code is arbitrary and
 may itself block on the caller's lock."
+  (when (and discover-only (or test tests))
+    (return-from run-tests
+      (make-resolution-failure-result
+       (make-condition 'test-resolution-error
+                       :detail "discover_only cannot be combined with test or tests."
+                       :hint "Discover names first, then select tests in a separate call.")
+       (asdf:coerce-name system-name))))
   (when (and test tests) (error "Specify either TEST or TESTS, not both"))
   ;; Normalize the designator once, at the entry point.  RUN-TESTS is exported
   ;; and the Rove path accepts a symbol, but LOG-EVENT serializes its values
@@ -193,4 +213,5 @@ may itself block on the caller's lock."
       (simple-error (load-err)
         (return-from run-tests
           (make-load-failure-result system-name load-err))))
-    (add-system-source (%run-loaded-tests system-name framework test tests) source-file root)))
+    (add-system-source (%run-loaded-tests system-name framework test tests discover-only)
+                       source-file root)))

@@ -69,11 +69,15 @@ text is the head of the output, and a runner prints its verdict last."
 ;;; ---------------------------------------------------------------------------
 
 (defun %test-id (name &optional (package (and (symbolp name) (symbol-package name))))
-  "Return NAME as PACKAGE::NAME or :NAME. Keep names without a package as text."
-  (let ((text (if (symbolp name) (symbol-name name) (princ-to-string name))))
-    (cond ((null package) text)
-          ((eq package (find-package '#:keyword)) (format nil ":~A" text))
-          (t (format nil "~A::~A" (package-name package) text)))))
+  "Write a reusable test selector, escaping each part independently.
+A Rove suite can register a symbol imported from a different package."
+  (flet ((token (text)
+           (with-standard-io-syntax
+             (write-to-string (make-symbol text) :gensym nil :readably nil))))
+    (let ((text (if (symbolp name) (symbol-name name) (princ-to-string name))))
+      (cond ((null package) text)
+            ((eq package (find-package '#:keyword)) (concatenate 'string ":" (token text)))
+            (t (concatenate 'string (token (package-name package)) "::" (token text)))))))
 
 (defstruct test-observations
   "Evidence from a completed run. NIL bodies means body entry cannot be observed."

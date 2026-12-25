@@ -1375,6 +1375,31 @@ Keep the original list for inspection if even one field was shortened."
                        (gethash "file" item) (gethash "planned" item)
                        (gethash "observed" item))))))
 
+(defun %discovery-response (result)
+  "Show a prefix of whole selectors. Never turn a shortened name into a test target."
+  (let* ((report (copy-hash-table result))
+         (names (gethash "tests" result))
+         (count (length names))
+         (end (loop for name across names
+                    for i from 0
+                    sum (length name) into size
+                    when (or (>= i 200) (> size 32768)) return i
+                    finally (return count))))
+    (when (< end count)
+      (setf (gethash "tests" report) (subseq names 0 end)
+            (gethash "tests_omitted" report) (- count end)
+            (gethash "tests_object_id" report) (register-object names)))
+    (let ((summary
+            (with-output-to-string (out)
+              (format out "Discovered ~D selectable test~:P for ~A (~A). No tests run."
+                      count (gethash "system" report) (gethash "framework" report))
+              (%write-system-source out report)
+              (loop for name across (gethash "tests" report) do (format out "~%~A" name))
+              (%write-test-list-note out report "tests"))))
+      (setf (gethash "content" report) (text-content summary)
+            (gethash "verdict" report) "discovered")
+      report)))
+
 (defun build-run-tests-response (test-result)
   "Build the standard run-tests response with summary text.
 TEST-RESULT is the hash-table returned by run-tests core.
@@ -1386,6 +1411,8 @@ Includes rich failure details (description, form, values), bounded by
 %WRITE-FAILURES, and debug output in the summary text so MCP clients rendering
 only content[].text see them. Bound detail arrays before crossing the worker wire.
 Raw stdout/stderr are kept in structured fields only (not in content text)."
+  (when (gethash "discovered" test-result)
+    (return-from build-run-tests-response (%discovery-response test-result)))
   (let* ((passed (gethash "passed" test-result 0))
          (failed (gethash "failed" test-result 0))
          (pending (gethash "pending" test-result 0))
