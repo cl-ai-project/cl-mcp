@@ -91,16 +91,20 @@
                       (denied (read-source))
                       (let ((load (%call state "load-system" "system" system)))
                         (ok (equal "loaded" (gethash "status" load)) (%text load))
+                        (ng (gethash "_registered_source_directory" load))
                         (ok (equal (uiop:native-namestring asd) (gethash "resolved_asd" load))))
                       (ok (search "fixture-276-probe" (%text (read-source))))
                       (ok (search "fixture-276-probe"
                                   (%text (%call state "fs-read-file" "path" source))))
                       (ok (gethash "ok" (%call state "lisp-check-parens" "path" source)))
                       (let ((entries (%call state "fs-list-directory" "path" directory)))
-                        (ok (find "dep.lisp" (gethash "entries" entries)
-                                  :key (lambda (entry) (gethash "name" entry))
-                                  :test #'equal)
-                            (%text entries)))
+                        (flet ((listed (name)
+                                 (find name (gethash "entries" entries)
+                                       :key (lambda (entry) (gethash "name" entry))
+                                       :test #'equal)))
+                          (ok (listed "dep.lisp") (%text entries))
+                          (ok (listed "out.lisp") (%text entries))
+                          (ng (listed "private.lisp") (%text entries))))
                       (let ((result (grep)))
                         (ok (eql 1 (gethash "count" result)) (%text result))
                         (ok (search "fixture-276-probe" (%text result)))
@@ -117,6 +121,23 @@
                                      "old_text" ":loaded" "new_text" ":changed"))
                       (ok (search ":loaded" (uiop:read-file-string source)))
                       (ng (asdf:registered-system system))
+                      ;; LOAD-SYSTEM canonicalizes names. A differently cased
+                      ;; failure must revoke the same entry, and a success must
+                      ;; grant it again.
+                      (ng (gethash "isError"
+                                   (%call state "repl-eval" "code"
+                                          (format nil "(asdf:clear-system ~S)" system))))
+                      (let ((failed (%call state "load-system" "system" (string-upcase system))))
+                        (ok (equal "error" (gethash "status" failed)) (%text failed)))
+                      (denied (read-source))
+                      (ng (gethash "isError"
+                                   (%call state "repl-eval" "code"
+                                          (format nil "(asdf:load-asd ~S)" asd))))
+                      (let ((again (%call state "load-system" "system"
+                                          (string-capitalize system))))
+                        (ok (equal "loaded" (gethash "status" again)) (%text again))
+                        (ok (equal system (gethash "system" again))))
+                      (ok (search "fixture-276-probe" (%text (read-source))))
                       (let ((*current-session-id* "source-neighbor"))
                         (denied (read-source))
                         (denied (grep))

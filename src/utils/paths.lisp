@@ -12,6 +12,7 @@
            #:path-inside-p
            #:canonical-path
            #:allowed-read-path
+           #:registered-source-namestring
            #:worker-asd-directory #:*session-source-directories*
            #:ensure-write-path
            #:write-path-refused
@@ -487,11 +488,12 @@ link, e.g. /tmp on macOS."
                                (equal resolved (uiop:truename* blocked)))))))
               *broad-root-deny-list*))))
 
-(defun worker-asd-directory (path)
+(defun worker-asd-directory (path registered-directory)
   "Check a worker's resolved_asd without reading or loading the definition.
-Require the absolute native path of a regular .asd in a specific project
-directory. A missing or redirected definition must not widen read access."
-  (when (stringp path)
+Require a physical regular .asd whose directory is exactly the source
+directory of the registered ASDF system captured in the loading worker.
+A missing, redirected or mismatched definition must not widen read access."
+  (when (and (stringp path) (stringp registered-directory))
     (ignore-errors
       (let* ((file (uiop:parse-unix-namestring path))
              (dir (uiop:pathname-directory-pathname file)))
@@ -499,6 +501,7 @@ directory. A missing or redirected definition must not widen read access."
              (not (wild-pathname-p file))
              (equalp "asd" (pathname-type file))
              (equal file (truename file))
+             (equal registered-directory (native-path-namestring dir))
              ;; SB-POSIX expects a simple string. The wire can supply a
              ;; string with a fill pointer.
              (sb-posix:s-isreg (sb-posix:stat-mode (sb-posix:stat (coerce path 'simple-string))))
@@ -522,6 +525,14 @@ function whose job is to describe one."
   (when pathname
     (handler-case (uiop:native-namestring pathname)
       (error () (namestring pathname)))))
+
+(defun registered-source-namestring (system-name)
+  "Snapshot a loaded system's physical ASDF source directory under the load lock.
+Use the same registry lookup as file reads. A component's :pathname can
+locate individual files elsewhere and grants no additional read access."
+  (ignore-errors
+    (let ((dir (%registered-source-directory (string-downcase system-name))))
+      (and dir (native-path-namestring (truename dir))))))
 
 (defun normalize-path-for-display (pathname)
   "Return a native path string for PATHNAME: relative to *project-root* when it

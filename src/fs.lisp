@@ -611,8 +611,9 @@ listings stay useful."
         (reject-input "Cannot list directory ~A. ~A" path e)))
     (let* ((patterns (list #P"*" #P"*.*"))
            (entries
+            ;; List the link here, never its target's name in another tree.
             (loop for pat in patterns
-                  append (directory (merge-pathnames* pat pn))))
+                  append (directory (merge-pathnames* pat pn) :resolve-symlinks nil)))
            (seen (make-hash-table :test #'equal))
            (results 'nil))
       (dolist (p entries)

@@ -298,12 +298,15 @@ The generated path fixtures run without a session worker. Pooled calls can
 also read an external source directory from their live worker's successful
 `load-system` reply. The server takes a snapshot after selecting the session,
 including any `agent_id`. The definition must be an absolute physical path
-to an existing regular `.asd` outside the project. Broad roots are refused.
+to an existing regular `.asd` outside the project. Its directory must match
+the worker's registered ASDF source directory captured under the load lock.
+The parent consumes this private response field before publishing the reply.
+Broad roots are refused.
 A link cannot redirect a stored directory to another tree. These extra
 roots affect only reads and searches.
 
 The process suite `tests/session-sources-test.lisp` exercises the transition
-from registration to load, a failed load, file tools, symlinks, writes,
+from registration to load, mixed-case reloads, file tools, symlinks, writes,
 isolation and worker replacement. `tests/session-project-root-test.lisp`
 also covers a worker that died before the pool checked its health.
 

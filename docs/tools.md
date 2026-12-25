@@ -689,14 +689,17 @@ dependency. After a successful load, `lisp-read-file`, `fs-read-file` and
 `clgrep-search` can use the directory containing its physical `resolved_asd`.
 For example, if the reported file is `/opt/lib/example/example.asd`, search
 `/opt/lib/example/` using the same session and `agent_id`. The server checks
-that the worker reported a regular, external `.asd` file in a directory narrow
-enough to be a project root. It does not load the definition into the server.
+that this physical directory matches the worker's registered
+`asdf:system-source-directory` and contains the reported regular `.asd`.
+Broad directories are refused. A component's `:pathname` outside this tree
+grants no further access. The server does not load the system definition.
 
 This adds read access only. Registering a system in the worker with
 `asdf:load-asd` alone, loading a different system that depends on it or
 running tests does not add its directory. A subsequent load result for that
-system replaces its previous entry. Each request uses the sources of its
-current live worker. Killing, losing or replacing that worker ends this access.
+system replaces its previous entry even when the spelling changes case.
+Each request uses the sources of its current live worker. Killing, losing
+or replacing that worker ends this access.
 Other sessions and dedicated REPLs keep their own sets of sources.
 
 Input:

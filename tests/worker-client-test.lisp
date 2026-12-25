@@ -65,9 +65,17 @@
             (gethash "status" reply) "loaded"
             (gethash "asd_location" reply) "external"
             (gethash "resolved_asd" reply) (uiop:native-namestring (truename file)))
-      (flet ((record ()
+      (flet ((record (&optional (registered (uiop:native-namestring (truename dir))))
+               (when registered (setf (gethash "_registered_source_directory" reply) registered))
                (cl-mcp/src/worker-client::%record-load-source worker args reply)
                (cl-mcp/src/worker-client:worker-source-directories worker)))
+        (ok (equal (list (truename dir)) (record)))
+        (ok (null (gethash "_registered_source_directory" reply)))
+        (ok (null (record nil)))
+        (ok (null (record "/tmp/")))
+        (ok (record))
+        (setf (gethash "system" args) "ExAMpLe")
+        (ok (null (record "/tmp/")))
         (ok (equal (list (truename dir)) (record)))
         (ok (null (cl-mcp/src/worker-client:worker-source-directories
                    (cl-mcp/src/worker-client:make-worker))))

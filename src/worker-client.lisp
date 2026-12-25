@@ -172,6 +172,8 @@ and the cancellation stands."))
 The pool lock protects INIT-STATE and INIT-ERROR. INIT-STATE is NIL until the
 per-worker hook starts, then :INITIALIZING until it reaches :RUNNING or :FAILED.
 INIT-ERROR holds the failure message in :FAILED state and is NIL otherwise.
+LOADED-SOURCES maps canonical system names to physical ASDF directories for
+successful external loads. It is synchronized and local to this worker.
 DIAGNOSTIC-LOCK protects DIAGNOSTIC, STARTUP-STDERR and STDERR-LINES.
 STARTUP-STDERR holds the start of a failure until authentication succeeds.
 STDERR-OWNER identifies the session whose worker produced STDERR-LINES.
@@ -224,6 +226,9 @@ units, or NIL while an exchange is in progress. It is for diagnostics only."
   (last-crash-reason nil)
   (last-exit-status nil)
   (last-exit-code nil))
+
+(setf (documentation 'worker-loaded-sources 'function)
+      "Return the worker's synchronized map of loaded system names to external source directories.")
 
 (setf (documentation 'worker-idle-since 'function)
       "Return the internal real time when WORKER became idle, or NIL during an RPC.")
@@ -1273,18 +1278,23 @@ worker, which can take as long as that request's own deadline allows."
               (error 'rpc-not-sent :worker worker :reason :busy)))))))
 
 (defun %record-load-source (worker params reply)
-  "Associate a successful explicit load with its physical source directory.
+  "Consume a worker's private ASDF source snapshot before publishing REPLY.
 Replace the previous decision for this system, including on a failed reload.
 Never search ASDF or evaluate the worker's system definition in this process."
-  (let ((name (and (hash-table-p params) (gethash "system" params))))
-    (when (stringp name)
-      (let ((sources (worker-loaded-sources worker))
-            (root (and (hash-table-p reply)
-                       (member (gethash "isError" reply) '(nil yason:false))
-                       (equal name (gethash "system" reply))
-                       (equal "loaded" (gethash "status" reply))
-                       (equal "external" (gethash "asd_location" reply))
-                       (worker-asd-directory (gethash "resolved_asd" reply)))))
+  (let ((requested (and (hash-table-p params) (gethash "system" params)))
+        (registered (and (hash-table-p reply) (gethash "_registered_source_directory" reply))))
+    (when (hash-table-p reply)
+      (remhash "_registered_source_directory" reply))
+    (when (stringp requested)
+      ;; Match LOAD-SYSTEM's canonical name for grants and revocations alike.
+      (let* ((name (string-downcase requested))
+             (sources (worker-loaded-sources worker))
+             (root (and registered
+                        (member (gethash "isError" reply) '(nil yason:false))
+                        (equal name (gethash "system" reply))
+                        (equal "loaded" (gethash "status" reply))
+                        (equal "external" (gethash "asd_location" reply))
+                        (worker-asd-directory (gethash "resolved_asd" reply) registered))))
         (if root
             (setf (gethash name sources) root)
             (remhash name sources))))))
