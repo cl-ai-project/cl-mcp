@@ -828,6 +828,49 @@
           (ok (gethash "would_change" result) "dry_run=true should return would_change")
           (ok (gethash "preview" result) "dry_run=true should return preview"))))))
 
+(deftest tools-call-lisp-edit-form-dry-run-metadata
+  (with-test-project-root
+    (flet ((preview (op content)
+             (let* ((args (make-ht "file_path" "src/core.lisp" "operation" op
+                                   "form_type" "defun" "form_name" "version"
+                                   "dry_run" t "content" content))
+                    (params (make-ht "name" "lisp-edit-form" "arguments" args))
+                    (request (make-ht "jsonrpc" "2.0" "id" 59 "method" "tools/call"
+                                      "params" params))
+                    (json (with-output-to-string (s) (encode request s))))
+               (gethash "result" (parse (%pjl json) :json-booleans-as-symbols t)))))
+      (let* ((change (preview "insert_after" "(defun added () 1)"))
+             (original (gethash "original" change))
+             (noop (preview "replace" original))
+             (target (gethash "target" change))
+             (summary (gethash "summary" change))
+             (same (gethash "summary" noop)))
+        (ok (equal "src/core.lisp" (gethash "path" change)))
+        (ok (equal original (gethash "original" noop)))
+        (ok (search "(defun added () 1)" (gethash "preview" change)))
+        (ok (equal "(defun added () 1)" (gethash "preview_form" change)))
+        (ok (equal "(defun version ())" (gethash "matched_signature" change)))
+        (ok (hash-table-p target))
+        (when target
+          (ok (equal "src/core.lisp" (gethash "file_path" target)))
+          (ok (equal "defun" (gethash "form_type" target)))
+          (ok (equal "version" (gethash "form_name" target)))
+          (ok (equal "insert_after" (gethash "operation" target)))
+          (ok (eql (gethash "line" change) (gethash "line" target))))
+        (ok (hash-table-p summary))
+        (when summary
+          (ok (eq 'yason:true (gethash "would_change" summary)))
+          (ok (eql 1 (gethash "inserted_forms" summary)))
+          (ok (eql 0 (gethash "replaced_forms" summary)))
+          (ok (plusp (gethash "line_delta" summary))))
+        (ok (search "+(defun added () 1)" (gethash "diff" change)))
+        (ok (hash-table-p same))
+        (when same
+          (ok (eq 'yason:false (gethash "would_change" noop)))
+          (ok (eq 'yason:false (gethash "would_change" same)))
+          (ok (eql 0 (gethash "line_delta" same))))
+        (ok (equal "" (gethash "diff" noop)))))))
+
 (deftest tools-call-lisp-edit-form-dry-run-repairs-extra-trailing-paren
   (testing "tools/call lisp-edit-form dry_run preview shows repaired content"
     (with-test-project-root
@@ -874,6 +917,8 @@
                  (ok (string= (gethash "jsonrpc" obj) "2.0"))
                  (ok (gethash "would_change" result) "dry_run=false should include would_change=true")
                  (ok (null (gethash "preview" result)) "dry_run=false should not return preview")
+                 (dolist (field '("target" "matched_signature" "summary" "diff"))
+                   (ok (null (nth-value 1 (gethash field result)))))
                  ;; Verify file was actually changed
                  (let ((file-content (uiop:read-file-string
                                       (merge-pathnames tmp-path cl-mcp/src/project-root:*project-root*))))

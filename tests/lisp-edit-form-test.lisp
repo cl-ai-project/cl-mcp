@@ -3624,6 +3624,253 @@ handling and return the file's text afterwards."
           (ok (string= before (fs-read-file path))
               "dry-run writes nothing to disk"))))))
 
+(defun %check-preview-summary (preview changed inserted replaced deleted delta)
+  "Verify the Lisp API's counts and the correspondence with its existing flag."
+  (let ((summary (gethash "summary" preview)))
+    (ok (hash-table-p summary))
+    (when summary
+      (ok (nth-value 1 (gethash "would_change" summary)))
+      (ok (eq changed (gethash "would_change" summary)))
+      (ok (eq changed (gethash "would_change" preview)))
+      (ok (eql inserted (gethash "inserted_forms" summary)))
+      (ok (eql replaced (gethash "replaced_forms" summary)))
+      (ok (eql deleted (gethash "deleted_forms" summary)))
+      (ok (eql delta (gethash "line_delta" summary))))))
+
+(deftest lisp-edit-form-dry-run-summarizes-each-operation
+  (let* ((form "(defun anchor (x) x)")
+         (source (format nil "~A~%" form)))
+    (with-temp-file "tests/tmp/edit-preview-operations.lisp" source
+      (lambda (path)
+        (flet ((preview (op &optional content)
+                 (let* ((p (lisp-edit-form :file-path path :form-type "defun" :form-name "anchor"
+                                           :operation op :content content :dry-run t))
+                        (target (gethash "target" p)))
+                   (ok (equal form (gethash "original" p)))
+                   (ok (equal "(defun anchor (x))" (gethash "matched_signature" p)))
+                   (ok (hash-table-p target))
+                   (when target
+                     (ok (equal path (gethash "file_path" target)))
+                     (ok (equal "defun" (gethash "form_type" target)))
+                     (ok (equal "anchor" (gethash "form_name" target)))
+                     (ok (equal op (gethash "operation" target)))
+                     (ok (eql 1 (gethash "line" target)))
+                     (ok (eql 0 (gethash "start" target)))
+                     (ok (eql (length form) (gethash "end" target))))
+                   (ok (string= source (fs-read-file path)))
+                   p)))
+          (let* ((new (format nil "(defun anchor (x)~%  (1+ x))"))
+                 (replace (preview "replace" new))
+                 (before (preview "insert_before" "(defun a () 1)"))
+                 (after (preview "insert_after" (format nil "(defun a () 1)~%(defun b () 2)")))
+                 (delete (preview "delete"))
+                 (noop (preview "replace" form)))
+            (%check-preview-summary replace t 0 1 0 1)
+            (%check-preview-summary before t 1 0 0 2)
+            (%check-preview-summary after t 2 0 0 3)
+            (%check-preview-summary delete t 0 0 1 -1)
+            (%check-preview-summary noop nil 0 0 0 0)
+            (ok (equal source (gethash "preview" noop)))
+            (ok (equal "" (gethash "diff" noop)))
+            (ok (equal (format nil "@@ -1,1 +1,2 @@~%-~A~%+(defun anchor (x)~%+  (1+ x))~%" form)
+                       (gethash "diff" replace)))
+            (ok (equal (format nil "@@ -0,0 +1,2 @@~%+(defun a () 1)~%+~%")
+                       (gethash "diff" before)))
+            (ok (equal (format nil "@@ -1,0 +2,3 @@~%+~%+(defun a () 1)~%+(defun b () 2)~%")
+                       (gethash "diff" after)))
+            (ok (equal (format nil "@@ -1,1 +0,0 @@~%-~A~%" form) (gethash "diff" delete)))
+            (ok (equal 2 (gethash "forms" after)))
+            (ok (equal new (gethash "preview_form" replace)))
+            (ok (equal (gethash "preview" replace)
+                       (lisp-edit-form :file-path path :form-type "defun" :form-name "anchor"
+                                       :operation "replace" :content new)))))))))
+
+(deftest lisp-edit-form-dry-run-identifies-the-matched-definition
+  (let* ((method (format nil "(defmethod draw :after~%    ((s picture) stream)~%  :old)"))
+         (second "(defun repeated (y) :second)")
+         (source (format nil "(defmethod draw ((s picture) stream) :primary)~%~A~%~
+                             (defun repeated (x) :first) ~A~%~
+                             #-sbcl (defun portable (z) z)~%" method second)))
+    (with-temp-file "tests/tmp/edit-preview-signature.lisp" source
+      (lambda (path)
+        (flet ((check (type selector original signature line &optional readtable)
+                 (let* ((r (lisp-edit-form :file-path path :form-type type :form-name selector
+                                           :operation "delete" :dry-run t :readtable readtable))
+                        (target (gethash "target" r)))
+                   (ok (equal original (gethash "original" r)))
+                   (ok (equal signature (gethash "matched_signature" r)))
+                   (ok (hash-table-p target))
+                   (when target
+                     (ok (equal selector (gethash "form_name" target)))
+                     (ok (eql line (gethash "line" target)))
+                     (ok (eql (search original source) (gethash "start" target)))
+                     (ok (equal original (subseq source (gethash "start" target)
+                                                (gethash "end" target))))))))
+          (dolist (table '(nil :standard))
+            (check "defmethod" "draw :after" method
+                   "(defmethod draw :after ((s picture) stream))" 2 table)
+            (check "defun" "repeated[1]" second "(defun repeated (y))" 5 table))
+          (check "defun" "#-sbcl portable" "#-sbcl (defun portable (z) z)"
+                 "#-sbcl (defun portable (z))" 6)
+          (ok (equal source (fs-read-file path))))))))
+
+(deftest lisp-edit-form-dry-run-counts-the-final-splice
+  (let* ((crlf (format nil "~C~%" #\Return))
+         (source (format nil "(defun a () 1)~A(defun b () 2)~A(defun c () 3)~A" crlf crlf crlf)))
+    (with-temp-file "tests/tmp/edit-preview-splice.lisp" source
+      (lambda (path)
+        (flet ((preview (op content &optional normalize)
+                 (lisp-edit-form :file-path path :form-type "defun" :form-name "b"
+                                 :operation op :content content :dry-run t
+                                 :normalize-blank-lines normalize)))
+          (let ((repair (preview "replace" (format nil "(defun b ()~%  4")))
+                (normalized (preview "replace" "(defun b () 4)" t))
+                (noop (preview "replace" "(defun b () 2" t))
+                (comment (preview "insert_after" ";; just a note"))
+                (block (preview "insert_before"
+                                (format nil "#-sbcl (defun z () 0)~%(defun y () -1)"))))
+            (%check-preview-summary repair t 0 1 0 1)
+            (%check-preview-summary normalized t 0 1 0 2)
+            (%check-preview-summary noop nil 0 0 0 0)
+            (%check-preview-summary comment t 0 0 0 1)
+            (%check-preview-summary block t 2 0 0 2)
+            (ok (gethash "parinfer_warning" repair))
+            (ok (search "+  4)" (gethash "diff" repair)))
+            (ok (equal "" (gethash "diff" noop)))
+            (ok (equal source (fs-read-file path))))))))
+  (with-temp-file "tests/tmp/edit-preview-no-final-newline.lisp" "(defun b () 2)"
+    (lambda (path)
+      (let ((p (lisp-edit-form :file-path path :form-type "defun" :form-name "b"
+                               :operation "delete" :dry-run t)))
+        (%check-preview-summary p t 0 0 1 -1)
+        (ok (search "\\ No newline at end of file" (gethash "diff" p)))))))
+
+(deftest lisp-edit-form-dry-run-bounds-the-diff
+  (let* ((payload (make-string 5000 :initial-element #\x))
+         (old (format nil "(defun large (value) (list :old value \"~A\"))" payload))
+         (new (format nil "(defun large (value) (list :new value \"~A\"))" payload))
+         (source (format nil "(defun unrelated () nil)~%~A~%" old)))
+    (with-temp-file "tests/tmp/edit-preview-bounds.lisp" source
+      (lambda (path)
+        (let* ((p (lisp-edit-form :file-path path :form-type "defun" :form-name "large"
+                                  :operation "replace" :content new :dry-run t))
+               (diff (gethash "diff" p)))
+          (ok (equal "(defun large (value))" (gethash "matched_signature" p)))
+          (ok (equal old (gethash "original" p)))
+          (ok (search new (gethash "preview" p)))
+          (ok (equal new (gethash "preview_form" p)))
+          (ok (and (stringp diff) (<= (length diff) 2048)))
+          (ok (search "truncated" diff))
+          (ok (search "-(defun large (value) (list :old" diff))
+          (ok (search "+(defun large (value) (list :new" diff))
+          (ng (search "unrelated" diff))
+          (ok (equal source (fs-read-file path))))))))
+
+(deftest lisp-edit-form-diff-stays-at-the-selected-copy
+  (let* ((form "(defun f () 1)")
+         (source (format nil "~A~%~A~%~A~%" form form form)))
+    (with-temp-file "tests/tmp/edit-preview-duplicates.lisp" source
+      (lambda (path)
+        (dotimes (index 3)
+          (let ((name (format nil "f[~D]" index)))
+            (flet ((diff (op)
+                     (let* ((p (lisp-edit-form :file-path path :form-type "defun" :form-name name
+                                               :operation op :content form :dry-run t))
+                            (target (gethash "target" p)))
+                       (ok (eql (1+ index) (gethash "line" target)))
+                       (gethash "diff" p))))
+              (ok (equal (format nil "@@ -~D,1 +~D,0 @@~%-~A~%" (1+ index) index form)
+                         (diff "delete")))
+              (ok (equal (format nil "@@ -~D,0 +~D,1 @@~%+~A~%" index (1+ index) form)
+                         (diff "insert_before")))
+              (ok (equal (format nil "@@ -~D,0 +~D,1 @@~%+~A~%" (1+ index) (+ 2 index) form)
+                         (diff "insert_after"))))))
+        (ok (equal source (fs-read-file path)))))))
+
+(deftest lisp-edit-form-diff-shows-late-edits-on-long-lines
+  (let* ((padding (make-string 5000 :initial-element #\x))
+         (old (format nil "(defun f () (list \"~A\" :old))" padding))
+         (new (format nil "(defun f () (list \"~A\" :new))" padding)))
+    (with-temp-file "tests/tmp/edit-preview-long-prefix.lisp" old
+      (lambda (path)
+        (let* ((p (lisp-edit-form :file-path path :form-type "defun" :form-name "f"
+                                  :operation "replace" :content new :dry-run t))
+               (diff (gethash "diff" p)))
+          (ok (search ":old" diff))
+          (ok (search ":new" diff))
+          (ok (search "truncated" diff))
+          (ok (<= (length diff) 2048))
+          (ok (equal old (fs-read-file path))))))))
+
+(deftest lisp-edit-form-bounds-signatures-without-shortening-the-target
+  (let* ((name (make-string 1500 :initial-element #\v))
+         (form (format nil "(defun f (#:~A) :body)" name)))
+    (with-temp-file "tests/tmp/edit-preview-signature-size.lisp" form
+      (lambda (path)
+        (dolist (table '(nil :standard))
+          (let* ((p (lisp-edit-form :file-path path :form-type "defun" :form-name "f"
+                                    :operation "delete" :readtable table :dry-run t))
+                 (signature (gethash "matched_signature" p)))
+            (ok (<= (length signature) 512))
+            (ok (search "truncated" signature))
+            ;; A bounded printer may stop before it knows the total length.
+            (ng (search "total chars" signature))
+            (ng (search ":body" signature))
+            (ok (equal form (gethash "original" p)))
+            (ok (= (length form) (gethash "end" (gethash "target" p))))))))))
+
+(deftest lisp-edit-form-matches-signature-parts-to-the-read-form
+  (with-temp-file "tests/tmp/edit-preview-signature-parts.lisp"
+      (format nil "(defmethod draw :after . (((s circle)) nil))~%~
+                   (defmethod paint . (:before ((s square)) :body))~%~
+                   (defun f . ((x) x))~%~
+                   (defun . (g (y) y))~%~
+                   (defun #+(or) ignored h (z) z)~%")
+    (lambda (path)
+      (flet ((check (type selector signature)
+               (let ((p (lisp-edit-form :file-path path :form-type type :form-name selector
+                                        :operation "delete" :dry-run t)))
+                 (ok (equal signature (gethash "matched_signature" p))))))
+        ;; A dotted tail and a skipped name both have their own source ranges.
+        ;; Only the name and lambda list of the actual definition belong here.
+        (check "defmethod" "draw" "(defmethod draw :after ((s circle)))")
+        (check "defmethod" "paint" "(defmethod paint :before ((s square)))")
+        (check "defun" "f" "(defun f (x))")
+        (check "defun" "g" "(defun g (y))")
+        (check "defun" "h" "(defun h (z))")))))
+
+(deftest lisp-edit-form-shows-the-diff-when-a-preview-is-shortened
+  (flet ((body (arg)
+           (with-output-to-string (out)
+             (format out "(defun target (x y)~%")
+             (dotimes (i 401)
+               (format out "  (step-~D ~A)~%" i (if (= i 390) arg "x")))
+             (write-string "  y)" out))))
+    (let ((old (body "x"))
+          (new (body "y"))
+          (short "(defun target (x y) x)"))
+      (dolist (case (list (list old new t) (list old short t) (list short new t)
+                          (list old old nil) (list short "(defun target (x y) y)" nil)))
+        (destructuring-bind (original replacement show-diff) case
+          (with-temp-file "tests/tmp/edit-preview-text-diff.lisp"
+              (format nil "~A~%(defun unrelated () t)~%" original)
+            (lambda (path)
+              (let* ((args (make-ht "file_path" path "form_type" "defun" "form_name" "target"
+                                    "operation" "replace" "content" replacement "dry_run" t))
+                     (reply (cl-mcp/src/lisp-edit-form::lisp-edit-form-handler
+                             (cl-mcp/src/state:make-state) 59 args))
+                     (p (gethash "result" reply))
+                     (text (gethash "text" (aref (gethash "content" p) 0))))
+                (if show-diff
+                    (ok (search (gethash "diff" p) text))
+                    (ng (search "--- diff ---" text)))
+                (when (and (eq original old) (eq replacement new))
+                  (ok (search "-  (step-390 x)" text))
+                  (ok (search "+  (step-390 y)" text)))
+                (ng (search "unrelated" text))
+                (ok (equal replacement (gethash "preview_form" p)))
+                (ok (equal original (gethash "original" p)))))))))))
+
 (deftest lisp-edit-form-dry-run-summary-excludes-whole-file
   (testing "dry-run replace summary shows the edited form, not the updated file"
     (with-temp-file "tests/tmp/edit-form-dry-run-large.lisp"

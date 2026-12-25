@@ -11,6 +11,7 @@
   (:import-from #:cl-mcp/src/cst
                 #:cst-node-children
                 #:cst-node-start-line
+                #:source-form-body
                 #:parse-top-level-forms
                 #:%feature-expression-problem
                 #:%skip-whitespace-and-comments
@@ -47,6 +48,10 @@
                 #:sanitize-error-message
                 #:sanitize-condition-text
                 #:sanitize-for-json)
+  (:import-from #:cl-mcp/src/utils/bounded-stream
+                #:make-bounded-output-stream
+                #:bounded-output-string
+                #:prin1-string-prefix)
   (:import-from #:cl-mcp/src/utils/printing
                 #:bounded-princ-to-string)
   (:import-from #:cl-mcp/src/utils/nesting
@@ -82,6 +87,7 @@
                 #:form-location-text
                 #:form-location-nodes
                 #:form-location-node
+                #:form-location-type
                 #:form-location-package-name
                 #:form-location-inactive-p
                 #:form-location-snippet
@@ -747,12 +753,12 @@ error are never taken on their own."
          ;; content is too (SOURCE-READ-FROM-STRING).
          (*read-with-cl-reader* (and custom-rt t))
          (nonstandard-rt (%nonstandard-readtable-p readtable-designator)))
-    (flet ((one-form ()
+    (flet ((one-form (&optional (count 1))
              (multiple-value-bind (validated warning fixes bracket reparented
                                    line-comment-p)
                  (%validate-and-repair-content content readtable-designator
                                                package-name source-path)
-               (values validated warning fixes bracket reparented 1 nil line-comment-p))))
+               (values validated warning fixes bracket reparented count nil line-comment-p))))
       (multiple-value-bind (spans read-error)
           (%block-spans content package-name source-path)
         (cond
@@ -761,7 +767,8 @@ error are never taken on their own."
                    (length spans) spans
                    (%line-comment-at-end-p content (cdr (car (last spans))))))
           ((null read-error)
-           (one-form))
+           ;; No span means only comments were inserted.
+           (one-form (length spans)))
           (t
            (handler-case (one-form)
              (error (one-form-error)
@@ -1096,21 +1103,24 @@ form itself that the summary would otherwise leave unmentioned."
   "Refuse a stacked prefix on any top-level form of the inserted TEXT.
 The block spans used for formatting cover readable forms only. A skipped form
 can share a span with the next form or lie beyond the last span, so use the
-same source nodes as for the file, including skipped forms."
+same source nodes as for the file, including skipped forms. When we need
+this parse, return its source form count, otherwise NIL."
   (when (or (search "#+" text) (search "#-" text))
     (multiple-value-bind (nodes read-error)
         (parse-top-level-forms text :readtable readtable :initial-package package-name
                                    :source-path source-path)
       ;; A named readtable can return only the nodes before a read error.
       (when read-error (error read-error))
-      (dolist (node nodes)
-        (when (or (eq (cst-node-kind node) :expr) (%skipped-feature-node-p node))
-          (let ((expressions (%conditional-expressions text (cst-node-start node))))
-            (when (rest expressions)
-              (error "Cannot insert the stacked reader conditional ~{~A~^ ~} on content line ~D: ~
-                      it could take a following form as its argument or reach the end of input. ~
-                      Use a single feature expression."
-                     expressions (cst-node-start-line node)))))))))
+      (let ((count 0))
+        (dolist (node nodes count)
+          (when (or (eq (cst-node-kind node) :expr) (%skipped-feature-node-p node))
+            (incf count)
+            (let ((expressions (%conditional-expressions text (cst-node-start node))))
+              (when (rest expressions)
+                (error "Cannot insert the stacked reader conditional ~{~A~^ ~} on content ~
+                        line ~D: it could take a following form as its argument or reach ~
+                        the end of input. Use a single feature expression."
+                       expressions (cst-node-start-line node))))))))))
 
 (defun %comment-floor (nodes target)
   "Return where the last node before TARGET among NODES ends, line comments left
@@ -1469,6 +1479,163 @@ instead."
     ((:delete) "(form removed)")
     ((:replace :insert-before :insert-after) (%trim-outer-whitespace content))))
 
+(defconstant +preview-signature-limit+ 448
+  "Characters retained before the truncation note in a matched signature.")
+
+(defconstant +preview-diff-side-limit+ 896
+  "Space for each side of a diff, reserving 256 characters for the header and notes.")
+
+(defun %signature-size (form type)
+  "Count the head and name, plus known qualifiers and lambda lists."
+  (cond
+    ((and (string= type "defmethod") (ignore-errors (list-length form)))
+     (let ((args (position-if #'listp form :start 2)))
+       (if args (1+ args) 2)))
+    ((and (member type '("defun" "defmacro" "defgeneric" "deftype" "define-compiler-macro")
+                  :test #'string=)
+          (consp (cdr form)) (consp (cddr form)))
+     3)
+    (t 2)))
+
+(defun %signature-children (node size)
+  "Return source ranges only when they correspond to the first SIZE items.
+Eclector includes a consing dot among the children of a dotted list, while
+the reader splices the tail into the form. Printing the parsed signature
+then avoids showing the dot or the body in place of a lambda list."
+  (let ((tail (cst-node-value node))
+        (parts nil))
+    (dolist (child (cst-node-children (source-form-body node)))
+      (when (eq :expr (cst-node-kind child))
+        (unless (and (consp tail) (eql (car tail) (cst-node-value child)))
+          (return nil))
+        (push child parts)
+        (setf tail (cdr tail))
+        (when (zerop (decf size))
+          (return (nreverse parts)))))))
+
+(defun %matched-signature (location)
+  "Show the definition actually matched, including a method's specializers.
+Use the source spelling of each component when the reader supplied its range.
+Named readtables and inactive forms can supply only the already-read value."
+  (let* ((node (form-location-node location))
+         (text (form-location-text location))
+         (form (cst-node-value node))
+         (size (%signature-size form (form-location-type location)))
+         (prefix (feature-key text (cst-node-start node)))
+         (out (make-bounded-output-stream +preview-signature-limit+))
+         (parts (%signature-children node size)))
+    (when prefix (format out "~A " prefix))
+    (write-char #\( out)
+    (if parts
+        (loop for part in parts for first = t then nil
+              do (unless first (write-char #\Space out))
+                 (write-string text out :start (cst-node-start part) :end (cst-node-end part)))
+        (let* ((name (and (consp (cdr form)) (second form)))
+               (*package* (or (and (symbolp name) (symbol-package name)) *package*))
+               (*print-case* :downcase) (*print-pretty* nil)
+               (*print-circle* t) (*print-gensym* nil) (*print-readably* nil))
+          (loop for tail = form then (cdr tail) for i below size
+                while (consp tail)
+                do (unless (zerop i) (write-char #\Space out))
+                   (write-string (if (and (>= i 2) (null (car tail)))
+                                     "()"
+                                     (prin1-string-prefix (car tail)
+                                                          (1+ +preview-signature-limit+)))
+                                 out))))
+    (write-char #\) out)
+    (let ((signature (bounded-output-string out)))
+      ;; PRIN1-STRING-PREFIX can stop early. Its output size does not tell
+      ;; us the full signature length, so only mark the cutoff.
+      (if (> (length signature) +preview-signature-limit+)
+          (concatenate 'string (subseq signature 0 +preview-signature-limit+) " ... [truncated]")
+          signature))))
+
+(defun %preview-line-count (text start end)
+  "Count whole lines in [START, END), including an unterminated final line."
+  (+ (count #\Newline text :start start :end end)
+     (if (and (< start end) (char/= #\Newline (char text (1- end)))) 1 0)))
+
+(defun %preview-diff-side (text start end sign first)
+  "Prefix each changed line with SIGN. Budget each side separately so a long
+removal never crowds out the insertion. Leave room for the header and both
+truncation notes within the 2048 character limit."
+  (let ((out (make-bounded-output-stream +preview-diff-side-limit+)))
+    (loop with pos = start
+          while (< pos end)
+          for newline = (position #\Newline text :start pos :end end)
+          do (write-char sign out)
+             ;; Keep the first edit visible even after a very long shared
+             ;; prefix on a single line.
+             (when (and (= pos start) (<= first (or newline end))
+                        (> (- first pos) (floor +preview-diff-side-limit+ 2))
+                        (> (+ 2 (- (or newline end) pos)) +preview-diff-side-limit+))
+               (write-string "... [truncated] " out)
+               (setf pos (- first 128)))
+             (write-line text out :start pos :end (or newline end))
+             (unless newline
+               (write-line "\\ No newline at end of file" out)
+               (return))
+             (setf pos (1+ newline)))
+    (bounded-output-string out)))
+
+(defun %preview-diff (before after node operation)
+  "Return a bounded, zero-context unified hunk and the signed line delta.
+An edit splices one region. Drop only complete lines shared at either end,
+without splitting the two files into lists of strings."
+  (let ((first (mismatch before after)))
+    (unless first (return-from %preview-diff (values "" 0)))
+    ;; Identical adjacent forms can share a prefix past the chosen copy.
+    ;; Cap it at the deletion or insertion site so the hunk names that copy.
+    (setf first
+          (min first
+               (cond ((string= operation "insert_after")
+                      (let ((nl (position #\Newline before :start (cst-node-end node))))
+                        (if nl (1+ nl) (length before))))
+                     ((string= operation "replace") (cst-node-end node))
+                     (t (cst-node-start node)))))
+    (flet ((line-start-p (text index)
+             (or (zerop index) (char= #\Newline (char text (1- index))))))
+      (let* ((start (1+ (or (position #\Newline before :end first :from-end t) -1)))
+             (prefix (count #\Newline before :end start))
+             (left (mismatch before after :from-end t :start1 start :start2 start))
+             (right (+ left (- (length after) (length before))))
+             ;; If the shared suffix begins mid-line on either side, keep
+             ;; that line in the hunk on both sides.
+             (end (if (and (line-start-p before left) (line-start-p after right))
+                      left
+                      (let ((newline (position #\Newline before :start left)))
+                        (if newline (1+ newline) (length before)))))
+             (new-end (+ right (- end left)))
+             (removed (%preview-line-count before start end))
+             (added (%preview-line-count after start new-end)))
+        (values (format nil "@@ -~D,~D +~D,~D @@~%~A~&~A~&"
+                        (if (zerop removed) prefix (1+ prefix)) removed
+                        (if (zerop added) prefix (1+ prefix)) added
+                        (%preview-diff-side before start end #\- first)
+                        (%preview-diff-side after start new-end #\+ first))
+                (- added removed))))))
+
+(defun %annotate-preview (preview location file-path form-type form-name inserted)
+  "Attach the selected source span and the effect of the final splice to PREVIEW."
+  (let ((node (form-location-node location))
+        (changed (gethash "would_change" preview))
+        (operation (gethash "operation" preview)))
+    (multiple-value-bind (diff delta)
+        (%preview-diff (form-location-text location) (gethash "preview" preview) node operation)
+      (setf (gethash "target" preview)
+            (make-ht "file_path" file-path "form_type" form-type "form_name" form-name
+                     "operation" operation "line" (cst-node-start-line node)
+                     "start" (cst-node-start node) "end" (cst-node-end node))
+            (gethash "matched_signature" preview) (%matched-signature location)
+            (gethash "summary" preview)
+            (make-ht "would_change" changed
+                     "inserted_forms" (or (and changed inserted) 0)
+                     "replaced_forms" (if (and changed (string= operation "replace")) 1 0)
+                     "deleted_forms" (if (and changed (string= operation "delete")) 1 0)
+                     "line_delta" delta)
+            (gethash "diff" preview) diff)))
+  preview)
+
 (defun %repair-summary (warning fixes repaired-form &key include-form moved)
   "Return the text appended to a success summary when parinfer repaired the
 content, or NIL when WARNING is NIL. Lists the changed lines and, when
@@ -1562,7 +1729,9 @@ inactive feature expressions can be non-NIL.
 
 A dry run reports moved forms as \"repair_reparented\", a multi-form insert's
 count as \"forms\", kept expressions as \"kept_feature_expression\", and blank
-line changes as \"blank_lines_normalized\"."
+line changes as \"blank_lines_normalized\". Its \"target\" and \"matched_signature\"
+describe the original definition. The \"summary\" counts forms and the net
+change in lines, and \"diff\" shows a bounded excerpt of the final splice."
   (unless
       (and (stringp file-path) (stringp form-type) (stringp form-name)
            (stringp operation))
@@ -1609,16 +1778,20 @@ line changes as \"blank_lines_normalized\"."
                (end (%trailing-line-comment-end original (cst-node-end target) active-readtable)))
           (flet ((finish-edit (updated &key spliced (validated-content nil validated-content-p)
                                         parinfer-warning repair-fixes bracket-warning reparented
-                                        several-forms kept-feature blank-lines-normalized)
+                                        inserted kept-feature blank-lines-normalized)
                    (let ((would-change (not (string= original updated)))
+                         ;; The existing FORMS field counts only readable forms.
+                         (several-forms (and inserted (> inserted 1) inserted))
                          (path (namestring abs))
                          (line (cst-node-start-line target)))
                      (when would-change
                        (let ((problem (%conditional-argument-problem location op-key spliced)))
                          (when problem (error "~A" problem)))
                        (when (member op-key '(:insert-before :insert-after))
-                         (%check-inserted-conditionals spliced content-readtable
-                                                       file-package-name abs)))
+                         (setf inserted
+                               (or (%check-inserted-conditionals spliced content-readtable
+                                                                 file-package-name abs)
+                                   inserted))))
                      (log-event :debug "lisp.edit.form" "path" path
                                 "operation" op-normalized "form_type" form-type
                                 "form_name" form-name "normalize_blank_lines"
@@ -1650,7 +1823,8 @@ line changes as \"blank_lines_normalized\"."
                              (setf (gethash "blank_lines_normalized" preview) t))
                            (when inactive-feature
                              (setf (gethash "inactive_form" preview) inactive-feature))
-                           preview)
+                           (%annotate-preview preview location file-path form-type form-name
+                                              inserted))
                          (progn
                            (when would-change
                              (fs-write-file rel updated))
@@ -1740,7 +1914,6 @@ line changes as \"blank_lines_normalized\"."
                        ;; the form is kept in the file but is no part of them.
                        (kept-feature (and target-prefix (%form-start block-spliced)
                                           (%feature-expressions-text target-prefix)))
-                       (several-forms (and form-count (> form-count 1) form-count))
                        ;; A replace by the form already there changes nothing:
                        ;; normalising its surroundings would rewrite the file
                        ;; for an edit that did not happen.
@@ -1769,7 +1942,7 @@ line changes as \"blank_lines_normalized\"."
                                :repair-fixes repair-fixes
                                :bracket-warning bracket-warning
                                :reparented reparented
-                               :several-forms several-forms
+                               :inserted form-count
                                :kept-feature kept-feature
                                :blank-lines-normalized blank-lines-normalized))))))))))
 
@@ -1869,7 +2042,8 @@ is repaired as a whole and must then read as complete forms, or nothing is
 written. A content_parse_error gives a line and column within content when
 available. Pass the same content as code to lisp-check-parens for details.")
          (dry_run :type :boolean
-                  :description "When true, return a preview without writing to disk")
+                  :description "Preview without writing. Includes target, matched_signature,
+summary with form counts and line_delta, and a bounded diff alongside the full preview.")
          (normalize_blank_lines :type :boolean
                                 :default nil
                                 :description "When false (default), an edit changes the form's own text and
@@ -1922,15 +2096,19 @@ without a guard."))
                             :readtable (%parse-readtable-designator readtable)
                             :guard (%resolve-guard-argument args guard guard-token))
           (if dry_run
-              ;; The summary inlines only the edited FORM (preview_form), never
-              ;; the whole updated file: "preview" holds the full file and is
-              ;; kept as a sibling JSON field for backward compatibility. The
-              ;; relocation note is computed against the untrimmed content the
-              ;; repair line numbers refer to, not the trimmed preview form.
+              ;; Keep the whole file in "preview". A text-only client also
+              ;; needs the diff when the shortened snippets can hide an edit.
+              ;; Repair line numbers refer to the untrimmed content.
               (let* ((preview (gethash "preview" updated))
                      (preview-form (gethash "preview_form" updated))
                      (would-change (eq t (gethash "would_change" updated)))
                      (original-form (gethash "original" updated))
+                     (signature (gethash "matched_signature" updated))
+                     (counts (gethash "summary" updated))
+                     (diff (gethash "diff" updated))
+                     (show-diff (and would-change
+                                     (or (> (length original-form) +dry-run-snippet-limit+)
+                                         (> (length preview-form) +dry-run-snippet-limit+))))
                      (pw (gethash "parinfer_warning" updated))
                      (bw (gethash "bracket_warning" updated))
                      (block-forms (gethash "forms" updated))
@@ -1940,12 +2118,19 @@ without a guard."))
                      (summary
                       (format nil "Dry-run ~A~@[ of ~D forms~] on ~A ~A~@[ (line ~D)~] in ~A ~
                                    (~:[no change~;would change~])~
+                                   ~%Matched ~A~%~D inserted, ~D replaced, ~D deleted. ~
+                                   Line delta ~@D.~
                                    ~@[~A~]~@[~A~]~@[~A~]~@[~A~]~@[~%WARNING: ~A~]~
+                                   ~@[~%~%--- diff ---~%~A~]~
                                    ~@[~%~%--- original ---~%~A~]~
                                    ~@[~%~%--- preview ---~%~A~]"
                               operation block-forms form_type form_name
                               (gethash "line" updated) file_path
-                              would-change
+                              would-change signature
+                              (gethash "inserted_forms" counts)
+                              (gethash "replaced_forms" counts)
+                              (gethash "deleted_forms" counts)
+                              (gethash "line_delta" counts)
                               (%inactive-form-note dry-inactive)
                               (%kept-feature-note dry-kept)
                               (%blank-lines-note dry-blank-lines)
@@ -1954,8 +2139,10 @@ without a guard."))
                                                    preview-form)
                                                :moved (gethash "repair_reparented" updated))
                               bw
+                              (and show-diff diff)
                               (%truncate-snippet original-form)
                               (%truncate-snippet preview-form))))
+                (setf (gethash "would_change" counts) (json-bool would-change))
                 (result id
                         (apply #'make-ht
                                "path" file_path
@@ -1963,6 +2150,10 @@ without a guard."))
                                "form_type" form_type
                                "form_name" form_name
                                "would_change" (json-bool would-change)
+                               "target" (gethash "target" updated)
+                               "matched_signature" signature
+                               "summary" counts
+                               "diff" diff
                                "original" original-form
                                "preview" preview
                                "preview_form" preview-form

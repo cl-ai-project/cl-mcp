@@ -1412,11 +1412,50 @@ Output:
 Dry-run output (when `dry_run` is true):
 - `path`, `operation`, `form_type`, `form_name`, and `forms` for a multi-form `content`
 - `would_change` (boolean): whether the operation would modify the file
+- `target` echoes `file_path`, `form_type`, `form_name` and `operation`, including
+  any index in the selector. Its `line` is one-based. `start` and `end` are
+  zero-based character offsets in the original file, with `end` exclusive.
+  Slicing that range gives `original`, even for two definitions on one line.
+- `matched_signature` describes the definition selected before the edit. It
+  includes a method's qualifiers and specializers even when selected by name
+  or index. It uses the original spelling where the reader exposes the parts
+  of the form. Otherwise it prints the parsed signature. Long signatures are
+  abbreviated, so use the target range to identify the exact occurrence.
+- `summary` gives `would_change`, `inserted_forms`, `replaced_forms`,
+  `deleted_forms` and `line_delta`. A replacement counts as one replacement,
+  including replacement by a comment. An insertion counts top-level source
+  forms, including inactive reader conditionals. Comments count as zero.
+  The signed line difference includes repairs and spacing changes. CRLF
+  counts as one line ending and a final line without a newline counts too.
+- `diff` is a unified diff excerpt of at most 2,048 characters. It shows a
+  single hunk without surrounding context. Each side has its own space and
+  marks omitted text with `truncated`. When the text summary shortens either
+  the original or the proposed form, it also shows the diff for a changed edit.
+  Use `preview` for the complete result.
+  A no-op returns an empty diff, zero counts and `would_change: false`.
 - `original` (string): the matched form text before changes
 - `preview` (string): full file preview with changes applied, including surrounding comments
 - `preview_form` (string): just the edited form after changes, or `"(form removed)"` for `delete`. This is what the human-readable summary shows; `preview` holds the whole file and is not inlined into the summary, so a dry-run against a large file no longer returns the file twice.
 - `parinfer_warning` (string, optional): auto-repair warning when closing delimiters are added
 - `content`: human-readable summary
+
+For example, replacing `(defun f (x) x)` on the first line of a file ending
+with a newline yields these additional fields in the preview.
+
+```json
+{
+  "target": {
+    "file_path": "src/f.lisp", "form_type": "defun", "form_name": "f",
+    "operation": "replace", "line": 1, "start": 0, "end": 15
+  },
+  "matched_signature": "(defun f (x))",
+  "summary": {
+    "would_change": true, "inserted_forms": 0, "replaced_forms": 1,
+    "deleted_forms": 0, "line_delta": 0
+  },
+  "diff": "@@ -1,1 +1,1 @@\n-(defun f (x) x)\n+(defun f (x) (1+ x))\n"
+}
+```
 
 **Invalid content.** If the proposed `content` still fails to parse after any
 permitted repair, the file stays unchanged. With MCP 2025-11-25 or later, look
