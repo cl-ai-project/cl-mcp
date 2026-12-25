@@ -23,6 +23,7 @@
                 #:resolve-readable-path
                 #:resolve-readable-tree
                 #:broad-root-p
+                #:discover-asd-in-project
                 #:native-path-namestring
                 #:normalize-path-for-display))
 
@@ -200,6 +201,102 @@
   (ok (broad-root-p "/home/")))
  (testing "broad-root-p accepts a normal nested directory"
   (ok (not (broad-root-p "/tmp/cl-mcp-some-project/")))))
+
+(deftest broad-root-p-rejects-system-directories-and-home
+  (testing "system directories are too broad with or without a trailing slash"
+    (dolist (name '("/etc" "/usr" "/var" "/root" "/proc"))
+      (ok (broad-root-p name) name)
+      (ok (broad-root-p (uiop:ensure-directory-pathname name)) name)))
+  (testing "HOME and all its ancestors are too broad, including aliases"
+    (let ((home (uiop:getenvp "HOME")))
+      (when (and home (uiop:absolute-pathname-p home))
+        (let ((dir (uiop:parse-unix-namestring home :ensure-directory t)))
+          (loop for parent = dir then (uiop:pathname-parent-directory-pathname parent)
+                do (ok (broad-root-p parent) (namestring parent))
+                until (equal parent #P"/"))
+          (ok (not (broad-root-p (merge-pathnames "app-309/" dir))))
+          (when (uiop:directory-exists-p dir)
+            (call-with-temp-project-root
+             (lambda (tmp)
+               (let ((alias (uiop:native-namestring (merge-pathnames "alias" tmp))))
+                 (unwind-protect
+                      (progn
+                        (sb-posix:symlink home alias)
+                        (ok (broad-root-p alias)))
+                   (sb-posix:unlink alias)))))))))))
+
+(deftest home-ancestors-include-intermediate-link-targets
+  ;; alias/tree/home resolves through lexical/tree, then into actual/home.
+  ;; Exercise the policy with this HOME without changing the process environment.
+  (call-with-temp-project-root
+   (lambda (tmp)
+     (flet ((dir (name) (merge-pathnames name tmp)))
+       (ensure-directories-exist (dir "lexical/tree/"))
+       (ensure-directories-exist (dir "actual/home/project/"))
+       (unwind-protect
+            (progn
+              (sb-posix:symlink "lexical" (uiop:native-namestring (dir "alias")))
+              (sb-posix:symlink "../../actual/home"
+                                (uiop:native-namestring (dir "lexical/tree/home")))
+              (sb-posix:symlink "lexical/tree" (uiop:native-namestring (dir "other")))
+              (flet ((ancestor-p (name)
+                       (let ((path (dir name)))
+                         (cl-mcp/src/utils/paths::%home-ancestor-p
+                          path (truename path) (dir "alias/tree/home/")))))
+                (dolist (name '("alias/tree/" "lexical/tree/" "other/" "actual/" "actual/home/"))
+                  (ok (ancestor-p name) name))
+                (ok (not (ancestor-p "actual/home/project/")))))
+         (dolist (name '("other" "lexical/tree/home" "alias"))
+           (ignore-errors (sb-posix:unlink (uiop:native-namestring (dir name))))))))))
+
+(deftest discovery-judges-files-and-directories-by-truename
+  (call-with-temp-project-root
+   (lambda (tmp)
+     (let* ((project (merge-pathnames "project/" tmp))
+            (outside (merge-pathnames "project-other/" tmp))
+            (alias (merge-pathnames "alias" tmp))
+            (via-dir (merge-pathnames "link" project))
+            (via-file (merge-pathnames "file.asd" project))
+            (dangling (merge-pathnames "dangling.asd" project))
+            (loop-link (merge-pathnames "back" project))
+            (local-link (merge-pathnames "inside.asd" project))
+            (local (merge-pathnames "src/lib/decoy.asd" project))
+            (shallow (merge-pathnames "src/decoy.asd" project))
+            (external (merge-pathnames "decoy.asd" outside)))
+       (flet ((touch (path)
+                (ensure-directories-exist path)
+                (with-open-file (s path :direction :output) (write-line "; fixture" s))))
+         (ensure-directories-exist project)
+         (touch external)
+         (unwind-protect
+              (progn
+                (sb-posix:symlink "project" (uiop:native-namestring alias))
+                (sb-posix:symlink "../project-other" (uiop:native-namestring via-dir))
+                (sb-posix:symlink "../project-other/decoy.asd" (uiop:native-namestring via-file))
+                (sb-posix:symlink "missing" (uiop:native-namestring dangling))
+                (sb-posix:symlink "." (uiop:native-namestring loop-link))
+                (sb-posix:symlink "src/lib/decoy.asd" (uiop:native-namestring local-link))
+                (let ((*project-root* (uiop:ensure-directory-pathname alias)))
+                  (ok (null (discover-asd-in-project "decoy")))
+                  (ok (null (discover-asd-in-project "file")))
+                  (ok (null (discover-asd-in-project "dangling")))
+                  (touch local)
+                  (ok (equal (truename local) (discover-asd-in-project "inside")))
+                  (ok (equal (truename local) (discover-asd-in-project "decoy/tests")))
+                  (touch shallow)
+                  (ok (equal (truename shallow) (discover-asd-in-project "DECOY")))))
+           (dolist (link (list local-link loop-link dangling via-file via-dir alias))
+             (ignore-errors (sb-posix:unlink (uiop:native-namestring link))))))))))
+
+(deftest discovery-preserves-order-between-equally-deep-systems
+  (call-with-temp-project-root
+   (lambda (root)
+     (dolist (name '("b/lib.asd" "a/lib.asd" "z/lib.asd"))
+       (let ((file (merge-pathnames name root)))
+         (ensure-directories-exist file)
+         (with-open-file (s file :direction :output) (write-line "; test" s))))
+     (ok (equal (merge-pathnames "a/lib.asd" root) (discover-asd-in-project "lib")))
+     (ok (null (discover-asd-in-project :lib))))))
 
 (deftest normalize-path-for-display-untranslatable-logical-pathname
   (testing "a logical pathname with no matching translation rule returns NIL, not an error"

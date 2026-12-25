@@ -655,6 +655,14 @@ Returns a hash-table with keys:
         (setf (gethash "workers" h) (pool-worker-info)))
       h)))
 
+(defun %check-client-root (dir)
+  (when (broad-root-p dir)
+    (reject-input "Refusing to set project root to ~A — too broad. Check fs-get-project-info. ~
+                   If this is already the active root, no change is needed. Otherwise ~
+                   choose a project directory below it or start the server with ~
+                   MCP_PROJECT_ROOT set to the intended root."
+                  (native-path-namestring dir))))
+
 (defun fs-set-project-root (path)
   "Set the project root to PATH and change the current working directory.
 Returns a hash-table with updated path information:
@@ -677,16 +685,11 @@ Returns a hash-table with updated path information:
               (uiop/pathname:merge-pathnames* requested base))))
     (unless (uiop/filesystem:directory-exists-p temp-root)
       (reject-input "Directory ~A does not exist" path))
-    ;; C2: Reject overly broad roots that would disable the security sandbox.
-    (when (broad-root-p temp-root)
-      (reject-input "Refusing to set project root to ~A — too broad"
-                    (native-path-namestring temp-root)))
+    (%check-client-root temp-root)
     (let ((new-root (truename temp-root)))
       ;; Checked again on what the path resolves to: a link such as
       ;; /proc/self/cwd or ~/link-to-root passes the check above as spelled.
-      (when (broad-root-p new-root)
-        (reject-input "Refusing to set project root to ~A — too broad"
-                      (native-path-namestring new-root)))
+      (%check-client-root new-root)
       ;; Only the calling session's root changes.
       (set-project-root new-root)
       (log-event :info "fs.set-project-root" "previous"
@@ -870,8 +873,9 @@ The file tools and this session's worker use it until the session ends."
   :args ((path :type :string :required t
                :description "Absolute path to the project root directory (a relative one
 resolves against the current root, or the server's working directory when none is set,
-which is rarely what you want). Must exist; /,
-/tmp/ and /home/ are refused as too broad"))
+which is rarely what you want). Choose an existing project directory. The server
+refuses its HOME and all ancestors, plus /, /tmp, /home, /etc, /usr, /var, /root and
+/proc, including aliases, as too broad."))
   :body
   (let ((info (fs-set-project-root path)))
     (result id

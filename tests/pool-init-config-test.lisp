@@ -156,6 +156,28 @@ restore.  A NIL value unsets the variable."
                         (ok (/= (first second) (gethash "id" recovered)))))))
              (cl-mcp/src/pool:shutdown-pool)))))))
 
+(deftest per-worker-init-accepts-configured-home
+  ;; In a container the project may be the entire home directory. The
+  ;; parent sends the configured default to the worker before its hook.
+  (let ((home (uiop:getenvp "HOME")))
+    (if (not (and home (uiop:directory-exists-p home)
+                  (%socket-available-p) (spawn-available-p)))
+        (rove:skip "worker process, socket or home unavailable")
+        (%with-env
+         '(("MCP_WORKER_INIT_MODE" . "per-worker")
+           ("MCP_WORKER_INIT_SYSTEM" . "uiop")
+           ("MCP_WORKER_INIT_ENTRY" . nil)
+           ("MCP_WORKER_INIT_EVAL" . "(defparameter cl-user::*hooked* 42)"))
+         (lambda ()
+           (let ((cl-mcp/src/project-root:*project-root*
+                   (uiop:parse-unix-namestring home :ensure-directory t)))
+             (with-pool ()
+               (let ((worker (%await-ready-worker "init-configured-home"))
+                     (params (make-hash-table :test 'equal)))
+                 (setf (gethash "code" params) "cl-user::*hooked*")
+                 (let ((reply (worker-rpc worker "worker/eval" params)))
+                   (ok (equal "42" (gethash "text" (elt (gethash "content" reply) 0)))))))))))))
+
 (deftest per-worker-init-allows-a-late-dependency-warning
   (if (not (and (%socket-available-p) (spawn-available-p)))
       (rove:skip "worker process or socket unavailable")
