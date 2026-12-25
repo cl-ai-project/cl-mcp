@@ -34,6 +34,13 @@
     (ensure-directories-exist directory)
     directory))
 
+(defun %worker-install-directory ()
+  "Keep the fixture's cl-mcp.asd out of recursive searches of the checkout.
+An unrelated worker could otherwise load the instrumented server without its launcher."
+  (let ((template (merge-pathnames "cl-mcp-install-XXXXXX" (uiop:temporary-directory))))
+    (truename (uiop:parse-native-namestring
+               (sb-posix:mkdtemp (uiop:native-namestring template)) :ensure-directory t))))
+
 (defun %write-text (path text)
   "Write TEXT to PATH, creating its directory first."
   (ensure-directories-exist path)
@@ -366,7 +373,7 @@ machine, so this deletes every ended worker's, as a starting worker would."
                 (subseq output start (min (length output) (+ start 2400)))))))))
 
 (deftest workers-start-from-a-bracketed-install-with-plain-asdf-or-roswell
-  (let* ((root (%scratch-directory "worker-install"))
+  (let* ((root (%worker-install-directory))
          (dir (merge-pathnames (make-pathname :directory '(:relative "[installed] cl-mcp")) root))
          (driver (uiop:native-namestring
                   (asdf:system-relative-pathname
@@ -374,6 +381,8 @@ machine, so this deletes every ended worker's, as a starting worker would."
          (clean (merge-pathnames "clean-sbcl" root)))
     (unwind-protect
          (progn
+           (ok (not (uiop:subpathp root (asdf:system-source-directory :cl-mcp)))
+               "a search of the checkout must not discover the copied cl-mcp.asd")
            (%copy-worker-install dir)
            (%write-text clean
                         (format nil "#!/bin/sh~%[ \"$1\" != --noinform ] || shift~%~
@@ -457,9 +466,15 @@ machine, so this deletes every ended worker's, as a starting worker would."
 (deftest workers-start-together-on-a-cold-bootstrap-cache
   (if (not (spawn-available-p))
       (skip "Cannot spawn workers")
-      (let ((dir (%scratch-directory "bootstrap")))
+      (let ((dir (%worker-install-directory)))
         (unwind-protect
              (let ((launcher (%bootstrap-test-launcher dir)))
+               (testing "the bootstrap probe cannot shadow an ordinary worker"
+                 (ok (not (uiop:subpathp dir (asdf:system-source-directory :cl-mcp))))
+                 (let ((worker (spawn-worker)))
+                   (unwind-protect
+                        (ok (gethash "pong" (worker-rpc worker "worker/ping" nil)))
+                     (kill-worker worker))))
                (testing "two workers share the initially empty worker FASL cache"
                  (%check-concurrent-boot launcher)
                  (ok (probe-file (merge-pathnames "cache/src/worker/server.fasl" dir))))
