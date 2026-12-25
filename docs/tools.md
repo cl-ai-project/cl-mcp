@@ -808,8 +808,13 @@ Output fields:
   With MCP 2025-06-18 or later every successful load includes these fields and
   the summary in `structuredContent`. Clients that prefer it may display JSON.
 - `auto_discovered_asd` (string, when it happened): the system was not known to ASDF, and this
-  `.asd` under the project root was found and registered for it; the text says
-  `Auto-registered …`
+  `.asd` under the project root was found and registered for it. The text says
+  `Auto-registered …`. This fallback, also used by `run-tests`, follows directories and
+  selects regular files only within the resolved project root. A symlink to another
+  tree cannot bring that tree into this search. ASDF's own lookup still runs first,
+  including its search directly in the project directory and configured dependency
+  locations. A definition resolved outside the project by ASDF still carries the
+  external source notice.
 - `compiler_output` (string, on error): the full compiler output. When it exceeds 2048
   characters, the text keeps the first and last 1024 and marks how many characters were
   omitted from the middle, so the file and the diagnostic near the end remain visible.
@@ -975,8 +980,12 @@ Input:
 
 This tool lets an AI agent tell the server where its project is, so that the session's
 relative paths resolve correctly. It sets the session's project root; it does not change the
-server process's working directory (see below). The directory must exist, and a root that is
-too broad (`/`, `/tmp/`, `/home/`, checked both as given and as it resolves) is refused.
+server process's working directory (see below). The directory must exist. The server
+refuses `/`, `/tmp`, `/home`, `/etc`, `/usr`, `/var`, `/root` and `/proc`, as well as its
+own `$HOME` and every ancestor of that directory. It checks paths as given and after
+resolving symbolic links. Choose a specific project such as `$HOME/work/my-app`.
+A refused change leaves the session's previous root in place. The same rules apply to
+`initialize`, which ignores an overly broad client root and completes the handshake.
 
 The root is the **calling session's own**: the parent-side tools (`fs-*`, `lisp-read-file`,
 `lisp-edit-form`, `lisp-patch-form`, `lisp-check-parens`, `clgrep-search`, `project-scaffold`)

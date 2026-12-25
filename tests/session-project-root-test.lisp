@@ -149,6 +149,21 @@ scratch directories %SCRATCH-DIR made."
         (ok (equal (%root-of "tA") (%native a))
             "the session already connected keeps its own root")))))
 
+(deftest overly-broad-client-roots-leave-the-session-root-alone
+  (with-isolated-roots ("tBroad")
+    (let ((project (%scratch-dir "broad"))
+          (params (make-hash-table :test #'equal)))
+      (%tool "tBroad" "fs-set-project-root" "path" (%native project))
+      (let* ((reply (%tool "tBroad" "fs-set-project-root" "path" "/etc"))
+             (message (gethash "message" reply)))
+        (ok (eql -32602 (gethash "code" reply)))
+        (ok (and message (search "too broad" message)))
+        (ok (equal (%root-of "tBroad") (%native project))))
+      (setf (gethash "protocolVersion" params) "2025-06-18"
+            (gethash "rootUri" params) "file:///usr/")
+      (ok (gethash "result" (%call "tBroad" "initialize" params)))
+      (ok (equal (%root-of "tBroad") (%native project))))))
+
 (deftest a-rootless-session-cannot-reach-another-sessions-root
   (testing "a session's root does not move the process's working directory"
     ;; Every session shares one working directory, and a session's root was

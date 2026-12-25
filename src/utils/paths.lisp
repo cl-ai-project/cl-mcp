@@ -43,35 +43,51 @@ server was started with MCP_PROJECT_ROOT. (Server process working directory, ~
 shared by every session and not this session's root: ~A)"
            (or (ignore-errors (namestring (uiop/os:getcwd))) "(unknown)"))))
 
-(defun discover-asd-in-project (system-name)
-  "Search *project-root* for a .asd file matching SYSTEM-NAME.
-For package-inferred subsystems like \"foo/tests\", searches for the
-root system \"foo\" since .asd files are named after the root.
-Returns the pathname of the shallowest match, or NIL if none found.
-Wrapped in IGNORE-ERRORS for filesystem robustness.
+(defun %project-asd-file (dir name root)
+  "Return the regular definition file in DIR if its truename is under ROOT."
+  (let ((file (uiop:truename* (make-pathname :name name :type "asd" :defaults dir))))
+    ;; On SBCL even a dangling symlink can be its own TRUENAME.
+    (and (path-inside-p file root)
+         (ignore-errors
+           (sb-posix:s-isreg (sb-posix:stat-mode (sb-posix:stat (uiop:native-namestring file)))))
+         file)))
 
-Used by load-system and run-tests alike, so a system whose .asd was just
-written under the project root is found by either.  It lives here, below
-both, because the loader and the test runner cannot depend on each other."
-  (when *project-root*
-    (ignore-errors
-     (let* ((root-name (string-downcase
-                        (subseq system-name
-                                0 (or (position #\/ system-name)
-                                      (length system-name)))))
-            (pattern (merge-pathnames
-                      (make-pathname :directory '(:relative :wild-inferiors)
-                                     :name root-name
-                                     :type "asd")
-                      *project-root*))
-            (matches (directory pattern)))
-       (when matches
-         ;; Prefer shallowest path (closest to project root)
-         (first
-          (sort (copy-list matches)
-                (lambda (a b)
-                  (< (length (pathname-directory a))
-                     (length (pathname-directory b)))))))))))
+(defun %prefer-asd-p (file best)
+  "Prefer a shallower definition, breaking ties in DIRECTORY order."
+  (or (null best)
+      (let ((depth (length (pathname-directory file)))
+            (other (length (pathname-directory best))))
+        (or (< depth other)
+            (and (= depth other)
+                 (string< (uiop:native-namestring file) (uiop:native-namestring best)))))))
+
+(defun discover-asd-in-project (system-name)
+  "Find the shallowest regular .asd for SYSTEM-NAME inside the real project root.
+For a subsystem such as \"foo/tests\", look for foo.asd. Return its truename
+or NIL. LOAD-SYSTEM and RUN-TESTS use this only after ASDF lookup fails.
+
+Check a directory before descending into it. A recursive DIRECTORY wildcard
+can follow a link into an unrelated tree. Check the file too, because it
+can itself be a link. Other registered ASDF roots are deliberately irrelevant
+to this fallback."
+  (when (and *project-root* (stringp system-name))
+    (let* ((root (uiop:truename* (uiop:ensure-directory-pathname *project-root*)))
+           (name (string-downcase (subseq system-name 0 (position #\/ system-name))))
+           (seen (make-hash-table :test #'equal))
+           (pending (when root (list root)))
+           (best nil))
+      (loop while pending
+            for dir = (pop pending)
+            unless (gethash dir seen)
+              do (setf (gethash dir seen) t)
+                 (let ((file (%project-asd-file dir name root)))
+                   (when (and file (%prefer-asd-p file best))
+                     (setf best file)))
+                 (dolist (child (ignore-errors (uiop:subdirectories dir)))
+                   (let ((real (uiop:truename* child)))
+                     (when (path-inside-p real root)
+                       (push real pending)))))
+      best)))
 
 (declaim (ftype (function ((or null string pathname) (or null string pathname))
                            boolean)
@@ -423,27 +439,34 @@ sources that the read tools already expose."
                 normalize-path-for-display))
 
 (defparameter *broad-root-deny-list*
-  '("/" "/tmp/" "/home/")
-  "Directory namestrings that are too broad for a project root.
-Checked against both the raw path and its truename to prevent
-symlink bypass (e.g. macOS /tmp -> /private/tmp/).")
+  '("/" "/tmp/" "/home/" "/etc/" "/usr/" "/var/" "/root/" "/proc/")
+  "Directories too broad to be a client-supplied project root.
+Match the directories themselves and aliases, leaving projects below them usable.")
 
 (declaim (ftype (function ((or string pathname)) boolean) broad-root-p))
 
 (defun broad-root-p (dir-path)
-  "Return T when DIR-PATH is too broad to be used as a project root.
-Checks both the raw namestring and the truename-resolved namestring
-against *broad-root-deny-list* to prevent symlink bypass."
-  (let ((raw-str (namestring (uiop/pathname:ensure-directory-pathname dir-path))))
-    (when (member raw-str *broad-root-deny-list* :test #'string=)
-      (return-from broad-root-p t))
-    (let ((resolved (ignore-errors
-                      (namestring
-                       (uiop/pathname:ensure-directory-pathname
-                        (truename dir-path))))))
-      (when (and resolved (member resolved *broad-root-deny-list* :test #'string=))
-        (return-from broad-root-p t)))
-    nil))
+  "Reject system directories, HOME itself and every ancestor of HOME.
+Check both spellings and truenames. HOME can be a link under a different
+parent, and a system directory can itself be a link, e.g. /tmp on macOS."
+  (let* ((dir (uiop:ensure-directory-pathname dir-path))
+         (resolved (uiop:truename* dir))
+         (env (uiop:getenvp "HOME"))
+         (home (and env (uiop:parse-unix-namestring env :ensure-directory t)))
+         (absolute-home (and home (uiop:absolute-pathname-p home) home))
+         (real-home (and absolute-home (uiop:truename* absolute-home))))
+    (flet ((contains-home-p (candidate)
+             (or (path-inside-p absolute-home candidate)
+                 (path-inside-p real-home candidate))))
+      (or (contains-home-p dir)
+          (contains-home-p resolved)
+          (some (lambda (name)
+                  (let ((blocked (pathname name)))
+                    (or (equal dir blocked)
+                        (and resolved
+                             (or (equal resolved blocked)
+                                 (equal resolved (uiop:truename* blocked)))))))
+                *broad-root-deny-list*)))))
 
 (defun native-path-namestring (pathname)
   "Return PATHNAME as a filesystem path string, or NIL for NIL.

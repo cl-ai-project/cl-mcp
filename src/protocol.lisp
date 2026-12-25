@@ -267,11 +267,14 @@ surrogate raw, and 0.7.x a control character too, and neither can be sent."
       (when (and root (stringp root) (plusp (length root)))
         (handler-case
             ;; Parse the client path as a POSIX path so [ and ] stay literal.
-            (let ((root-dir (uiop:parse-unix-namestring root :ensure-directory t)))
-              (when (uiop/filesystem:directory-exists-p root-dir)
-                ;; Resolve symlinks once so later guards use a stable root.
-                (setf root-dir (uiop:ensure-directory-pathname (truename root-dir)))
-                (let ((broad-p (broad-root-p root-dir)))
+            (let ((requested (uiop:parse-unix-namestring root :ensure-directory t)))
+              (when (uiop/filesystem:directory-exists-p requested)
+                ;; Check the client's spelling as well as the stable directory
+                ;; we will store. A HOME alias can have a different parent.
+                (let* ((root-dir (uiop:ensure-directory-pathname (truename requested)))
+                       (broad-p (or (broad-root-p root-dir)
+                                    (and (not (equal requested root-dir))
+                                         (broad-root-p requested)))))
                   (cond
                     ;; Reject overly broad roots (same policy as fs.lisp)
                     ;; Skip root application but continue initialization normally

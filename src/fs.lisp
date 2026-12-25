@@ -870,8 +870,9 @@ The file tools and this session's worker use it until the session ends."
   :args ((path :type :string :required t
                :description "Absolute path to the project root directory (a relative one
 resolves against the current root, or the server's working directory when none is set,
-which is rarely what you want). Must exist; /,
-/tmp/ and /home/ are refused as too broad"))
+which is rarely what you want). Choose an existing project directory. The server
+refuses its HOME and all ancestors, plus /, /tmp, /home, /etc, /usr, /var, /root and
+/proc, including aliases, as too broad."))
   :body
   (let ((info (fs-set-project-root path)))
     (result id
