@@ -348,7 +348,8 @@ PATTERN is a non-empty string that is not valid regex syntax."
   "Return the spelling shared by name_pattern and the collapsed signature.
 A symbol omits its package and retains the escapes needed to name it again.
 In a list, keep whitespace inside escapes, and keep the source printer's
-distinction between an uninterned symbol and a temporary package."
+distinction between an uninterned symbol and a temporary package. For a
+multiline list also return its old one-line spelling for name_pattern."
   (cond
     ;; A literal line break cannot appear in a single-line outline. Retain
     ;; the old flattened display for these names and for string designators.
@@ -370,7 +371,8 @@ distinction between an uninterned symbol and a temporary package."
        ;; another writer's exact (SETF |X Y|) selector. Give the JSON string
        ;; the caller can use as form_name, including the escaped line break.
        (if (or (find #\Newline text) (find #\Return text))
-           (format nil "#<multiline name ~A>" (encode-json-text text))
+           (values (format nil "#<multiline name ~A>" (encode-json-text text))
+                   (%downcase-name (%collapse-whitespace-runs printed)))
            text)))))
 
 (defun %ffi-lisp-name (head name)
@@ -408,11 +410,9 @@ name_pattern finds it (issue #322)."
           (cond
             ((or (and (>= (length n) 3) (string= n "DEF" :end1 3))
                  (and (>= (length n) 7) (string= n "DEFINE-" :end1 7)))
-             (let ((text (%definition-name-text name))
-                   (lisp-name (%ffi-lisp-name head name)))
-               (if (and lisp-name (string/= lisp-name text))
-                   (list text lisp-name)
-                   (list text))))
+             (multiple-value-bind (text flat) (%definition-name-text name)
+               (remove-duplicates (remove nil (list text flat (%ffi-lisp-name head name)))
+                                  :test #'string= :from-end t)))
             ;; Not a COMMON-LISP operator -- (setf *x* ...), (format t ...) are
             ;; calls, not definitions -- nor in-package.
             ((and name (symbolp name) (not (keywordp name))

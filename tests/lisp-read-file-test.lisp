@@ -731,6 +731,16 @@ shapes issue #322 found invisible to name-based reading.")
     (ng (search "(setf |X Y|)" (first lines)))
     (ok (search "(setf |X Y|)" (second lines)))))
 
+(deftest multiline-list-names-keep-existing-search-patterns
+  (with-temp-lisp-file "tests/tmp/read-multiline-list-pattern.lisp"
+      (format nil "(defcontroller (show :doc \"first line~%second line\" :token t) (x) 1003)~%")
+    (lambda (path)
+      (dolist (pattern '("^\\(show" "^\\(show :doc \"first line second line\" :token t\\)$"
+                         "^#<multiline name"))
+        (let ((report (lisp-read-file path :name-pattern pattern)))
+          (ok (= 1 (gethash "name_matches" (gethash "meta" report))) pattern)
+          (ok (search "1003" (gethash "content" report)) pattern))))))
+
 (defun %try-load (system)
   "Attempt to load SYSTEM via Quicklisp or ASDF. Returns T on success, NIL on failure."
   (handler-case
