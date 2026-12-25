@@ -412,8 +412,9 @@ Signals an error if PATH is outside project root."
                (null (handler-case (truename target) (file-error () nil))))
       (reject-input "Path does not exist: ~A" target))
     (or (funcall check target)
-        (reject-input "Path ~A is outside project root ~A and outside the source ~
-                directory of every registered ASDF system"
+        (reject-input "Path ~A is outside project root ~A and the ASDF source directories ~
+                       readable here. For a dependency, call load-system on that system ~
+                       in the same session and agent_id."
                       target base))))
 
 (defun resolve-readable-tree (path)

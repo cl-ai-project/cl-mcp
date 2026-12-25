@@ -29,6 +29,7 @@
   (:import-from #:cl-mcp/src/utils/paths
                 #:ensure-project-root
                 #:allowed-read-path
+                #:%entry-kind #:%link-destination
                 #:canonical-path
                 #:ensure-write-path
                 #:native-path-namestring
@@ -40,8 +41,6 @@
                 #:getenv
                 #:getcwd
                 #:subpathp
-                #:merge-pathnames*
-                #:directory
                 #:directory-exists-p
                 #:absolute-pathname-p)
   (:import-from #:cl-mcp/src/proxy
@@ -93,21 +92,17 @@
   #-(or linux darwin freebsd) sb-posix:o-rdonly
   "Open an ancestor for path lookup without requiring permission to list it.")
 
-(defun fs-project-directory-names (native-path)
-  "List raw names in a physical directory under the project root, including dotfiles.
+(defun %physical-directory-names (path)
+  "List raw entry names in an already authorized physical directory.
 Open each component relative to the preceding directory descriptor without
 following links. Signal FILE-ERROR if the physical path cannot be opened."
-  (ensure-project-root)
-  (let* ((path (ensure-directory-pathname (uiop:parse-native-namestring native-path)))
-         (root (ensure-directory-pathname (truename *project-root*)))
-         (components (pathname-directory path))
+  (let* ((components (pathname-directory path))
          (flags (logior sb-posix:o-directory sb-posix:o-nofollow))
          (search-flags (logior flags +directory-search-open-mode+))
          (read-flags (logior flags sb-posix:o-rdonly))
          (descriptor nil)
          (directory nil))
     (unless (and (eq (first components) :absolute)
-                 (subpathp path root)
                  (every (lambda (part)
                           (and (stringp part)
                                (not (member part '("." "..") :test #'string=))
@@ -145,6 +140,17 @@ following links. Signal FILE-ERROR if the physical path cannot be opened."
                      finally (return names))))
         (cond (directory (sb-posix:closedir directory))
               (descriptor (sb-posix:close descriptor)))))))
+
+(defun fs-project-directory-names (native-path)
+  "List raw names in a physical directory under the project root, including dotfiles.
+Reject linked components and paths outside the project, even when other file
+tools could read them as ASDF sources."
+  (ensure-project-root)
+  (let ((path (ensure-directory-pathname (uiop:parse-native-namestring native-path)))
+        (root (ensure-directory-pathname (truename *project-root*))))
+    (unless (subpathp path root)
+      (error 'file-error :pathname path))
+    (%physical-directory-names path)))
 
 (defun fs-read-source-text (path)
   "Return the whole text of the file PATH, decoded as UTF-8 with every invalid
@@ -567,29 +573,22 @@ repair only if the guard can read the entire file on the next write."
                                  does not parse, so the overwrite guard requires the flag)."
                             path)))))))
 
-(defun %entry-name (path)
-  "Return display name for PATH, trimming trailing slash on directories."
-  (let* ((namestr (file-namestring path))
-         (trimmed (and namestr (string-right-trim "/" namestr))))
-    (if (and trimmed (plusp (length trimmed)))
-        trimmed
-        (let* ((dir (pathname-directory path))
-               (leaf (car (last dir))))
-          (and leaf (string leaf))))))
+(defun %listed-directory-p (native)
+  "Report directories and only those directory links whose targets are readable."
+  (case (%entry-kind native)
+    (:directory t)
+    (:link
+     (multiple-value-bind (target kind) (%link-destination native)
+       (and (eq kind :directory) (allowed-read-path target) t)))))
 
-(defun %should-skip-entry-p (path &key show-hidden)
-  "Return T when PATH should be omitted from a directory listing.
-Build artifacts (fasl and related extensions) are always filtered.
-Dotfiles and other entries matching *HIDDEN-PREFIXES* are filtered
-unless SHOW-HIDDEN is non-nil."
-  (let ((name (%entry-name path)) (type (pathname-type path)))
-    (or (null name)
-        (and (not show-hidden)
-             (some (lambda (pref) (string-prefix-p pref name))
-                   *hidden-prefixes*))
-        (and type
-             (member (string-downcase type) *skip-extensions* :test
-                     #'string=)))))
+(defun %should-skip-entry-p (name directory-p show-hidden)
+  "Filter the local NAME, never the name of a link target."
+  (or (and (not show-hidden)
+           (some (lambda (prefix) (string-prefix-p prefix name)) *hidden-prefixes*))
+      (and (not directory-p)
+           (let ((dot (position #\. name :from-end t)))
+             (and dot (plusp dot)
+                  (member (subseq name (1+ dot)) *skip-extensions* :test #'string-equal))))))
 
 (defun fs-list-directory (path &key show-hidden)
   "List directory entries at PATH respecting read allow-list.
@@ -598,37 +597,28 @@ When SHOW-HIDDEN is nil (default), dotfiles and entries matching
 *HIDDEN-PREFIXES* are omitted. When SHOW-HIDDEN is non-nil, those are
 included, but build artifacts (fasl family) remain filtered so that
 listings stay useful."
-  (let ((pn (allowed-read-path path)))
-    (unless pn (reject-input "Read not permitted for path ~A" path))
+  (let ((pn (fs-resolve-read-path path)))
     (unless (directory-exists-p pn)
       (reject-input "Directory ~A (resolved to ~A) does not exist or is not readable"
                     path (native-path-namestring pn)))
-    ;; SBCL's DIRECTORY can silently return NIL when the directory cannot be
-    ;; opened. Listing names and their types needs both read and search access.
+    ;; Listing names and their types needs both read and search access.
     (handler-case
         (sb-posix:access (uiop:native-namestring pn) (logior sb-posix:r-ok sb-posix:x-ok))
       (sb-posix:syscall-error (e)
         (reject-input "Cannot list directory ~A. ~A" path e)))
-    (let* ((patterns (list #P"*" #P"*.*"))
-           (entries
-            ;; List the link here, never its target's name in another tree.
-            (loop for pat in patterns
-                  append (directory (merge-pathnames* pat pn) :resolve-symlinks nil)))
-           (seen (make-hash-table :test #'equal))
-           (results 'nil))
-      (dolist (p entries)
-        (unless (%should-skip-entry-p p :show-hidden show-hidden)
-          (let ((key (namestring p)))
-            (unless (gethash key seen)
-              (setf (gethash key seen) t)
-              (let ((h (make-hash-table :test #'equal)) (name (%entry-name p)))
-                (setf (gethash "name" h) name
-                      (gethash "type" h)
-                        (if (uiop/pathname:directory-pathname-p p)
-                            "directory"
-                            "file"))
-                (push h results))))))
-      (coerce (nreverse results) 'vector))))
+    ;; DIRECTORY resolves links or silently drops broken ones. Use the
+    ;; directory's own names, including dangling and self-referential links.
+    (let* ((directory (ensure-directory-pathname pn))
+           (prefix (native-path-namestring directory))
+           (names (handler-case (%physical-directory-names directory)
+                    ((or file-error sb-posix:syscall-error) (e)
+                      (reject-input "Cannot list directory ~A. ~A" path e)))))
+      (coerce
+       (loop for name in (sort names #'string<)
+             for directory-p = (%listed-directory-p (concatenate 'string prefix name))
+             unless (%should-skip-entry-p name directory-p show-hidden)
+               collect (make-ht "name" name "type" (if directory-p "directory" "file")))
+       'vector))))
 
 (defun fs-get-project-info ()
   "Return project root and working directory information.

@@ -80,8 +80,10 @@
              (with-pool ()
                (unwind-protect
                     (progn
-                      (denied (read-source))
-                      (denied (%call state "fs-list-directory" "path" directory))
+                      (dolist (denial (list (read-source) (grep)
+                                            (%call state "fs-list-directory" "path" directory)))
+                        (denied denial)
+                        (ok (search "load-system" (%text denial)) (%text denial)))
                       (denied (%call state "lisp-check-parens" "path" source))
                       (ng (find-session-worker *current-session-id*))
                       (ng (gethash "isError"

@@ -698,6 +698,8 @@ This adds read access only. Registering a system in the worker with
 `asdf:load-asd` alone, loading a different system that depends on it or
 running tests does not add its directory. A subsequent load result for that
 system replaces its previous entry even when the spelling changes case.
+If a reload fails, the previous location becomes unreadable through this
+rule until another successful load confirms it.
 Each request uses the sources of its current live worker. Killing, losing
 or replacing that worker ends this access.
 Other sessions and dedicated REPLs keep their own sets of sources.
@@ -968,7 +970,10 @@ server over the same checkout — is not coordinated. The lock is neither a tran
 crash-safety mechanism.
 
 ## `fs-list-directory`
-List entries in a directory (files/directories only, skips hidden and build artifacts).
+List entries using their names in this directory. A symbolic link keeps its
+own name even if the target is missing or the link forms a loop. A link to
+a readable directory is listed as a directory. Other links are listed as
+files. Listing an entry does not grant access to its target.
 
 Input:
 - `path` (string, required): a directory under any source root readable by [`fs-read-file`](#fs-read-file).

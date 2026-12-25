@@ -101,7 +101,8 @@ the read (LIMIT or the cap)."
 Signals an error when PATH is outside the allow-list."
   (let ((pn (allowed-read-path path)))
     (unless pn
-      (reject-input "Read not permitted for path ~A" path))
+      (reject-input "Read not permitted for path ~A. For a dependency, call load-system ~
+                     on that system in the same session and agent_id." path))
     pn))
 
 (defun fs-read-file (path &key offset limit)
