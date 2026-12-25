@@ -204,7 +204,8 @@ a standard readtable) the scan stops there and leaves the character to READ.
 A lone # that does not open a block comment is left in place.
 Returns NIL normally, or an UNTERMINATED-SOURCE condition when input ended
 inside a block comment: that is a delimiter-class failure the caller must
-report, not a successfully skipped comment."
+report, not a successfully skipped comment. For a string stream, a second
+value then identifies the opening #| by its position in the stream."
   (let* ((standard *standard-readtable*)
          (line-comment-p (eq (get-macro-character #\; readtable)
                              (get-macro-character #\; standard)))
@@ -231,7 +232,9 @@ report, not a successfully skipped comment."
                (progn
                  (read-char stream)
                  ;; Nested block comment: track depth until the matching |#.
-                 (let ((depth 1))
+                 (let ((depth 1)
+                       (opener (and (typep stream 'string-stream)
+                                    (- (file-position stream) 2))))
                    (loop for c = (read-char stream nil :eof)
                          until (eq c :eof)
                          do (cond
@@ -244,11 +247,13 @@ report, not a successfully skipped comment."
                                (read-char stream)
                                (incf depth))))
                    (when (plusp depth)
-                     (return (make-condition
-                              'unterminated-source
-                              :stream stream
-                              :message (format nil "Reader error: end of input inside a #| ~
-block comment (~D level~:P still open). Close it with |#." depth))))))
+                     (return
+                       (values (make-condition
+                                'unterminated-source
+                                :stream stream
+                                :message (format nil "Reader error: end of input inside a #| ~
+block comment (~D level~:P still open). Close it with |#." depth))
+                               opener)))))
                (progn (unread-char #\# stream) (return nil))))
           (t (return nil)))))))
 

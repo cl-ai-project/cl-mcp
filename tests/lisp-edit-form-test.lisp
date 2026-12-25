@@ -4340,6 +4340,51 @@ handling and return the file's text afterwards."
       (%check-content-diagnostic path (format nil "; lead~%  #+sbcl")
                                  "feature-expression" "#+"))))
 
+(deftest lisp-edit-form-content-distinguishes-the-eof-keyword
+  (with-temp-file "tests/tmp/edit-form-literal-eof.lisp"
+      (format nil "(defun target () :old)~%")
+    (lambda (path)
+      (let ((literal (ignore-errors
+                       (lisp-edit-form :file-path path :form-type "defun" :form-name "target"
+                                       :operation "replace" :content ":eof" :dry-run t))))
+        (ok (and literal (equal ":eof" (gethash "preview_form" literal)))))
+      (ok (handler-case
+              (progn
+                (lisp-edit-form :file-path path :form-type "defun" :form-name "target"
+                                :operation "replace" :content "(a) :eof" :dry-run t)
+                nil)
+            (cl-mcp/src/lisp-edit-form::multiple-top-level-forms-error () t)
+            (error () nil)))
+      (%check-content-diagnostic path ":eof #?" "reader-error" "#?")
+      (%check-content-diagnostic path "(a) :eof #?" "reader-error" "#?")
+      (%check-content-diagnostic path (format nil "(b) :eof~%; comment~%  #?")
+                                 "reader-error" "#?"))))
+
+(deftest lisp-edit-form-reports-early-custom-reader-positions
+  (let ((name :cl-mcp-test-early-position)
+        (table (copy-readtable nil)))
+    (set-macro-character #\@ (lambda (s c) (declare (ignore s c)) :at) nil table)
+    (named-readtables:register-readtable name table)
+    (unwind-protect
+         (with-temp-file "tests/tmp/edit-form-early-reader-position.lisp"
+             (format nil "(defun target () :old)~%")
+           (lambda (path)
+             (let ((readtable (symbol-name name)))
+               (%check-content-diagnostic path (format nil "; first~%  ) #<")
+                                          "reader-error" ")" :readtable readtable)
+               (%check-content-diagnostic path (format nil "#|ok|#~%  #|open~%  #|nested|#")
+                                          "reader-error" "#|open" :readtable readtable))))
+      (named-readtables:unregister-readtable name))))
+
+(deftest lisp-edit-form-points-to-the-dispatch-not-a-previous-comment
+  (with-temp-file "tests/tmp/edit-form-dispatch-position.lisp"
+      (format nil "(defun target () :old)~%")
+    (lambda (path)
+      (dolist (table '(nil "standard"))
+        (%check-content-diagnostic path "(a) #|x|#) #?" "extra-close" ") #?" :readtable table)
+        (%check-content-diagnostic path "(a) #|x|#," "reader-error" "," :readtable table)
+        (%check-content-diagnostic path "(a) #5?" "reader-error" "#5?" :readtable table)))))
+
 (deftest lisp-edit-form-handler-broken-file-is-tool-error
   (testing "a file that does not parse yields guidance as an isError result"
     (with-temp-file "tests/tmp/edit-form-handler-broken.lisp"

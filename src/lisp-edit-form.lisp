@@ -137,11 +137,21 @@ the CL reader typically just consumed the character it could not read."
          (offset (or (ignore-errors (eclector.base:position-offset condition))
                      (if (typep condition 'end-of-file) 0 -1)))
          (index (min (length text) (+ start (max 0 (+ position offset))))))
-    ;; For an unknown dispatch sub-character, show the # with it.
-    (if (and (> index start) (< index (length text))
-             (char= #\# (char text (1- index))))
-        (1- index)
-        index)))
+    ;; Point at the start of a rejected dispatch such as #5?. Backing up
+    ;; at every # would point into a preceding block comment in #|...|#).
+    ;; SBCL reports the rejected character as the reader error's argument.
+    (when (and (< index (length text))
+               (or (typep condition 'eclector.readtable:unknown-macro-sub-character)
+                   (typep condition 'eclector.reader:sharpsign-invalid)
+                   (and (typep condition 'simple-condition)
+                        (eql (char text index)
+                             (first (simple-condition-format-arguments condition))))))
+      (let ((pos index))
+        (loop while (and (> pos start) (digit-char-p (char text (1- pos))))
+              do (decf pos))
+        (when (and (> pos start) (char= #\# (char text (1- pos))))
+          (setf index (1- pos)))))
+    index))
 
 (defun %content-error-data (condition content)
   "Report a bounded portion of the submitted line around the original error."
@@ -316,6 +326,8 @@ comments near a target form."
          ;; not become a loophole around the ] refusal.
          (nonstandard-rt (%nonstandard-readtable-p readtable-designator))
          (shift (- (length submitted) (length content)))
+         ;; :EOF is valid input, including between two other forms.
+         (eof (list :eof))
          (read-offset nil)
          (trailing-error nil))
     (labels ((read-at (text start)
@@ -327,7 +339,7 @@ comments near a target form."
                  (handler-bind ((error (lambda (e)
                                          (setf read-offset
                                                (ignore-errors (%reader-offset e in text start))))))
-                   (values (source-read in nil :eof) (+ start (file-position in))))))
+                   (values (source-read in nil eof) (+ start (file-position in))))))
              (whitespace-char-p (ch)
                (member ch '(#\Space #\Tab #\Newline #\Return)))
              (comment-only-p (text)
@@ -337,9 +349,9 @@ comments near a target form."
                     (some (lambda (ch) (not (whitespace-char-p ch))) text)
                     (handler-case
                         (multiple-value-bind (form pos)
-                            (source-read-from-string text :eof-error-p nil :eof-value :eof)
+                            (source-read-from-string text :eof-error-p nil :eof-value eof)
                           (declare (ignore pos))
-                          (eq form :eof))
+                          (eq form eof))
                       (error () nil))
                     ;; Require that a `;' or `#|' token is actually present
                     ;; so that mis-balanced junk doesn't accidentally pass.
@@ -358,7 +370,7 @@ comments near a target form."
                                 (return saw-form))
                               (multiple-value-bind (next-form next-pos)
                                   (read-at text cursor)
-                                (when (eq next-form :eof)
+                                (when (eq next-form eof)
                                   (return saw-form))
                                 (setf saw-form t
                                       cursor next-pos)))
@@ -377,10 +389,13 @@ comments near a target form."
                (when (eq (get-macro-character #\) *readtable*)
                          (get-macro-character #\) *standard-readtable*))
                  (with-input-from-string (s text)
-                   (let ((open-comment (%skip-whitespace-and-comments s *readtable*)))
+                   (multiple-value-bind (open-comment opener)
+                       (%skip-whitespace-and-comments s *readtable*)
                      (when open-comment
+                       (setf read-offset opener)
                        (error open-comment))
-                     (when (eql (peek-char nil s nil :eof) #\))
+                     (when (eql (peek-char nil s nil eof) #\))
+                       (setf read-offset (file-position s))
                        (error 'stray-right-parenthesis
                               :stream s
                               :message "Unmatched closing parenthesis character )."))))))
@@ -392,7 +407,7 @@ comments near a target form."
                     (lambda ()
                       (stray-close-check text)
                       (multiple-value-bind (form pos) (read-at text 0)
-                        (when (eq form :eof)
+                        (when (eq form eof)
                           (if (comment-only-p text)
                               (return-from try-parse
                                 (values text nil (%line-comment-at-end-p text 0)))

@@ -55,6 +55,15 @@
       (ok (<= (cst-node-end-line expr) 4))
       (ok (string= "sample" (string-downcase (second (cst-node-value expr))))))))
 
+(deftest skip-comments-locates-an-unclosed-block
+  (let ((text (format nil "#|closed|# ; #| in a line comment~%  #|outer #|inner|#")))
+    (with-input-from-string (in text)
+      (multiple-value-bind (problem opener)
+          (cl-mcp/src/cst:%skip-whitespace-and-comments in (copy-readtable nil))
+        (ok (typep problem 'cl-mcp/src/cst:unterminated-source))
+        (ok (eql (search "#|outer" text) opener))
+        (ok (= (length text) (file-position in)))))))
+
 (deftest cl-reader-pass-records-a-form-behind-a-false-feature-expression
   ;; Issue #316 review: READ consumed a false #+ and its form without a trace,
   ;; so the CL-reader pass returned no node for it and started the next form's
