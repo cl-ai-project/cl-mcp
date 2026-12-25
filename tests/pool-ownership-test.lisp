@@ -256,6 +256,24 @@ registered; take both away afterwards."
         (ok (killed-p ledger standby) "and the crashed standby is ended")
         (ok (not (member standby (getf (pool-snapshot) :all))))))))
 
+(deftest verification-replaces-a-standby-at-capacity
+  (with-fake-pool (ledger :warmup 1 :max-size 1)
+    (run-pending-work ledger)
+    (let* ((standby (first (getf (pool-snapshot) :standby)))
+           (verifier
+             (cl-mcp/src/pool:call-with-verification-worker
+              (lambda (worker)
+                (ok (killed-p ledger standby))
+                (ok (not (eq worker standby)))
+                (ok (eq :verifying (worker-state worker)))
+                (ok (equal (list worker) (getf (pool-snapshot) :all)))
+                (ok (null (getf (pool-snapshot) :standby)))
+                worker))))
+      (ok (killed-p ledger verifier))
+      (run-pending-work ledger)
+      (ok (= 1 (length (getf (pool-snapshot) :standby))))
+      (ok (null (ownership-violations ledger))))))
+
 (deftest a-dead-standby-is-ended-not-dropped
   (ok (null (run-operation-sequence '((:run-work) (:die 0) (:acquire "s0")))))
   (with-fake-pool (ledger :warmup 1)

@@ -2156,7 +2156,9 @@ The report adds the following fields.
   characters each, including late warnings about undefined functions.
 - `image_drift.status` is `"compared"` when a comparison was possible.
   `packages_checked` counts packages whose recorded defining file belongs
-  to the registered ASDF project in the live image. `functions`, `macros`,
+  to the registered ASDF project in the live image. When `repl-eval` has
+  replaced a package's source record, the saved project must define the
+  package for it to be included. `functions`, `macros`,
   `methods`, `exports` and `uses` list names or signatures present there
   and missing immediately after loading the saved system, before tests run.
   This covers functions and generics named in those packages and methods
@@ -2166,7 +2168,9 @@ The report adds the following fields.
   this comparison.
 - `image_drift.systems` lists loaded systems outside the test system's
   declared dependency closure, excluding the worker's startup systems and
-  the Rove reporter loaded by the test runner.
+  the Rove reporter loaded by the test runner. Those systems can satisfy
+  an undeclared dependency even in the fresh worker, so a passing run
+  cannot guarantee a complete `:depends-on` list.
   These are candidates to review. A system loaded for unrelated work can
   appear here. Each list shows at most 20 entries of up to 500 characters,
   with `<field>_omitted` counting further entries.

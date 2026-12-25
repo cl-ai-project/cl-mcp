@@ -20,17 +20,22 @@
   (make-ht "status" "unavailable" "reason" reason))
 
 (defun %project-packages (system)
-  ;; Observe the image, including a package whose defining file has been
-  ;; edited or removed. Reading the files here could intern symbols in it.
-  (let ((owners (registered-source-owners system)))
-    (loop for package in (list-all-packages)
-          for name = (package-name package)
-          when (and name
-                    (some (lambda (source)
-                            (let ((path (definition-source-pathname source)))
-                              (and path (eq :project (gethash (namestring path) owners)))))
-                          (find-definition-sources-by-name (make-symbol name) :package)))
-            collect name)))
+  ;; Re-evaluating DEFPACKAGE replaces SBCL's source record. In that case
+  ;; keep a candidate until the disposable worker can check its provenance.
+  (let ((owners (registered-source-owners system))
+        (names nil)
+        (candidates nil))
+    (dolist (package (list-all-packages))
+      (let ((name (package-name package)))
+        (when name
+          (let ((paths (mapcar #'definition-source-pathname
+                               (find-definition-sources-by-name (make-symbol name) :package))))
+            (cond ((some (lambda (path)
+                           (and path (eq :project (gethash (namestring path) owners))))
+                         paths)
+                   (push name names))
+                  ((member #P"repl-eval" paths :test #'equal) (push name candidates)))))))
+    (values names candidates)))
 
 (defun %name (string)
   ;; Quote literal case, whitespace and colons independently of the current
@@ -42,15 +47,17 @@
     (format nil "~A::~A" (if home (%name (package-name home)) "#")
             (%name (symbol-name symbol)))))
 
+(defun %literal (value)
+  ;; Both method qualifiers and EQL specializers may contain non-symbols.
+  ;; Never invoke a user's printer to identify an opaque object.
+  (typecase value
+    (symbol (%qualified value))
+    ((or character number string) (prin1-to-string value))
+    (t "<object>")))
+
 (defun %specializer (specializer)
   (if (typep specializer 'sb-mop:eql-specializer)
-      (let ((value (sb-mop:eql-specializer-object specializer)))
-        (format nil "(EQL ~A)"
-                (typecase value
-                  (symbol (%qualified value))
-                  ((or character number) (prin1-to-string value))
-                  ;; Never invoke a user's printer to identify an opaque object.
-                  (t "<object>"))))
+      (format nil "(EQL ~A)" (%literal (sb-mop:eql-specializer-object specializer)))
       (let ((name (class-name specializer)))
         (if name (%qualified name) "<anonymous>"))))
 
@@ -60,7 +67,7 @@
             (if (consp name)
                 (format nil "(SETF ~A)" (%qualified (second name)))
                 (%qualified name))
-            (mapcar #'%qualified (method-qualifiers method))
+            (mapcar #'%literal (method-qualifiers method))
             (mapcar #'%specializer (sb-mop:method-specializers method)))))
 
 (defun %signatures (names)
@@ -111,19 +118,44 @@
 
 (defun test-image (system)
   "Snapshot the live project's packages under the load lock, without loading SYSTEM."
-  (let* ((names (%project-packages system))
-         (image (%signatures names)))
-    (setf (gethash "packages" image) (coerce names 'vector)
-          (gethash "systems" image) (coerce (asdf:already-loaded-systems) 'vector)
-          (gethash "source" image) (%source system))
-    image))
+  (multiple-value-bind (names candidates) (%project-packages system)
+    (let ((image (%signatures names))
+          (pending (make-hash-table :test 'equal)))
+      (dolist (name candidates)
+        (setf (gethash name pending) (%signatures (list name))))
+      (setf (gethash "packages" image) (coerce names 'vector)
+            (gethash "candidates" image) pending
+            (gethash "systems" image) (coerce (asdf:already-loaded-systems) 'vector)
+            (gethash "source" image) (%source system))
+      image)))
 
 (defparameter *fields* '("functions" "macros" "methods" "exports" "uses" "systems"))
 
-(defun %only-in-image (live saved)
-  (let ((seen (make-hash-table :test 'equal)))
-    (map nil (lambda (name) (setf (gethash name seen) t)) saved)
-    (sort (remove-if (lambda (name) (gethash name seen)) (coerce live 'list)) #'string<)))
+(defun %live-packages (system image)
+  ;; Accept REPL package definitions only if the saved system defines
+  ;; the same package. Do not count unrelated interactive experiments.
+  (let ((pending (gethash "candidates" image))
+        (names (coerce (gethash "packages" image) 'list))
+        (groups (list image)))
+    (when (and pending (plusp (hash-table-count pending)))
+      (dolist (name (%project-packages system))
+        (let ((group (gethash name pending)))
+          (when group
+            (push name names)
+            (push group groups)))))
+    (values names groups)))
+
+(defun %only-in-image (field groups saved)
+  (let ((seen (make-hash-table :test 'equal))
+        (extra nil))
+    (map nil (lambda (name) (setf (gethash name seen) t)) (gethash field saved))
+    (dolist (group groups)
+      (map nil (lambda (name)
+                 (unless (gethash name seen)
+                   (push name extra)
+                   (setf (gethash name seen) t)))
+           (gethash field group)))
+    (sort extra #'string<)))
 
 (defun compare-test-image (system image bootstrap)
   "Compare IMAGE with this worker immediately after loading SYSTEM, before running tests.
@@ -132,23 +164,23 @@ BOOTSTRAP lists systems the unbound worker started with, outside the user's cont
   (when (and (gethash "source" image)
              (not (equal (%source system) (gethash "source" image))))
     (return-from compare-test-image (unavailable-drift "Different ASDF definitions.")))
-  (let* ((names (gethash "packages" image))
-         (saved (%signatures names))
-         (report (make-ht "status" "compared" "packages_checked" (length names))))
-    (setf (gethash "systems" saved)
-          ;; The test runner loads the quiet reporter on demand. Shared
-          ;; primary names alone do not make a system a dependency.
-          (list* system "rove/reporter/none"
-                 (append bootstrap (%transitive-dependency-names system :max-systems nil))))
-    (dolist (field *fields* report)
-      (let* ((extra (%only-in-image (gethash field image) (gethash field saved)))
-             (count (length extra)))
-        (setf (gethash field report)
-              (map 'vector (lambda (s) (if (> (length s) 500)
-                                           (concatenate 'string (subseq s 0 497) "...") s))
-                   (subseq extra 0 (min 20 count))))
-        (when (> count 20)
-          (setf (gethash (concatenate 'string field "_omitted") report) (- count 20)))))))
+  (multiple-value-bind (names groups) (%live-packages system image)
+    (let ((saved (%signatures names))
+          (report (make-ht "status" "compared" "packages_checked" (length names))))
+      (setf (gethash "systems" saved)
+            ;; The test runner loads the quiet reporter on demand. Shared
+            ;; primary names alone do not make a system a dependency.
+            (list* system "rove/reporter/none"
+                   (append bootstrap (%transitive-dependency-names system :max-systems nil))))
+      (dolist (field *fields* report)
+        (let* ((extra (%only-in-image field groups saved))
+               (count (length extra)))
+          (setf (gethash field report)
+                (map 'vector (lambda (s) (if (> (length s) 500)
+                                             (concatenate 'string (subseq s 0 497) "...") s))
+                     (subseq extra 0 (min 20 count))))
+          (when (> count 20)
+            (setf (gethash (concatenate 'string field "_omitted") report) (- count 20))))))))
 
 (defun write-drift (stream report)
   "Write the bounded comparison to STREAM for clients showing only text."
