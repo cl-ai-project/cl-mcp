@@ -1022,9 +1022,14 @@ would otherwise give a blank result. Use `collapsed=false` for the raw text.
 
 If a Lisp source file starts with `#!`, the structural readers, `lisp-check-parens`,
 `lisp-edit-form` and `lisp-patch-form` skip the interpreter line. This works for
-Roswell `.ros` scripts and `.lisp` scripts run with `sbcl --script`. Edits preserve
-the line, and locations count from the beginning of the original file.
+Roswell `.ros` scripts and `.lisp` scripts run with `sbcl --script`. Structural
+edits keep the interpreter line, including its original line ending, even when
+normalizing blank lines. Locations count from the beginning of the original file.
 A later `#!` is read normally, even at the start of a nonzero-offset window.
+
+Use the structural tools to change a definition in a `.ros` script. The whole-file
+overwrite guard in [`fs-write-file`](#fs-write-file) applies to `.lisp` and `.asd`
+files. It does not protect a `.ros` script from being replaced in full.
 
 Inputs:
 - `path` (string, required): absolute path or project-relative.

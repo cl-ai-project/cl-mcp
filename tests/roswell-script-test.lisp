@@ -85,6 +85,30 @@ exec ros -Q -- $0 \"$@\"
                        :old-text "42" :new-text "99" :readtable :standard)
       (ok (equal (format nil "~A(defun hello () 99)~A" header crlf) (fs-read-file path))))))
 
+(deftest script-edits-keep-the-interpreter-line-verbatim
+  ;; Do not replace the first LF with the body's dominant CRLF. On Linux
+  ;; that would put a carriage return in the name of the interpreter.
+  (let ((lf (string #\Newline)) (crlf (format nil "~C~%" #\Return)))
+    (dolist (eol (list lf crlf))
+      (let* ((body-eol (if (equal eol lf) crlf lf))
+             (header (if (equal eol lf)
+                         (concatenate 'string "#!/bin/sh" lf)
+                         (format nil "#!/bin/sh ~C~A" #\Tab crlf)))
+             (body (format nil "(defun main ()~A  1)~A" body-eol body-eol))
+             (source (concatenate 'string header body)))
+        (dolist (normalize '(nil t))
+          (dolist (operation '("delete" "replace" "insert_before" "insert_after"))
+            (with-script (path "ros" source)
+              (lisp-edit-form :file-path path :form-type "defun" :form-name "main"
+                              :operation operation :normalize-blank-lines normalize
+                              :content (cond ((equal operation "delete") nil)
+                                             ((equal operation "replace") "(defun main () 2)")
+                                             (t "(defun extra () 3)")))
+              (let ((updated (fs-read-file path)))
+                (if (equal operation "delete")
+                    (ok (equal header updated))
+                    (ok (uiop:string-prefix-p header updated)))))))))))
+
 (deftest only-the-first-script-line-is-skipped
   (ok (gethash "ok" (lisp-check-parens :code "#!/bin/sh (")))
   (dolist (text (list " #!/bin/sh" (format nil "#!/bin/sh~%#!/bin/sh")))
