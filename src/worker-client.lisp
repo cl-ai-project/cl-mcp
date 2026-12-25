@@ -16,8 +16,10 @@
   (:import-from #:bordeaux-threads
                 #:make-lock #:with-lock-held)
   (:import-from #:cl-mcp/src/project-root #:*project-root*)
+  (:import-from #:cl-mcp/src/utils/paths #:worker-asd-directory)
   (:import-from #:cl-mcp/src/log #:log-event #:*log-stream* #:*log-lock*)
   (:import-from #:usocket)
+  (:import-from #:yason)
   (:import-from #:cl-ppcre #:scan #:regex-replace-all)
   (:import-from #:cl-mcp/src/utils/random #:generate-random-hex-string)
   (:import-from #:cl-mcp/src/utils/nesting #:json-too-deep-p #:+max-json-nesting+)
@@ -42,6 +44,7 @@
            #:worker-pid
            #:worker-state
            #:worker-session-id
+           #:worker-source-directories
            #:worker-init-state #:worker-init-error
            #:worker-id
            #:worker-leaked-threads
@@ -169,6 +172,8 @@ and the cancellation stands."))
 The pool lock protects INIT-STATE and INIT-ERROR. INIT-STATE is NIL until the
 per-worker hook starts, then :INITIALIZING until it reaches :RUNNING or :FAILED.
 INIT-ERROR holds the failure message in :FAILED state and is NIL otherwise.
+LOADED-SOURCES maps canonical system names to physical ASDF directories for
+successful external loads. It is synchronized and local to this worker.
 DIAGNOSTIC-LOCK protects DIAGNOSTIC, STARTUP-STDERR and STDERR-LINES.
 STARTUP-STDERR holds the start of a failure until authentication succeeds.
 STDERR-OWNER identifies the session whose worker produced STDERR-LINES.
@@ -187,6 +192,8 @@ units, or NIL while an exchange is in progress. It is for diagnostics only."
   (swank-port nil)
   (pid nil)
   (session-id nil)
+  ;; This process's explicit loads only. Never transfer them on replacement.
+  (loaded-sources (make-hash-table :test 'equal :synchronized t) :read-only t)
   ;; Parent-side per-worker readiness, protected by the pool lock.
   (init-state nil)
   (init-error nil)
@@ -219,6 +226,9 @@ units, or NIL while an exchange is in progress. It is for diagnostics only."
   (last-crash-reason nil)
   (last-exit-status nil)
   (last-exit-code nil))
+
+(setf (documentation 'worker-loaded-sources 'function)
+      "Return the worker's synchronized map of loaded system names to external source directories.")
 
 (setf (documentation 'worker-idle-since 'function)
       "Return the internal real time when WORKER became idle, or NIL during an RPC.")
@@ -1267,6 +1277,34 @@ worker, which can take as long as that request's own deadline allows."
             (when (and deadline (>= (get-internal-real-time) deadline))
               (error 'rpc-not-sent :worker worker :reason :busy)))))))
 
+(defun %record-load-source (worker params reply)
+  "Consume a worker's private ASDF source snapshot before publishing REPLY.
+Replace the previous decision for this system, including on a failed reload.
+Never search ASDF or evaluate the worker's system definition in this process."
+  (let ((requested (and (hash-table-p params) (gethash "system" params)))
+        (registered (and (hash-table-p reply) (gethash "_registered_source_directory" reply))))
+    (when (hash-table-p reply)
+      (remhash "_registered_source_directory" reply))
+    (when (stringp requested)
+      ;; Match LOAD-SYSTEM's canonical name for grants and revocations alike.
+      (let* ((name (string-downcase requested))
+             (sources (worker-loaded-sources worker))
+             (root (and registered
+                        (member (gethash "isError" reply) '(nil yason:false))
+                        (equal name (gethash "system" reply))
+                        (equal "loaded" (gethash "status" reply))
+                        (equal "external" (gethash "asd_location" reply))
+                        (worker-asd-directory (gethash "resolved_asd" reply) registered))))
+        (if root
+            (setf (gethash name sources) root)
+            (remhash name sources))))))
+
+(defun worker-source-directories (worker)
+  "Return a snapshot of WORKER's external sources without waiting for its RPC stream."
+  (let ((sources (worker-loaded-sources worker)))
+    (sb-ext:with-locked-hash-table (sources)
+      (loop for root being the hash-values of sources collect root))))
+
 (defun worker-rpc (worker method params &key timeout preserve-json-types
                                              before-encode before-send after-receive
                                              lock-timeout while-waiting)
@@ -1399,6 +1437,10 @@ without marking the worker as crashed."
       (when (and after-receive (not (eq :publish (funcall after-receive))))
         (error 'rpc-answer-withdrawn :worker worker))
       (when answered-error (error answered-error))
+      ;; Only a published reply to this exact request can confer access.
+      ;; Record it in RPC order, on this worker, without taking the pool lock.
+      (when (equal method "worker/load-system")
+        (%record-load-source worker params result))
       result))
    :timeout lock-timeout
    :while-waiting while-waiting))

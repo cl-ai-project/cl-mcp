@@ -684,6 +684,26 @@ check the project root and ASDF source registry before continuing. A nested proj
 can lose to an already registered copy. Clearing FASLs does not change this choice.
 Check the path again in the test report because the runner reloads the system.
 
+To inspect an external dependency in pooled mode, call `load-system` on that
+dependency. After a successful load, `lisp-read-file`, `fs-read-file` and
+`clgrep-search` can use the directory containing its physical `resolved_asd`.
+For example, if the reported file is `/opt/lib/example/example.asd`, search
+`/opt/lib/example/` using the same session and `agent_id`. The server checks
+that this physical directory matches the worker's registered
+`asdf:system-source-directory` and contains the reported regular `.asd`.
+Broad directories are refused. A component's `:pathname` outside this tree
+grants no further access. The server does not load the system definition.
+
+This adds read access only. Registering a system in the worker with
+`asdf:load-asd` alone, loading a different system that depends on it or
+running tests does not add its directory. A subsequent load result for that
+system replaces its previous entry even when the spelling changes case.
+If a reload fails, the previous location becomes unreadable through this
+rule until another successful load confirms it.
+Each request uses the sources of its current live worker. Killing, losing
+or replacing that worker ends this access.
+Other sessions and dedicated REPLs keep their own sets of sources.
+
 Input:
 - `system` (string, required): ASDF system name (e.g., `"cl-mcp"`, `"my-project/tests"`)
 - `force` (boolean, default `true`): clear loaded state before loading to pick up file changes
@@ -852,10 +872,13 @@ Example JSON-RPC request:
 ```
 
 ## `fs-read-file`
-Read text from an allow‑listed path.
+Read text from the project, a registered ASDF source tree or an external
+source directory loaded in this session's live worker (see [`load-system`](#load-system)).
+These same roots apply to `lisp-read-file` and `lisp-check-parens`. Symbolic links
+are checked by the real location of their targets.
 
 Input:
-- `path` (string, required): project‑relative or absolute inside a registered ASDF system's source tree
+- `path` (string, required): a project-relative or absolute path under a readable root
 - `offset` (integer, optional, non-negative): 0-based position to start at, in **characters**
 - `limit` (integer, optional, non-negative): how many characters to return, at most 1048576;
   omitted, the read goes to the end, up to that cap
@@ -947,10 +970,13 @@ server over the same checkout — is not coordinated. The lock is neither a tran
 crash-safety mechanism.
 
 ## `fs-list-directory`
-List entries in a directory (files/directories only, skips hidden and build artifacts).
+List entries using their names in this directory. A symbolic link keeps its
+own name even if the target is missing or the link forms a loop. A link to
+a readable directory is listed as a directory. Other links are listed as
+files. Listing an entry does not grant access to its target.
 
 Input:
-- `path` (string, required): project root or an ASDF system source dir.
+- `path` (string, required): a directory under any source root readable by [`fs-read-file`](#fs-read-file).
 - `show_hidden` (boolean, default `false`): also list entries starting with `.`, `.git`,
   `.hg`, `.svn`, `.cache` or `.fasl`. Compiled files (`fasl`, `ufasl`, `x86f`, `cfasl`) are
   left out either way
@@ -1153,7 +1179,7 @@ Output fields:
 Check balanced parentheses/brackets in a file slice or provided code; returns the first mismatch position.
 
 Input:
-- `path` (string, optional): absolute path inside the project or registered ASDF system (mutually exclusive with `code`)
+- `path` (string, optional): a path readable by `fs-read-file` (mutually exclusive with `code`)
 - `code` (string, optional): raw code string (mutually exclusive with `path`; exactly one of
   the two is required)
 - `offset` / `limit` (integer, optional): window when reading from `path`, in characters
@@ -1715,9 +1741,8 @@ Input:
 - `pattern` (string, required): a CL-PPCRE regular expression, matched line by line. An empty
   or blank pattern is an error, as is one that does not compile.
 - `path` (string, optional): the search root — a directory or a single file. Omitted, it is the
-  project root; a relative path resolves against the project root; an absolute path is
-  accepted inside the project root or inside the source directory of a registered ASDF system,
-  so a dependency's sources can be searched too.
+  project root. A relative path resolves against the project root. An absolute path can also
+  name a dependency's source under the same rules as [`fs-read-file`](#fs-read-file).
 - `recursive` (boolean, default `true`): descend into subdirectories.
 - `case_insensitive` (boolean, default `false`).
 - `form_types` (array of strings, optional): keep only hits whose top-level form has one of
@@ -1748,7 +1773,7 @@ Input:
 
 The search reads regular `.lisp`, `.asd` and `.ros` files and skips FIFOs and devices.
 It follows symbolic links to files and directories only when the resolved target is
-under the project root or a registered ASDF system's source directory. The search
+under one of the readable roots, including this worker's loaded sources. The search
 determines those roots once per request. It drops hits outside top-level forms,
 such as comments between definitions.
 

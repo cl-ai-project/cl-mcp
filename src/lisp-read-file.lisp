@@ -1250,8 +1250,9 @@ A file that does not parse cannot be collapsed: the error names the broken
 form, the likely fix and the recovery path (the same diagnosis lisp-check-parens
 and lisp-edit-form give). Raw mode still works on such a file."
   :args ((path :type :string :required t
-               :description "Path to read; absolute inside project or registered ASDF system,
-or relative to project root")
+               :description "Project-relative path, or an absolute path under the project,
+a registered ASDF source tree or a dependency loaded with load-system in
+this session's live worker")
          (collapsed :type :boolean :default t
                     :description "When true (default) collapse Lisp definitions to signatures")
          (name_pattern :type :string

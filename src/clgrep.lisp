@@ -79,9 +79,9 @@ A search of a whole project normally takes well under a second.")
 Arguments:
   PATTERN          - cl-ppcre regular expression pattern (required)
   PATH             - Search root directory (optional, defaults to project root).
-                     Relative paths are merged with the project root; absolute
-                     paths are accepted when inside the project root or inside
-                     the source directory of a registered ASDF system
+                     Relative paths resolve against the project root. Search the
+                     project, registered ASDF sources and dependencies loaded
+                     with load-system in the current session worker.
   RECURSIVE        - Search subdirectories recursively (default: T)
   CASE-INSENSITIVE - Case-insensitive matching (default: NIL)
   FORM-TYPES       - Filter by form types, e.g., '(\"defun\" \"defmethod\") (optional)
@@ -290,8 +290,8 @@ A file that does not parse (a form left open to the end of the file) is still
 searched: matches inside the unclosed form are listed one per line, attributed
 to that form, and a NOTE names the file and the line where it opens.
 
-Links are followed only under the project root or a registered system's source
-directory. Matches name the resolved target. 'skipped_paths' counts refused paths.
+Links are followed only under readable source roots. Matches name the resolved
+target. 'skipped_paths' counts refused paths.
 Invalid UTF-8 is searched with replacement characters.
 
 Each match's 'file' is relative to the project root -- not to 'path' -- so a
@@ -313,9 +313,9 @@ Recommended workflow:
          (path :type :string
                :description "Search root, a directory or a single file (optional, defaults to
 project root).
-Relative paths resolve against the project root. An absolute path is accepted when it is
-inside the project root or inside the source directory of a registered ASDF system, so a
-dependency's sources can be searched the same way lisp-read-file can read them.")
+Relative paths resolve against the project root. Search the project, registered
+ASDF source trees and dependencies loaded with load-system in this session's
+live worker. The read rules are the same as for lisp-read-file.")
          (recursive :type :boolean :default t
                     :description "Search subdirectories recursively (default: true)")
          (case-insensitive :type :boolean :json-name "case_insensitive"

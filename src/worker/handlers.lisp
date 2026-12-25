@@ -51,6 +51,7 @@
                 #:coerce-timeout-seconds)
   (:import-from #:cl-mcp/src/utils/paths
                 #:broad-root-p
+                #:registered-source-namestring
                 #:native-path-namestring)
   (:import-from #:cl-mcp/src/tools/helpers
                 #:make-ht
@@ -190,6 +191,7 @@ it gives up and kills the worker."
     (when (and raw-timeout (null timeout-seconds))
       (error "timeout_seconds must be a positive number"))
     (let* ((budget (or timeout-seconds 120))
+           (registered-source nil)
            (ht (let ((*system-load-lock-wrapper*
                        (lambda (thunk)
                          ;; Bound inside the lambda, not around it: this runs
@@ -204,12 +206,19 @@ it gives up and kills the worker."
                        ;; accepts fractions, and a fixed second inverts the
                        ;; ordering for anything under two.
                        (let ((*asdf-load-lock-timeout* (* budget 9/10)))
-                           (with-asdf-load-lock (funcall thunk))))))
+                           (with-asdf-load-lock
+                             (multiple-value-prog1 (funcall thunk)
+                               (setf registered-source
+                                     (registered-source-namestring system))))))))
                  (load-system system
                               :force force
                               :clear-fasls clear-fasls
                               :dependency-warnings (gethash "dependency_warnings" params)
                               :timeout-seconds budget))))
+      ;; Private worker metadata. The parent consumes it before publication.
+      (when (and registered-source (equal "external" (gethash "asd_location" ht))
+                 (equal "loaded" (gethash "status" ht)))
+        (setf (gethash "_registered_source_directory" ht) registered-source))
       (let ((profile (gethash "_coalton_profile" params)))
         (when (and (hash-table-p profile) (equal (gethash "status" ht) "loaded"))
           (handler-case

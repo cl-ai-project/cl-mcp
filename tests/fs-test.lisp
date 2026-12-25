@@ -255,6 +255,37 @@
         (ok core)
         (ok (string= "file" (gethash "type" core)))))))
 
+(deftest fs-list-directory-keeps-local-link-names
+  (uiop:with-temporary-file (:pathname marker)
+    (let ((root (merge-pathnames (format nil "~A-links/" (pathname-name marker))
+                                 (uiop:temporary-directory)))
+          (links (list '("dangling.lisp" "missing") '("loop.lisp" "loop.lisp")
+                       (list "alias.lisp" (native-namestring marker))
+                       '("here" ".") '("outside" "..") '("x?.lisp" "missing")
+                       '(".hidden" "missing") '("skip.fasl" "missing"))))
+      (when (probe-file root) (error "Fixture directory already exists: ~A" root))
+      (let ((cl-mcp/src/project-root:*project-root* (truename (ensure-directories-exist root))))
+        (flet ((native (link) (concatenate 'string (native-namestring root) (first link))))
+          (unwind-protect
+               (progn
+                 (dolist (link links)
+                   (sb-posix:symlink (second link) (native link)))
+                 (dolist (show-hidden '(nil t))
+                   (let ((entries (fs-list-directory "." :show-hidden show-hidden)))
+                     (flet ((entry (name)
+                              (find name entries :key (lambda (e) (gethash "name" e))
+                                                 :test #'equal)))
+                       (dolist (name '("dangling.lisp" "loop.lisp" "alias.lisp" "x?.lisp"))
+                         (ok (entry name) name))
+                       (ok (equal "directory" (gethash "type" (entry "here"))))
+                       (ok (equal "file" (gethash "type" (entry "outside"))))
+                       (ng (entry (file-namestring marker)))
+                       (ng (entry "skip.fasl"))
+                       (ok (eq show-hidden (not (null (entry ".hidden")))))
+                       (ok (= (if show-hidden 7 6) (length entries)))))))
+            (dolist (link links) (ignore-errors (sb-posix:unlink (native link))))
+            (uiop:delete-empty-directory root)))))))
+
 (deftest fs-read-file-respects-limit-and-offset
   (testing "limit and offset trim content"
     (with-test-project-root
