@@ -17,6 +17,7 @@
                 #:format-inspect-elements)
   (:import-from #:cl-mcp/src/utils/sanitize
                 #:sanitize-for-json)
+  (:import-from #:cl-mcp/src/utils/deadline #:elapsed-milliseconds)
   (:import-from #:cl-mcp/src/utils/paths
                 #:normalize-path-for-display)
   (:import-from #:alexandria
@@ -358,6 +359,7 @@ Writes nothing when ERROR-CONTEXT records no stack (a reader error)."
 (defun build-eval-response
     (printed raw-value stdout stderr error-context
      &key (retain-result t)
+          evaluation-start
           include-result-preview
           (preview-max-depth 1)
           (preview-max-elements 8)
@@ -376,6 +378,10 @@ under it.
 With RETAIN-RESULT false, omit the result handle and skip the entire preview
 so nested objects never enter the registry. Error diagnostics are independent.
 
+EVALUATION-START is an optional internal clock reading just before REPL-EVAL.
+Report the time spent in the evaluator before building any result preview.
+The queue wait is zero locally. The proxy records the actual wait for a worker.
+
 TIMED-OUT, repl-eval's sixth value, marks the response an error whose
 execution_status is \"execution-unknown\"."
   ;; Classify before clipping the text or projecting the diagnostic. Neither
@@ -389,6 +395,9 @@ execution_status is \"execution-unknown\"."
                       "structuredContent" (make-ht "outcome" outcome)))
          (object-id nil)
          (effective-limit (or max-output-length *default-max-output-length*)))
+    (when evaluation-start
+      (setf (gethash "evaluation_ms" ht) (elapsed-milliseconds evaluation-start)
+            (gethash "queue_wait_ms" ht) 0))
     ;; Determine object-id (needed for text enrichment below)
     (when (and retain-result (null error-context) (inspectable-p raw-value))
       (if include-result-preview

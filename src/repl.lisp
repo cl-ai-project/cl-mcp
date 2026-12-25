@@ -39,7 +39,8 @@ The proxy can also answer without an evaluator result, e.g. after a worker exit.
                       (gethash "text" (elt content 0))
                       (format nil "~{~A~^~%~}" (map 'list (lambda (item) (gethash "text" item))
                                                      content))))
-            (dolist (key '("execution_status" "result_object_id"))
+            (dolist (key '("execution_status" "result_object_id"
+                           "queue_wait_ms" "queue_timed_out" "evaluation_ms"))
               (when (gethash key report)
                 (setf (gethash key data) (gethash key report))))
             (setf (gethash "structuredContent" report) data))
@@ -55,6 +56,14 @@ The proxy can also answer without an evaluator result, e.g. after a worker exit.
       (when (and value (minusp value))
         (error 'arg-validation-error :arg-name name
                :message (format nil "~A must be a non-negative integer" name))))))
+
+(defun %eval-worker-params (params retain-result queue-timeout-seconds)
+  "Add only explicit overrides to PARAMS so default requests still fit the same line limit."
+  (unless retain-result
+    (setf (gethash "retain_result" params) (json-bool nil)))
+  (when queue-timeout-seconds
+    (setf (gethash "queue_timeout_seconds" params) queue-timeout-seconds))
+  params)
 
 (define-tool "repl-eval" :description
  "Evaluate Common Lisp forms and return the last value as printed text.
@@ -135,6 +144,9 @@ read in the original package. Use separate repl-eval calls or specify the
 default to 10)")
   (timeout-seconds :type :number :positive t :description
    "Seconds to wait before timing out evaluation; positive (default: 300)")
+  (queue-timeout-seconds :type :number :positive t :description
+   "Seconds to wait for the assigned REPL, independent of evaluation (positive, capped at
+86400). Reports queue_wait_ms and, when evaluated, evaluation_ms. Defaults to the RPC budget.")
   (max-output-length :type :integer :json-name "max_output_length" :description
    "Maximum characters for printed result/stdout/stderr; non-negative, and 0 suppresses output
 (default: 50000)")
@@ -166,36 +178,39 @@ default to 10)")
    (%validate-eval-limits args)
    (%publish-eval-outcome
     (with-proxy-dispatch (id "worker/eval"
-                            (make-ht "code" code
-                                     "package" package
-                                     "print_level" print-level
-                                     "print_length" print-length
-                                     "timeout_seconds" timeout-seconds
-                                     "max_output_length" max-output-length
-                                     "safe_read" safe-read
-                                     "retain_result" (json-bool retain-result)
-                                     "include_result_preview" include-result-preview
-                                     "preview_max_depth" preview-max-depth
-                                     "preview_max_elements" preview-max-elements
-                                     "locals_preview_frames" locals-preview-frames
-                                     "locals_preview_max_depth" locals-preview-max-depth
-                                     "locals_preview_max_elements" locals-preview-max-elements
-                                     "locals_preview_skip_internal" locals-preview-skip-internal))
-      (multiple-value-bind (printed raw-value stdout stderr error-context timed-out)
-          (repl-eval code :package (or package *package*) :print-level print-level
-           :print-length print-length
-           :timeout-seconds (or timeout-seconds 300)
-           :max-output-length max-output-length :safe-read safe-read
-           :locals-preview-frames locals-preview-frames :locals-preview-max-depth
-           locals-preview-max-depth :locals-preview-max-elements
-           locals-preview-max-elements :locals-preview-skip-internal
-           locals-preview-skip-internal)
-        (result id
-                (build-eval-response printed raw-value stdout stderr error-context
-                                     :retain-result retain-result
-                                     :include-result-preview include-result-preview
-                                     :preview-max-depth (or preview-max-depth 1)
-                                     :preview-max-elements (or preview-max-elements 8)
-                                     :max-output-length max-output-length
-                                     :timed-out timed-out))))
+                            (%eval-worker-params
+                             (make-ht "code" code
+                                      "package" package
+                                      "print_level" print-level
+                                      "print_length" print-length
+                                      "timeout_seconds" timeout-seconds
+                                      "max_output_length" max-output-length
+                                      "safe_read" safe-read
+                                      "include_result_preview" include-result-preview
+                                      "preview_max_depth" preview-max-depth
+                                      "preview_max_elements" preview-max-elements
+                                      "locals_preview_frames" locals-preview-frames
+                                      "locals_preview_max_depth" locals-preview-max-depth
+                                      "locals_preview_max_elements" locals-preview-max-elements
+                                      "locals_preview_skip_internal" locals-preview-skip-internal)
+                             retain-result queue-timeout-seconds))
+      (let ((start (when queue-timeout-seconds (get-internal-real-time))))
+        (multiple-value-bind (printed raw-value stdout stderr error-context timed-out)
+            (repl-eval code :package (or package *package*) :print-level print-level
+             :print-length print-length
+             :timeout-seconds (or timeout-seconds 300)
+             :max-output-length max-output-length :safe-read safe-read
+             :locals-preview-frames locals-preview-frames :locals-preview-max-depth
+             locals-preview-max-depth :locals-preview-max-elements
+             locals-preview-max-elements :locals-preview-skip-internal
+             locals-preview-skip-internal)
+          (result id
+                  (build-eval-response printed raw-value stdout stderr error-context
+                                       :evaluation-start start
+                                       :retain-result retain-result
+                                       :include-result-preview include-result-preview
+                                       :preview-max-depth (or preview-max-depth 1)
+                                       :preview-max-elements (or preview-max-elements 8)
+                                       :max-output-length max-output-length
+                                       :timed-out timed-out)))))
     (protocol-version state))))

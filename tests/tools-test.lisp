@@ -1878,6 +1878,82 @@
         (check-tool-refusal version "repl-eval" (make-ht "code" "17" "timeout_seconds" 0)
                             "timeout_seconds")))))
 
+(deftest repl-eval-has-an-optional-positive-queue-timeout
+  (let* ((tools (nth-value 2 (%tools-list)))
+         (schema (gethash "inputSchema" (%find-tool-descriptor tools "repl-eval")))
+         (name "queue_timeout_seconds")
+         (property (gethash name (gethash "properties" schema))))
+    (ok (not (find name (gethash "required" schema) :test #'equal)))
+    (ok (and property (equal "number" (gethash "type" property))))
+    (ok (and property (eql 0 (gethash "exclusiveMinimum" property))))
+    (let ((cl-mcp/src/state:*current-session-id* nil))
+      (dolist (*use-worker-pool* '(nil t))
+        (dolist (version '("2025-06-18" "2025-11-25"))
+          (dolist (value '(-1 0 "0.1" nil yason:false t))
+            (check-tool-refusal version "repl-eval" (make-ht "code" "17" name value)
+                                name)))))))
+
+(deftest repl-eval-reports-an-inline-queue-wait-only-on-request
+  (let ((state (cl-mcp/src/protocol:make-state)))
+    (dolist (version '("2025-03-26" "2025-11-25"))
+      (setf (cl-mcp/src/state:protocol-version state) version)
+      (dolist (timed '(nil t))
+        (let* ((args (make-ht "code" "17"))
+               (request (make-ht "jsonrpc" "2.0" "id" 32 "method" "tools/call"
+                                 "params" (make-ht "name" "repl-eval" "arguments" args))))
+          (when timed
+            (setf (gethash "queue_timeout_seconds" args) 0.025d0))
+          (let* ((line (with-output-to-string (out) (encode request out)))
+                 (reply (parse (%pjl line state)))
+                 (result (gethash "result" reply))
+                 (data (and result (gethash "structuredContent" result))))
+            (ok (equal "17" (%tool-call-message reply)))
+            (ok (eq (null data) (equal version "2025-03-26")))
+            (dolist (row (remove nil (list result data)))
+              (ok (not (nth-value 1 (gethash "queue_timed_out" row))))
+              (if timed
+                  (progn
+                    (ok (eql 0 (gethash "queue_wait_ms" row)))
+                    (ok (typep (gethash "evaluation_ms" row) '(integer 0 *))))
+                  (dolist (key '("queue_wait_ms" "evaluation_ms"))
+                    (ok (not (nth-value 1 (gethash key row)))))))))))))
+
+(deftest repl-eval-preserves-the-worker-envelope-and-separates-budgets
+  ;; A default call that just fit the worker's line limit must still fit.
+  (cl-mcp/src/proxy::%ensure-cached-bindings)
+  (let* ((*use-worker-pool* t)
+         (cl-mcp/src/state:*current-session-id* "eval-budgets")
+         (cl-mcp/src/proxy::*proxy-rpc-buffer* 30)
+         (state (cl-mcp/src/protocol:make-state))
+         (sent nil)
+         (cl-mcp/src/proxy::%cached-get-or-assign% (constantly :worker))
+         (cl-mcp/src/proxy::%cached-worker-rpc%
+           (lambda (worker method params &key timeout lock-timeout &allow-other-keys)
+             (declare (ignore worker method))
+             (setf sent (list params timeout lock-timeout))
+             (make-ht "content" (vector (make-ht "type" "text" "text" "17"))))))
+    (declare (ignorable cl-mcp/src/proxy::%cached-get-or-assign%
+                        cl-mcp/src/proxy::%cached-worker-rpc%))
+    (flet ((call (&rest options)
+             (let* ((args (apply #'make-ht "code" "17" "timeout_seconds" 0.12d0 options))
+                    (params (make-ht "name" "repl-eval" "arguments" args))
+                    (request (make-ht "jsonrpc" "2.0" "id" 99 "method" "tools/call"
+                                      "params" params))
+                    (line (with-output-to-string (out) (encode request out))))
+               (setf sent nil)
+               (ok (equal "17" (%tool-call-message (parse (process-json-line line state)))))
+               (ok (eql 31 (second sent)) "the evaluation RPC keeps its margin")
+               (first sent))))
+      (let ((params (call)))
+        (ok (eql 31 (third sent)) "the implicit wait is still the full RPC budget")
+        (dolist (key '("queue_timeout_seconds" "retain_result"))
+          (ok (not (nth-value 1 (gethash key params))))))
+      (let ((params (call "queue_timeout_seconds" 0.125d0 "retain_result" 'yason:false)))
+        (ok (= 0.125d0 (third sent)) "no rounding or margin on an explicit wait")
+        (ok (eq 'yason:false (gethash "retain_result" params))))
+      (call "queue_timeout_seconds" 1d20)
+      (ok (= cl-mcp/src/proxy::+max-proxy-rpc-timeout+ (third sent))))))
+
 (deftest repl-eval-accepts-zero-print-and-preview-limits
   (let ((state (cl-mcp/src/state:make-state))
         (args (make-ht "code" "(list 17)" "timeout_seconds" 5)))

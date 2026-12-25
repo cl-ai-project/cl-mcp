@@ -123,7 +123,8 @@ result_preview, and error_context."
          (locals-preview-frames (gethash "locals_preview_frames" params))
          (locals-preview-max-depth (gethash "locals_preview_max_depth" params))
          (locals-preview-max-elements (gethash "locals_preview_max_elements" params))
-         (locals-preview-skip-internal (%bool-default params "locals_preview_skip_internal" t)))
+         (locals-preview-skip-internal (%bool-default params "locals_preview_skip_internal" t))
+         (start (when (gethash "queue_timeout_seconds" params) (get-internal-real-time))))
     (unless code
       (error "code is required"))
     (when (and raw-timeout (null timeout-seconds))
@@ -155,6 +156,7 @@ result_preview, and error_context."
                    :locals-preview-max-elements locals-preview-max-elements
                    :locals-preview-skip-internal locals-preview-skip-internal)
       (build-eval-response printed raw-value stdout stderr error-context
+                           :evaluation-start start
                            :retain-result retain-result
                            :include-result-preview include-result-preview
                            :preview-max-depth (or preview-max-depth 1)

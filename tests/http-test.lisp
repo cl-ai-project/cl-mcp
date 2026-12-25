@@ -33,6 +33,7 @@
   (:import-from #:cl-mcp/src/tools/helpers #:make-ht)
   (:import-from #:cl-mcp/src/utils/sanitize #:encode-json-line)
   (:import-from #:cl-mcp/tests/test-helpers #:spawn-available-p)
+  (:import-from #:cl-mcp/tests/fixture-directory #:with-fixture-directory)
   (:shadowing-import-from #:cl-mcp/tests/client-json #:parse))
 
 (in-package #:cl-mcp/tests/http-test)
@@ -1113,6 +1114,127 @@ Host header's value, which is 127.0.0.1:PORT otherwise."
           (dolist (thread (list queued running))
             (when (and thread (bt:thread-alive-p thread))
               (ignore-errors (bt:destroy-thread thread))))
+          (setf cl-mcp/src/proxy:*use-worker-pool* previous-pool)))))
+
+(defun %exercise-repl-queue (port session active sibling)
+  "Hold one evaluation until the test releases it. Exercise both REPLs in SESSION."
+  (with-fixture-directory (directory)
+    (let ((gate (merge-pathnames "released" directory))
+          (threads nil))
+      (labels ((post (message)
+                 (send-http-request
+                  port "POST" "/mcp" :body (encode-json-line message)
+                  :headers (list (cons "Content-Type" "application/json")
+                                 (cons "Mcp-Session-Id" session))))
+               (call (id agent code &rest options)
+                 (let* ((args (apply #'make-ht "code" code options))
+                        (params (make-ht "name" "repl-eval" "arguments" args)))
+                   (when agent (setf (gethash "agent_id" args) agent))
+                   (gethash "result"
+                            (parse (nth-value 2
+                                     (post (make-ht "jsonrpc" "2.0" "id" id
+                                                    "method" "tools/call" "params" params)))))))
+               (start (id phase code &rest options)
+                 (let ((thread (bt:make-thread
+                                (lambda () (apply #'call id active code options)))))
+                   (push thread threads)
+                   (unless (cl-mcp/src/utils/deadline:wait-until
+                            (lambda ()
+                              (let ((record (find-request session id)))
+                                (and record (eq phase (request-phase record)))))
+                            :timeout 10)
+                     (error "Request ~D never reached ~S" id phase))
+                   thread))
+               (summary (answer)
+                 (gethash "summary" (gethash "structuredContent" answer)))
+               (timing (answer outcome &optional status)
+                 (let ((data (gethash "structuredContent" answer)))
+                   (ok (equal outcome (gethash "outcome" data)))
+                   (dolist (row (list answer data))
+                     (ok (typep (gethash "queue_wait_ms" row) '(integer 0 *)))
+                     (ok (equal status (gethash "execution_status" row)))
+                     (if (equal status "not-executed")
+                         (ok (not (nth-value 1 (gethash "evaluation_ms" row))))
+                         (ok (typep (gethash "evaluation_ms" row) '(integer 0 *))))))))
+        (unwind-protect
+             (progn
+               (let* ((code "(progn (defparameter *queue-counter* 11) (sb-posix:getpid))")
+                      (left (call 2 active code))
+                      (right (call 3 sibling code)))
+                 (dolist (answer (list left right))
+                   (ok (not (gethash "isError" answer)))
+                   (ok (not (nth-value 1 (gethash "queue_wait_ms" answer)))))
+                 (ok (not (equal (summary left) (summary right))) "separate worker processes"))
+               (let* ((code (format nil "(progn
+                           (unless (cl-mcp/src/utils/deadline:wait-until
+                                    (lambda () (probe-file ~S)) :timeout 20)
+                             (error \"Queue gate timed out\"))
+                           (incf *queue-counter*))" gate))
+                      (running (start 4 :executing code))
+                      (next (start 5 :waiting-to-send "(incf *queue-counter* 10)"
+                                   "queue_timeout_seconds" 15 "timeout_seconds" 0.3d0))
+                      (cancelled (start 6 :waiting-to-send "(incf *queue-counter* 1000)"
+                                        "queue_timeout_seconds" 10)))
+                 (ok (= 202 (post (make-ht "jsonrpc" "2.0" "method" "notifications/cancelled"
+                                          "params" (make-ht "requestId" 6)))))
+                 (let ((answer (bt:join-thread cancelled)))
+                   (timing answer "worker-error" "not-executed")
+                   (ok (not (gethash "queue_timed_out" answer))))
+                 ;; NEXT waits longer than its own evaluation budget.
+                 (let ((answer (call 7 active "(incf *queue-counter* 10000)"
+                                     "queue_timeout_seconds" 0.45d0 "timeout_seconds" 1)))
+                   (timing answer "worker-error" "not-executed")
+                   (ok (gethash "isError" answer))
+                   (ok (eq t (gethash "queue_timed_out" answer)))
+                   (ok (eq t (gethash "queue_timed_out" (gethash "structuredContent" answer)))))
+                 (ok (equal "111" (summary (call 8 sibling "(incf *queue-counter* 100)"
+                                                "queue_timeout_seconds" 1))))
+                 (ok (and (bt:thread-alive-p running) (bt:thread-alive-p next)))
+                 (with-open-file (out gate :direction :output) (write-line "go" out))
+                 (ok (equal "12" (summary (bt:join-thread running))))
+                 (let ((answer (bt:join-thread next)))
+                   (timing answer "returned")
+                   (ok (equal "22" (summary answer)))
+                   (ok (> (gethash "queue_wait_ms" answer) 300))))
+               (let* ((code "(progn (sleep 10) (incf *queue-counter*))")
+                      (answer (call 9 active code "queue_timeout_seconds" 1
+                                    "timeout_seconds" 0.1d0)))
+                 (timing answer "timeout" "execution-unknown")
+                 (ok (>= (gethash "evaluation_ms" answer) 90))
+                 (ok (not (gethash "queue_timed_out" answer))))
+               (let ((answer (call 10 active "(list *queue-counter*)"
+                                   "queue_timeout_seconds" 1 "retain_result" 'yason:false)))
+                 (timing answer "returned")
+                 (ok (equal "(22)" (summary answer)))
+                 (ok (not (gethash "result_object_id" answer)))
+                 (ok (not (gethash "result_preview" answer)))))
+          (unless (probe-file gate)
+            (with-open-file (out gate :direction :output) (write-line "go" out)))
+          (dolist (thread threads)
+            (when (bt:thread-alive-p thread)
+              (bt:join-thread thread))))))))
+
+(deftest http-repl-queue-deadlines-are-local-to-each-worker
+  (if (not (and (http-port-available-p) (spawn-available-p)))
+      (ok t "HTTP or SBCL launcher unavailable")
+      (let ((previous-pool cl-mcp/src/proxy:*use-worker-pool*))
+        (unwind-protect
+             (multiple-value-bind (acceptor port)
+                 (start-http-server :host "127.0.0.1" :port 0 :token nil :worker-pool t)
+               (declare (ignore acceptor))
+               (let* ((params (make-ht "protocolVersion" "2025-11-25"))
+                      (request (make-ht "jsonrpc" "2.0" "id" 1 "method" "initialize"
+                                        "params" params))
+                      (headers (nth-value 1
+                                 (send-http-request
+                                  port "POST" "/mcp" :body (encode-json-line request)
+                                  :headers '(("Content-Type" . "application/json")))))
+                      (session (%header-value headers "Mcp-Session-Id")))
+                 (ok cl-mcp/src/proxy:*use-worker-pool*
+                     "initialize preserves the server's explicit pool setting")
+                 (%exercise-repl-queue port session nil "dedicated")
+                 (%exercise-repl-queue port session "dedicated" nil)))
+          (stop-http-server)
           (setf cl-mcp/src/proxy:*use-worker-pool* previous-pool)))))
 
 (deftest idle-http-worker-expires-without-ending-the-session

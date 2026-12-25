@@ -188,6 +188,9 @@ units, or NIL while an exchange is in progress. It is for diagnostics only."
   (stream nil)
   (socket nil)
   (stream-lock (make-lock "worker-stream-lock"))
+  ;; Ordered RPC waiters. Shutdown still takes the stream lock directly.
+  (queue-lock (make-lock "worker-queue-lock"))
+  (stream-queue nil)
   (tcp-port nil)
   (swank-port nil)
   (pid nil)
@@ -1245,37 +1248,51 @@ process has exited."
 whether it should still wait (%CALL-WITH-STREAM-HELD).")
 
 (defun %call-with-stream-held (worker thunk &key timeout while-waiting)
-  "Call THUNK with WORKER's stream lock held, and return its values.
+  "Call THUNK with WORKER's stream lock held, returning its values.
 
-With neither TIMEOUT nor WHILE-WAITING, waits for the lock as long as it
-takes.  Otherwise the wait is bounded: after TIMEOUT seconds without the
-lock, RPC-NOT-SENT is signalled with reason :BUSY; and WHILE-WAITING, a
-function of no arguments, is asked every *STREAM-WAIT-SLICE* seconds -- it
-returns :WAIT to go on waiting, or a keyword saying why not, which is
-signalled as RPC-NOT-SENT's reason.  Nothing has been sent in either case.
-
-A request waits here while another request of its session runs on the same
-worker, which can take as long as that request's own deadline allows."
-  (let ((lock (worker-stream-lock worker)))
-    (if (not (or timeout while-waiting))
-        (bt:with-lock-held (lock) (funcall thunk))
-        (let ((deadline (and timeout
-                             (+ (get-internal-real-time)
-                                (round (* timeout internal-time-units-per-second))))))
-          (loop
-            (let ((held nil))
-              (unwind-protect
-                   (progn
-                     (setf held (sb-thread:grab-mutex lock :timeout *stream-wait-slice*))
-                     (when held
-                       (return (funcall thunk))))
-                (when held (sb-thread:release-mutex lock))))
-            (when while-waiting
-              (let ((verdict (funcall while-waiting)))
-                (unless (eq :wait verdict)
-                  (error 'rpc-not-sent :worker worker :reason verdict))))
-            (when (and deadline (>= (get-internal-real-time) deadline))
-              (error 'rpc-not-sent :worker worker :reason :busy)))))))
+Only the first caller in this worker's queue may try the stream lock.
+Checking for cancellation between waits must not give up a caller's turn.
+TIMEOUT bounds both waits together. WHILE-WAITING returns :WAIT or a reason
+to refuse the request with RPC-NOT-SENT. Neither refusal sends anything."
+  (let ((deadline (and timeout
+                       (+ (get-internal-real-time)
+                          (ceiling (* timeout internal-time-units-per-second)))))
+        (ticket (sb-thread:make-semaphore))
+        (queue-lock (worker-queue-lock worker)))
+    (flet ((wait-time ()
+             (let ((left (when deadline (- deadline (get-internal-real-time)))))
+               (when (and left (not (plusp left)))
+                 (error 'rpc-not-sent :worker worker :reason :busy))
+               (cond (left (min *stream-wait-slice* (/ left internal-time-units-per-second)))
+                     (while-waiting *stream-wait-slice*))))
+           (check-cancellation ()
+             (when while-waiting
+               (let ((verdict (funcall while-waiting)))
+                 (unless (eq :wait verdict)
+                   (error 'rpc-not-sent :worker worker :reason verdict))))))
+      (unwind-protect
+           (progn
+             (when (bt:with-lock-held (queue-lock)
+                     (let ((ahead (worker-stream-queue worker)))
+                       (setf (worker-stream-queue worker) (nconc ahead (list ticket)))
+                       ahead))
+               (loop until (sb-thread:wait-on-semaphore ticket :timeout (wait-time))
+                     do (check-cancellation)))
+             ;; Shutdown can take the stream lock directly. Never hold the
+             ;; queue lock across a wait, a callback, or the exchange.
+             (loop
+               (sb-thread:with-mutex ((worker-stream-lock worker) :timeout (wait-time))
+                 ;; The thread may have resumed after its deadline.
+                 (wait-time)
+                 (return (funcall thunk)))
+               (check-cancellation)))
+        ;; A cancellation or expiry can remove a ticket from any position.
+        (bt:with-lock-held (queue-lock)
+          (let ((first-p (eq ticket (first (worker-stream-queue worker)))))
+            (setf (worker-stream-queue worker)
+                  (delete ticket (worker-stream-queue worker) :count 1))
+            (when (and first-p (worker-stream-queue worker))
+              (sb-thread:signal-semaphore (first (worker-stream-queue worker))))))))))
 
 (defun %record-load-source (worker params reply)
   "Consume a worker's private ASDF source snapshot before publishing REPLY.

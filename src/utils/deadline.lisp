@@ -22,6 +22,7 @@
                 #:*project-root*)
   (:export #:call-with-deadline-thread
            #:coerce-timeout-seconds
+           #:elapsed-milliseconds
            #:remaining-deadline-seconds
            #:wait-until
            #:leaked-threads
@@ -98,6 +99,10 @@ For tests, which need to leak a thread deliberately and then leave the image
 as they found it."
   (with-lock-held (%leaked-lock%)
     (setf %leaked-threads% ())))
+
+(defun elapsed-milliseconds (start)
+  "Return the elapsed milliseconds since START, a GET-INTERNAL-REAL-TIME reading."
+  (values (round (* 1000 (- (get-internal-real-time) start)) internal-time-units-per-second)))
 
 (defun wait-until (predicate &key (timeout 5) (interval *poll-interval*))
   "Call PREDICATE until it returns true or TIMEOUT seconds pass, and return its

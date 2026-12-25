@@ -19,7 +19,7 @@
                 #:make-ht #:text-content #:result)
   (:import-from #:cl-mcp/src/log #:log-event)
   (:import-from #:cl-mcp/src/utils/deadline
-                #:coerce-timeout-seconds)
+                #:coerce-timeout-seconds #:elapsed-milliseconds)
   (:import-from #:cl-mcp/src/utils/sanitize
                 #:sanitize-error-message)
   (:import-from #:cl-mcp/src/request-lifecycle
@@ -64,15 +64,13 @@
   "Optional transport callback on the worker selected for this RPC.
 Return false to refuse a request written against a different image.")
 
-(defvar *use-worker-pool* t
+(defvar *use-worker-pool*
+  (let ((disabled (uiop/os:getenv "MCP_NO_WORKER_POOL")))
+    (not (and disabled (plusp (length disabled)))))
   "When non-nil, delegate eval/introspect operations to worker processes.
-Defined here in proxy so tool files can import it without pulling in
-the full pool/worker-client dependency chain at compile time.
-Set MCP_NO_WORKER_POOL=1 to disable.")
-
-(let ((env-val (uiop/os:getenv "MCP_NO_WORKER_POOL")))
-  (when (and env-val (plusp (length env-val)))
-    (setf *use-worker-pool* nil)))
+Defined here so tool files can import it without pulling in the full pool.
+MCP_NO_WORKER_POOL sets the initial mode only. Reloading the proxy while
+discovering extensions must preserve the running server's explicit choice.")
 
 (defvar *proxy-rpc-timeout* 300
   "Deadline (seconds) the proxy assumes the worker enforces when the caller
@@ -421,7 +419,8 @@ a worker was already acquired for the request, and stays the session's."
                        :not-executed :events events :note "It was not run."
                        :worker-in-place worker-in-place))
 
-(defun %proxied-request-failure (record session-id method worker condition)
+(defun %proxied-request-failure (record session-id method worker condition
+                                 &key queue-timeout)
   "Return the result for RECORD's call failing with CONDITION, classified by
 how far the request got (REQUEST-OUTCOME) and by why its worker ended as the
 reset ledger recorded it (src/reset-events.lisp) -- not by what the transport
@@ -453,8 +452,15 @@ told here, once."
             (fail "The encoded request exceeds the worker's JSON line limit."
                   :not-executed "It was not run. Send a smaller request."))
            (:busy
-            (fail "The session's worker was still running another request of this session when this one's deadline to start ran out, so this one was not sent to it."
-                  :not-executed))
+            (if queue-timeout
+                (let ((reply (fail "Queue timeout while waiting for the REPL."
+                                   :not-executed)))
+                  (setf (gethash "queue_timed_out" reply) t)
+                  reply)
+                (fail (format nil "The session's worker was still running another request ~
+                                   of this session when this one's deadline to start ran out, ~
+                                   so this one was not sent to it.")
+                      :not-executed)))
            (t
             (fail "The worker this session was using was stopped to cancel another request before this one was sent to it."
                   :not-executed))))
@@ -505,6 +511,38 @@ told here, once."
          (fail (format nil "Worker error: ~A"
                        (sanitize-error-message (princ-to-string condition)))
                (if (eq outcome :completed) :completed outcome)))))))
+
+(defun %dispatch-to-worker (record session-id method worker params preserve-json-types)
+  "Wait for this worker's stream, then give the exchange its full RPC budget.
+An explicit queue limit gets no RPC margin. Only those calls ask for timings."
+  (let* ((rpc-timeout (%effective-rpc-timeout (%clamp-timeout-param params)))
+         (requested (and (hash-table-p params)
+                         (coerce-timeout-seconds (gethash "queue_timeout_seconds" params))))
+         (queue-timeout (when requested (min requested +max-proxy-rpc-timeout+)))
+         (start (when queue-timeout (get-internal-real-time)))
+         (wait-ms nil))
+    (flet ((finish-wait ()
+             (when start
+               (setf wait-ms (elapsed-milliseconds start)))))
+      (let ((result
+              (handler-case
+                  (funcall %cached-worker-rpc% worker method params
+                           :timeout rpc-timeout
+                           :lock-timeout (or queue-timeout rpc-timeout)
+                           :while-waiting (lambda ()
+                                            (if (cancellation-requested-p record)
+                                                :cancelled :wait))
+                           :before-encode #'finish-wait
+                           :before-send (lambda () (begin-send record))
+                           :after-receive (lambda () (note-response record))
+                           :preserve-json-types preserve-json-types)
+                (error (e)
+                  (unless wait-ms (finish-wait))
+                  (%proxied-request-failure record session-id method worker e
+                                            :queue-timeout queue-timeout)))))
+        (when wait-ms
+          (setf (gethash "queue_wait_ms" result) wait-ms))
+        result))))
 
 (defun %run-proxied-request (record session-id method params preserve-json-types)
   "Run the registered request RECORD: find its worker, and send it -- unless
@@ -562,24 +600,7 @@ sent, because it was written against state the session no longer has."
            "Worker generation changed. Check the new image before retrying."
            :not-executed))))
     (log-event :debug "proxy.forward" "session" session-id "method" method)
-    (let ((effective-timeout (%effective-rpc-timeout (%clamp-timeout-param params))))
-      (handler-case
-          (apply %cached-worker-rpc% worker method params
-                 :timeout effective-timeout
-                 ;; Waiting behind another request of the session is bounded
-                 ;; by the same figure, and ends at once when this request
-                 ;; is cancelled: it has not been sent, so nothing is lost.
-                 :lock-timeout effective-timeout
-                 :while-waiting (lambda ()
-                                  (if (cancellation-requested-p record)
-                                      :cancelled
-                                      :wait))
-                 :before-send (lambda () (begin-send record))
-                 :after-receive (lambda () (note-response record))
-                 (when preserve-json-types
-                   (list :preserve-json-types t)))
-        (error (e)
-          (%proxied-request-failure record session-id method worker e))))))
+    (%dispatch-to-worker record session-id method worker params preserve-json-types)))
 
 (defun proxy-to-worker (id method params &key preserve-json-types)
   "Proxy a tool call to the session's dedicated worker process.

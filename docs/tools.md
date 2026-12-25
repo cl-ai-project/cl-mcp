@@ -91,13 +91,14 @@ twice:
 No request is ever sent again automatically. The text of these results says
 the same as the field, since a client need show only the text.
 
-A session's requests run on its worker one at a time. A request that arrives
-while another of the session is running waits for it, for at most its own
-RPC budget (its `timeout_seconds`, or the default, plus the proxy's margin),
-and stops waiting at once when it is cancelled. Either way it was not sent:
-`not-executed`. A pool with no room for a new session's worker refuses at
-once (`Pool size limit reached`, `not-executed`); requests are not queued for
-room.
+Each worker serves requests one at a time in the order they join its queue.
+The default REPL and each dedicated REPL have separate queues. By default
+each request can wait up to its own RPC budget (its `timeout_seconds` or
+the default, plus the proxy's margin). For `repl-eval` you can
+[set a separate queue limit](#limiting-the-wait-for-a-busy-repl). Expiry
+and cancellation while waiting both return `not-executed` and leave the
+running request alone. A pool with no room for a new session's worker
+refuses at once (`Pool size limit reached`, `not-executed`).
 
 The health monitor releases an HTTP session's default worker after 15 minutes
 without requests (`CL_MCP_HTTP_WORKER_IDLE_SECONDS`, set to `0` to disable).
@@ -349,9 +350,10 @@ can reject rewritten MCP arguments and ask for a new call. [Claude Code hook per
 ## `repl-eval`
 Evaluate one or more forms and return the last value as a text item.
 
-Supply non-negative integers for print, output and preview limits. A supplied
-`timeout_seconds` must be positive. The server checks these ranges before dispatching
-to a worker or evaluating any code. Rejected arguments have no evaluation outcome.
+Supply non-negative integers for print, output and preview limits. Both
+`timeout_seconds` and `queue_timeout_seconds` require positive numbers when
+supplied. The server checks these ranges before dispatching to a worker or
+evaluating any code. Rejected arguments have no evaluation outcome.
 
 Input schema (JSON):
 - `code` (string, required): one or more s‑expressions
@@ -360,8 +362,9 @@ Input schema (JSON):
   Larger values are capped at 64. Deeper values print as `#`. You can inspect
   the underlying object if you retained the result.
 - `print_length` (integer|null): binds `*print-length*`
-- `timeout_seconds` (number, default `300`): abort evaluation after this many seconds; must be
-  positive
+- `timeout_seconds` (number, default `300`) limits evaluation in seconds.
+- `queue_timeout_seconds` (optional number) limits the wait for the assigned
+  worker in seconds. Fractional seconds are allowed. The maximum is 86,400.
 - `max_output_length` (optional integer, non-negative, default `50000`): keep at most this many characters of
   `content`/`stdout`/`stderr`. `stdout` and `stderr` are bounded as the form
   writes them, so output past the limit is never held in memory, and a short
@@ -519,6 +522,36 @@ Response (excerpt):
 ```json
 {"result":{"content":[{"type":"text","text":"3"}]}}
 ```
+
+### Limiting the wait for a busy REPL
+
+These arguments allow a quarter of a second to get a turn on the REPL and
+five seconds for the evaluation once it starts.
+
+```json
+{"code":"(incf *counter*)","queue_timeout_seconds":0.25,"timeout_seconds":5}
+```
+
+The queue timer starts after worker assignment and ends when the request
+gets the worker's stream. It excludes worker startup, sending the request
+and returning the answer. The proxy adds no margin to an explicit queue
+limit and caps it at one day. Waiting consumes none of `timeout_seconds`.
+If you omit the queue limit, the default wait in this example is 35 seconds.
+
+When you supply `queue_timeout_seconds`, the result reports `queue_wait_ms`
+for a call that joined the queue (zero for inline evaluation). An evaluator
+reply also reports `evaluation_ms`, including reading the forms, printing
+and any timeout cleanup. Both are elapsed times rounded to milliseconds.
+The same fields appear in `structuredContent` on MCP 2025-06-18 and later.
+
+- If the queue limit expires, the result has `isError: true`,
+  `queue_timed_out: true` and `execution_status: "not-executed"`. The
+  worker never receives this increment. There is no `evaluation_ms`.
+  The structured outcome is `worker-error`.
+  Cancelling while queued also prevents execution and omits `queue_timed_out`.
+- If the evaluator times out, the structured outcome is `timeout` and
+  `execution_status` is `"execution-unknown"`. The increment might already
+  have happened. Check the state before retrying.
 
 ### Returning a large value once
 

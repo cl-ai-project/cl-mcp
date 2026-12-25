@@ -1849,15 +1849,16 @@ replaced by a placeholder whose spawn is counted. The replacement is spawned
 by `%spawn-and-bind`, like an acquire's; a request for the session waits on
 the placeholder instead of spawning a second one.
 
-**Waiting for a worker.** A request waits for its session's worker while
-another request of the session runs on it. `worker-rpc` now takes
-`:lock-timeout` and `:while-waiting` (`%call-with-stream-held`), and the
-proxy passes both: the wait is bounded by the request's own RPC budget, and
-ends within a tenth of a second of the request being cancelled. Either way
-the request was not sent: `not-executed`. The deadline on the exchange now
-covers writing the request as well as reading the answer. A full pool
-refuses at once (`pool-capacity-exceeded`, `not-executed`); there is no
-queue, and 4D keeps it that way.
+**Waiting for a worker.** Each worker serves RPCs in the order they join its
+queue. Only the first caller tries the stream lock. `%call-with-stream-held`
+checks for cancellation at most a tenth of a second apart, without giving
+up that caller's place. One `:lock-timeout` bounds the wait for a turn and
+the stream lock together. The proxy uses the request's RPC budget by
+default. An explicit `repl-eval` `queue_timeout_seconds` replaces that wait
+without the RPC margin. A cancelled or expired waiter leaves the queue with
+`not-executed`. The exchange has its own deadline covering the write and the
+answer. A full pool still refuses a new worker assignment at once
+(`pool-capacity-exceeded`, `not-executed`).
 
 **Checking** (`specs/concurrency-fixtures.lisp`). The real pool with fake
 workers, whose background work runs on real threads, and a fake lifecycle
