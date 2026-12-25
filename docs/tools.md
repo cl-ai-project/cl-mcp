@@ -357,8 +357,8 @@ Input schema (JSON):
 - `code` (string, required): one or more s‑expressions
 - `package` (string, optional): package to evaluate in (default `CL-USER`)
 - `print_level` (integer|null) limits result nesting to 64 levels by default.
-  Larger values are capped at 64. Deeper values print as `#` and the underlying
-  object remains available for inspection.
+  Larger values are capped at 64. Deeper values print as `#`. You can inspect
+  the underlying object if you retained the result.
 - `print_length` (integer|null): binds `*print-length*`
 - `timeout_seconds` (number, default `300`): abort evaluation after this many seconds; must be
   positive
@@ -369,8 +369,12 @@ Input schema (JSON):
   limit. `0` suppresses the output. `content` is truncated after the fact and
   marked `...(truncated)`.
 - `safe_read` (boolean|null): when `true`, disables `*read-eval*` while reading forms
-- `include_result_preview` (boolean, default `true`): attach `result_preview` to a
-  non-primitive result
+- `retain_result` (boolean, default `true`) keeps a non-primitive return value in
+  the object registry for `inspect-object`. Set it to `false` to get the printed
+  value without a result ID or preview. This takes precedence over
+  `include_result_preview` and allocates no handles for the result or its children.
+- `include_result_preview` (boolean, default `true`) attaches `result_preview` to a
+  retained non-primitive result. Turning off only the preview still registers the result.
 - `preview_max_depth` (integer, default `1`) / `preview_max_elements` (integer, default `8`):
   bound that preview
 - `locals_preview_frames` (integer, default `0`): on an error, expand the non-primitive locals
@@ -425,7 +429,9 @@ Output fields:
   reported at the end of `repl-eval`'s compilation unit, after a `compile-file` it called has
   returned, so that `compile-file`'s failure-p does not count it (`asdf:load-system` loads such
   a file everywhere)
-- `result_object_id` (string|null): an opaque id, such as `"o-4f1c9a0e7b2d58c3a91e06f2d7b48c5e-17"`; when the result is a non-primitive object (list, hash-table, CLOS instance, etc.), this ID can be used with `inspect-object` to drill down into its internal structure
+- `result_object_id` (string, when present) identifies a retained non-primitive
+  result, such as a list, hash table or CLOS instance. Pass it to `inspect-object`
+  to explore the value in the same REPL.
 - `result_preview` (object, with `result_object_id`): a lightweight structural preview of the
   result — its kind, type and first elements or slots — shaped like `inspect-object`'s output
   and subject to the same 1000-id limit. Pass `result_preview.meta.continuation`, when
@@ -513,6 +519,23 @@ Response (excerpt):
 ```json
 {"result":{"content":[{"type":"text","text":"3"}]}}
 ```
+
+### Returning a large value once
+
+If you only need a sample of a large result, send these `repl-eval` arguments.
+
+```json
+{"code":"(make-array 1048576 :element-type '(unsigned-byte 8) :initial-element 7)","print_length":4,"retain_result":false}
+```
+
+The call prints the first few elements. It leaves earlier handles, application
+definitions and debugger locals alone. A later call uses the default again.
+The registry holds strong references to up to 1,000 objects, so the number of
+handles alone gives no bound on the memory they keep live. A variable in your
+application or an existing handle can still refer to the value.
+
+When you only need a count, return a number such as `(length (collect-results))`.
+This also works with older servers and avoids printing the collection.
 
 ### Debugging and recovery
 

@@ -11,7 +11,7 @@
                 #:*default-eval-package*)
   (:import-from #:cl-mcp/src/state #:protocol-version)
   (:import-from #:cl-mcp/src/tools/helpers
-                #:make-ht #:result #:arg-validation-error)
+                #:make-ht #:result #:arg-validation-error #:json-bool)
   (:import-from #:cl-mcp/src/tools/define-tool
                 #:define-tool)
   (:import-from #:cl-mcp/src/tools/response-builders
@@ -85,13 +85,14 @@ the code handled the error itself.  An undefined variable is reported at the
 end of repl-eval's compilation unit, after a compile-file it called has
 returned, so that compile-file's failure-p does not count it.
 
-When the result is a non-primitive object (not a number, string, symbol, or character),
-the response includes:
+By default, a non-primitive result (list, array, CLOS instance, etc.) includes:
 - 'result_object_id': ID for use with 'inspect-object' for deeper drill-down
 - 'result_preview': A lightweight structural preview (kind, type, elements, etc.)
 
 The preview reduces round-trips by providing immediate insight into the result structure.
 Use 'inspect-object' only when you need to drill deeper than the preview shows.
+Set retain_result=false for printed output without retaining the result or generating
+preview handles. This leaves definitions, prior handles and debugger locals alone.
 
 On MCP 2025-06-18 and later, structuredContent.outcome distinguishes 'returned',
 'condition', 'diagnostics-unavailable', 'timeout' and 'worker-error' even at zero
@@ -139,9 +140,11 @@ default to 10)")
 (default: 50000)")
   (safe-read :type :boolean :nullable t :json-name "safe_read" :description
    "When true, disables #. reader evaluation for safety")
+  (retain-result :type :boolean :default t :description
+   "Keep the result for inspect-object (default: true). False also disables the result preview.")
   (include-result-preview :type :boolean :json-name "include_result_preview"
    :default t :description
-   "Include structural preview of non-primitive results (default: true)")
+   "Include a preview for retained non-primitive results (default: true)")
   (preview-max-depth :type :integer :json-name "preview_max_depth" :description
    "Max nesting depth for preview (default: 1)")
   (preview-max-elements :type :integer :json-name "preview_max_elements"
@@ -170,6 +173,7 @@ default to 10)")
                                      "timeout_seconds" timeout-seconds
                                      "max_output_length" max-output-length
                                      "safe_read" safe-read
+                                     "retain_result" (json-bool retain-result)
                                      "include_result_preview" include-result-preview
                                      "preview_max_depth" preview-max-depth
                                      "preview_max_elements" preview-max-elements
@@ -188,6 +192,7 @@ default to 10)")
            locals-preview-skip-internal)
         (result id
                 (build-eval-response printed raw-value stdout stderr error-context
+                                     :retain-result retain-result
                                      :include-result-preview include-result-preview
                                      :preview-max-depth (or preview-max-depth 1)
                                      :preview-max-elements (or preview-max-elements 8)

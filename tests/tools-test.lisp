@@ -1363,6 +1363,26 @@
         (ok (gethash "result_object_id" result) "Should have result_object_id")
         (ok (null (gethash "result_preview" result)) "Should NOT have result_preview when disabled")))))
 
+(deftest repl-eval-can-return-text-without-retaining-the-result
+  (let ((state (cl-mcp/src/protocol:make-state)))
+    (dolist (version '("2025-03-26" "2025-11-25"))
+      (setf (cl-mcp/src/state:protocol-version state) version)
+      (let* ((line "{\"jsonrpc\":\"2.0\",\"id\":31,\"method\":\"tools/call\",
+                     \"params\":{\"name\":\"repl-eval\",\"arguments\":{
+                     \"code\":\"(list 1 2 3)\",\"retain_result\":false}}}")
+             (reply (parse (%pjl line state)))
+             (result (gethash "result" reply))
+             (data (gethash "structuredContent" result)))
+        (ok (equal "(1 2 3)" (%tool-call-message reply)))
+        (ok (not (nth-value 1 (gethash "result_preview" result))))
+        (ok (not (nth-value 1 (gethash "result_object_id" result))))
+        (if (equal version "2025-03-26")
+            (ok (null data))
+            (progn
+              (ok (equal "returned" (gethash "outcome" data)))
+              (ok (equal "(1 2 3)" (gethash "summary" data)))
+              (ok (not (nth-value 1 (gethash "result_object_id" data))))))))))
+
 (deftest tools-call-repl-eval-include-result-preview-default
   (testing "tools/call repl-eval includes preview by default for non-primitives"
     (let ((req (concatenate 'string
@@ -1993,6 +2013,11 @@
         (ok (equal "package must be a string" (%tool-call-message reply)))))
     (testing "false is a valid Boolean"
       (ok (equal "17" (%tool-call-message (call "\"include_result_preview\":false")))))
+    (testing "result retention must be a Boolean"
+      (dolist (argument '("\"retain_result\":null" "\"retain_result\":0"
+                          "\"retain_result\":\"false\""))
+        (let ((reply (call argument)))
+          (ok (equal "retain_result must be boolean" (%tool-call-message reply))))))
     (testing "null is not a Boolean"
       (let* ((reply (call "\"include_result_preview\":null"))
              (error (gethash "error" reply)))
@@ -2213,7 +2238,8 @@
         (ok desc "repl-eval descriptor should exist")
         (ok (vectorp required))
         (ok (find "code" required :test #'string=))
-        (dolist (entry '(("include_result_preview" "boolean")
+        (dolist (entry '(("retain_result" "boolean")
+                         ("include_result_preview" "boolean")
                          ("preview_max_depth" "integer")
                          ("preview_max_elements" "integer")
                          ("locals_preview_frames" "integer")

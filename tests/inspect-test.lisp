@@ -121,6 +121,32 @@
         (ok (search "inspect-object" (gethash "text" (aref (gethash "content" response) 0))))
         (ok (follow-continuation preview))))))
 
+(deftest unretained-results-leave-the-registry-untouched
+  (let ((*object-registry* (make-object-registry))
+        (*use-worker-pool* nil)
+        (handler (get-tool-handler "repl-eval")))
+    (flet ((evaluate (preview)
+             (let ((args (make-hash-table :test 'equal)))
+               (setf (gethash "code" args) "(list (list 1 2) (list 3 4))"
+                     (gethash "retain_result" args) nil
+                     (gethash "include_result_preview" args) preview
+                     (gethash "preview_max_depth" args) 3
+                     (gethash "preview_max_elements" args) 1)
+               (gethash "result" (funcall handler (make-state) 1 args)))))
+      (dolist (preview '(t nil))
+        (let* ((report (evaluate preview))
+               (text (gethash "text" (aref (gethash "content" report) 0))))
+          (ok (equal "((1 2) (3 4))" text))
+          (ok (not (nth-value 1 (gethash "result_object_id" report))))
+          (ok (not (nth-value 1 (gethash "result_preview" report))))
+          (ok (zerop (registry-count)) "no root or nested handles were allocated")))
+      (let* ((first (list :keep))
+             (id (register-object first)))
+        (loop repeat (1- +max-registry-size+) do (register-object (list :other)))
+        (evaluate t)
+        (ok (eq first (lookup-object id)) "no eviction from a full registry")
+        (ok (equal "list" (gethash "kind" (inspect-object-by-id id))))))))
+
 (deftest preview-continuation-survives-clipped-result-text
   (let* ((*object-registry* (make-object-registry))
          (root (aref (inspection-grid 1 +max-registry-size+) 0))

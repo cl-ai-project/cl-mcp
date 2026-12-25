@@ -116,6 +116,7 @@ result_preview, and error_context."
          (timeout-seconds (coerce-timeout-seconds raw-timeout))
          (max-output-length (gethash "max_output_length" params))
          (safe-read (gethash "safe_read" params))
+         (retain-result (%bool-default params "retain_result" t))
          (include-result-preview (%bool-default params "include_result_preview" t))
          (preview-max-depth (gethash "preview_max_depth" params))
          (preview-max-elements (gethash "preview_max_elements" params))
@@ -154,6 +155,7 @@ result_preview, and error_context."
                    :locals-preview-max-elements locals-preview-max-elements
                    :locals-preview-skip-internal locals-preview-skip-internal)
       (build-eval-response printed raw-value stdout stderr error-context
+                           :retain-result retain-result
                            :include-result-preview include-result-preview
                            :preview-max-depth (or preview-max-depth 1)
                            :preview-max-elements (or preview-max-elements 8)

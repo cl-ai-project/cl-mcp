@@ -357,7 +357,8 @@ Writes nothing when ERROR-CONTEXT records no stack (a reader error)."
 
 (defun build-eval-response
     (printed raw-value stdout stderr error-context
-     &key include-result-preview
+     &key (retain-result t)
+          include-result-preview
           (preview-max-depth 1)
           (preview-max-elements 8)
           max-output-length
@@ -371,6 +372,9 @@ so that MCP clients rendering only content[].text still see them --
 each displayed frame's locals included (%WRITE-FRAME-LOCALS), with the
 structural preview of one from a locals_preview_frames frame expanded
 under it.
+
+With RETAIN-RESULT false, omit the result handle and skip the entire preview
+so nested objects never enter the registry. Error diagnostics are independent.
 
 TIMED-OUT, repl-eval's sixth value, marks the response an error whose
 execution_status is \"execution-unknown\"."
@@ -386,7 +390,7 @@ execution_status is \"execution-unknown\"."
          (object-id nil)
          (effective-limit (or max-output-length *default-max-output-length*)))
     ;; Determine object-id (needed for text enrichment below)
-    (when (and (null error-context) (inspectable-p raw-value))
+    (when (and retain-result (null error-context) (inspectable-p raw-value))
       (if include-result-preview
           (handler-case
               (let ((preview (generate-result-preview
