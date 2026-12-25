@@ -5,6 +5,7 @@
   ;; Registered in tests.lisp via *process-tier-suites* because this starts workers.
   (:use #:cl)
   (:import-from #:rove #:deftest #:ok #:skip)
+  (:import-from #:cl-mcp/src/http)
   (:import-from #:cl-mcp/src/pool #:find-session-worker #:shutdown-pool #:*max-pool-size*)
   (:import-from #:cl-mcp/src/project-root #:*project-root*)
   (:import-from #:cl-mcp/src/protocol #:make-state #:process-json-line)
@@ -98,7 +99,7 @@
     (ok (not (search "NEW-NAME" (encode-json-line drift)))
         "a definition only on disk is not an image-only definition")))
 
-(defun %cancel-verification (state &key shutdown)
+(defun %cancel-verification (state &key shutdown delete)
   ;; Only the disposable worker should receive the cancellation.
   (let* ((root *project-root*)
          (started (merge-pathnames "entered" root))
@@ -133,15 +134,15 @@
                (ok (gethash "isError" denied))
                (ok (equal "not-executed" (gethash "execution_status" denied)))
                (ok (search "Another saved-source check" (encode-json-line denied))))
-             (if shutdown
-                 (shutdown-pool)
-                 (ok (eq :stopping (cancel-request 318 session))))
+             (cond (shutdown (shutdown-pool))
+                   (delete (ok (cl-mcp/src/http::delete-session session)))
+                   (t (ok (eq :stopping (cancel-request 318 session)))))
              (sb-thread:join-thread thread :timeout 5 :default nil)
              (ok (not (sb-thread:thread-alive-p thread)))
              (ok (and result (gethash "isError" result)))
              (ok (and result (equal "execution-unknown" (gethash "execution_status" result))))
              (ok (null (find-request session 318)))
-             (unless shutdown
+             (unless (or shutdown delete)
                (ok (eq live (find-session-worker session)))
                (ok (search "42" (encode-json-line (%in-session "(clmcp-drift::old-name)"))))))
         (when (sb-thread:thread-alive-p thread)
@@ -180,6 +181,29 @@
     (ok (not (find "cl-mcp/server" systems :test #'equal)))
     (ok (not (find "cl-mcp/src/lisp-edit-form" systems :test #'equal)))))
 
+(defun %nested-run (state)
+  (%write-file "checks.lisp"
+               "(defpackage #:clmcp-drift (:use #:cl #:rove))
+(in-package #:clmcp-drift)
+(eval-when (:compile-toplevel) (warn 'style-warning))
+(deftest nested
+  (ok (hash-table-p
+       (cl-mcp/src/test-runner-core:run-tests \"clmcp-drift-extra\" :discover-only t))))")
+  (let ((report (%run state "clean" t)))
+    (ok (equal "pass" (gethash "verdict" report)) (gethash "summary" report))
+    (ok (search "undeclared" (gethash "summary" report)))
+    (ok (plusp (gethash "load_warning_count" report 0)))
+    (ok (equal "compared" (gethash "status" (gethash "image_drift" report))))))
+
+(defun %delete-verification-session ()
+  (let* ((session (cl-mcp/src/http::create-session))
+         (*current-session-id* (cl-mcp/src/http::http-session-id session))
+         (state (cl-mcp/src/http::http-session-state session)))
+    (setf (protocol-version state) "2025-11-25")
+    (unwind-protect
+         (%cancel-verification state :delete t)
+      (cl-mcp/src/http::delete-session *current-session-id*))))
+
 (defun %timeout-in-test (state)
   ;; An uninterruptible test may outlive the deadline, but the load
   ;; finished and we can still report its warnings.
@@ -187,8 +211,8 @@
                "(defpackage #:clmcp-drift (:use #:cl #:rove))
 (in-package #:clmcp-drift)
 (eval-when (:compile-toplevel) (warn 'style-warning))
-(deftest stuck (sb-sys:without-interrupts (sleep 30)) (ok t))")
-  (let ((report (%run state "clean" t "timeout_seconds" 7)))
+(deftest stuck (sb-sys:without-interrupts (sleep 45)) (ok t))")
+  (let ((report (%run state "clean" t "timeout_seconds" 15)))
     (ok (equal "timeout" (gethash "verdict" report)) (gethash "summary" report))
     (ok (plusp (gethash "load_warning_count" report 0)))
     (ok (equal "compared" (gethash "status" (gethash "image_drift" report))))))
@@ -258,7 +282,9 @@
                    (ok (gethash "isError" reply))
                    (ok (equal "not-executed" (gethash "execution_status" reply)))
                    (ok (eq worker (find-session-worker *current-session-id*)))))
+               (%nested-run state)
                (%timeout-in-test state)
+               (%delete-verification-session)
                (%cancel-verification state)
                (%cancel-verification state :shutdown t))
           (uiop:delete-directory-tree *project-root* :validate t :if-does-not-exist :ignore)))))

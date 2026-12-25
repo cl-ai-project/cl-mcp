@@ -7,7 +7,9 @@
   (:import-from #:cl-mcp/src/proxy
                 #:*use-worker-pool* #:*worker-generation-check*
                 #:%effective-rpc-timeout #:%clamp-timeout-param #:%proxy-error-result)
-  (:import-from #:cl-mcp/src/state #:*current-session-id* #:*transport-session-id*)
+  (:import-from #:bordeaux-threads #:with-lock-held)
+  (:import-from #:cl-mcp/src/state #:*current-session-id* #:*transport-session-id*
+                #:repl-sessions #:repl-sessions-lock #:verification-request)
   (:import-from #:cl-mcp/src/request-lifecycle
                 #:register-request #:unregister-request #:cancellation-requested-p
                 #:note-request-phase #:note-request-worker #:begin-send #:note-response
@@ -72,10 +74,20 @@
                    :after-receive (lambda () (note-response request))
                    :preserve-json-types t)))))
 
-(defun run-clean-tests (id params)
+(defun run-clean-tests (state id params)
   "Run PARAMS in a disposable worker with its own cache, preserving the session image."
   (or (sb-thread:with-mutex (*verification-lock* :wait-p nil)
-        (let ((request (register-request (or *transport-session-id* *current-session-id*) id)))
+        ;; Deleting a session closes admission under this same lock. The
+        ;; session owns this exact record even if the client reuses the ID.
+        (let ((request
+                (with-lock-held ((repl-sessions-lock state))
+                  (when (repl-sessions state)
+                    (setf (verification-request state)
+                          (register-request (or *transport-session-id* *current-session-id*)
+                                            id))))))
+          (unless request
+            (return-from run-clean-tests
+              (%proxy-error-result "The session has closed." :not-executed)))
           (unwind-protect
                (handler-case (%verify request params)
                  (error (e)
@@ -84,5 +96,7 @@
                         "Verification cancelled."
                         (format nil "Saved-source check failed: ~A" (sanitize-error-message e)))
                     (request-outcome request))))
+            (with-lock-held ((repl-sessions-lock state))
+              (setf (verification-request state) nil))
             (unregister-request request))))
       (%proxy-error-result "Another saved-source check is running." :not-executed)))

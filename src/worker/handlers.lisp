@@ -257,7 +257,8 @@ caller is answered at the deadline even while the suite is still blocked."
     ;; (300 s) when the client omits timeout_seconds.
     (let* ((effective-timeout (or timeout 300))
            (observations (and (gethash "clean" params) (make-ht)))
-           (load-done (and observations (sb-thread:make-semaphore))))
+           (load-done (and observations (sb-thread:make-semaphore)))
+           (capture observations))
       (flet ((do-run ()
                ;; The lock covers RUN-TESTS' force-reload only; see the
                ;; docstring for why the test run itself must stay outside it.
@@ -271,11 +272,13 @@ caller is answered at the deadline even while the suite is still blocked."
                          (let ((*asdf-load-lock-timeout*
                                  (* effective-timeout 9/10)))
                            (with-asdf-load-lock
-                             (if observations
+                             ;; Nested RUN-TESTS still takes the lock but cannot
+                             ;; replace this run's observations or publish twice.
+                             (if (shiftf capture nil)
                                  (unwind-protect
-                                     (call-with-saved-load thunk system (gethash "image" params)
-                                                           observations)
-                                 (sb-thread:signal-semaphore load-done))
+                                      (call-with-saved-load thunk system (gethash "image" params)
+                                                            observations)
+                                   (sb-thread:signal-semaphore load-done))
                                  (funcall thunk)))))))
                  (run-tests system
                             :framework framework

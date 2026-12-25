@@ -89,6 +89,7 @@ compilation cache. The session keeps its definitions and object IDs. The report
 includes load_warnings and image_drift (extra definitions, exports, package uses
 and loaded systems relative to a fresh load). No inspection IDs are issued for
 the temporary worker. Check image_drift.status before interpreting its lists.
+A pass can hide an undeclared dependency already loaded by the worker runtime.
 
 By default the system is reloaded from disk first, so no load-system is needed after an
 edit, and test/tests names resolve against the freshly loaded packages.  The
@@ -248,7 +249,7 @@ and FiveAM only; exclusive with test")
                          "timeout_seconds" timeout-seconds)))
     (%publish-test-report
      (if clean
-         (result id (run-clean-tests id params))
+         (result id (run-clean-tests state id params))
          (with-proxy-dispatch (id "worker/run-tests" params)
            (let ((effective-timeout (or (coerce-timeout-seconds timeout-seconds) 300)))
              (multiple-value-bind (test-result status thread-leaked)

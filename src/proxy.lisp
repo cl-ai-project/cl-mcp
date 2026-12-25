@@ -32,6 +32,7 @@
                 #:begin-send
                 #:note-response
                 #:cancel-request-record
+                #:request-session-id #:request-external-id
                 #:request-worker
                 #:request-outcome)
   (:import-from #:cl-mcp/src/reset-events
@@ -52,6 +53,7 @@
            #:verify-proxy-bindings
            #:%invalidate-proxy-cache
            #:*current-session-id*
+           #:cancel-registered-request
            #:cancel-request
            #:termination-phrase
            #:reset-notice))
@@ -606,6 +608,32 @@ it from the reset ledger (src/reset-events.lisp)."
                                  preserve-json-types)
         (unregister-request record)))))
 
+(defun cancel-registered-request (record)
+  "Cancel this exact RECORD, even if the same session has since reused its request id."
+  (let ((request-id (request-external-id record))
+        (caller-session-id (request-session-id record)))
+    (%ensure-cached-bindings)
+    (let ((verdict (cancel-request-record
+                    record
+                    (lambda (worker)
+                      ;; Why the worker is ending is recorded before it is
+                      ;; signalled, so the EOF the running request then meets
+                      ;; is not taken for a crash (src/reset-events.lisp).
+                      (ignore-errors
+                       (funcall %cached-record-worker-termination%
+                                worker :cancelled))
+                      ;; SIGTERM first to break the RPC blocked in its read:
+                      ;; it holds the stream lock KILL-WORKER needs.
+                      (ignore-errors
+                       (funcall %cached-signal-worker-terminate% worker))))))
+      (log-event :info "proxy.cancel"
+                 "request_id" (princ-to-string request-id)
+                 "session" caller-session-id
+                 "verdict" (string-downcase (symbol-name verdict)))
+      (when (eq :stopping verdict)
+        (ignore-errors (funcall %cached-kill-worker% (request-worker record))))
+      verdict)))
+
 (defun cancel-request (request-id &optional caller-session-id)
   "Cancel the request REQUEST-ID of CALLER-SESSION-ID, and return what that did,
 or NIL when that session has no such request in flight.
@@ -628,24 +656,4 @@ never for a session's other requests."
       (log-event :debug "proxy.cancel.not-found"
                  "request_id" (princ-to-string request-id))
       (return-from cancel-request nil))
-    (%ensure-cached-bindings)
-    (let ((verdict (cancel-request-record
-                    record
-                    (lambda (worker)
-                      ;; Why the worker is ending is recorded before it is
-                      ;; signalled, so the EOF the running request then meets
-                      ;; is not taken for a crash (src/reset-events.lisp).
-                      (ignore-errors
-                       (funcall %cached-record-worker-termination%
-                                worker :cancelled))
-                      ;; SIGTERM first to break the RPC blocked in its read:
-                      ;; it holds the stream lock KILL-WORKER needs.
-                      (ignore-errors
-                       (funcall %cached-signal-worker-terminate% worker))))))
-      (log-event :info "proxy.cancel"
-                 "request_id" (princ-to-string request-id)
-                 "session" caller-session-id
-                 "verdict" (string-downcase (symbol-name verdict)))
-      (when (eq :stopping verdict)
-        (ignore-errors (funcall %cached-kill-worker% (request-worker record))))
-      verdict)))
+    (cancel-registered-request record)))

@@ -2126,8 +2126,8 @@ Run tests for a system and return structured results with pass/fail counts and f
 ### Check the saved source
 
 After deleting or renaming a function, a normal run can pass because the old
-definition still answers in the REPL. To check what another process can build
-from disk, set `clean` to `true`.
+definition still answers in the REPL. To check saved source in a fresh
+cl-mcp worker, set `clean` to `true`.
 
 ```json
 {"system":"my-project/tests","clean":true}
@@ -2145,7 +2145,8 @@ The server allows one check at a time. With pooling enabled it needs a worker
 slot and counts towards `CL_MCP_MAX_POOL_SIZE`. A concurrent check or a full
 pool returns `execution_status="not-executed"`. The test timeout starts after
 worker startup.
-Cancelling an executing check stops the disposable worker. The result keeps
+Cancelling a running check or deleting its HTTP session stops the
+disposable worker. The result keeps
 the normal verdict, counts and bounded failure index. Inspection IDs described
 below are available only on normal runs because the disposable worker exits.
 

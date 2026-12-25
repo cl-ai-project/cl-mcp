@@ -16,6 +16,7 @@
    #:make-state
    #:repl-sessions
    #:repl-sessions-lock
+   #:verification-request
    #:*transport-session-id*
    #:*current-session-id*))
 
@@ -26,6 +27,9 @@
    (client-info :initform nil :accessor client-info)
    (protocol-version :initform nil :accessor protocol-version)
    (repl-sessions :initform (make-hash-table :test 'equal) :accessor repl-sessions)
+   ;; Also protected by REPL-SESSIONS-LOCK, so closing a session cannot
+   ;; race with the admission of a disposable verification worker.
+   (verification-request :initform nil :accessor verification-request)
    (repl-sessions-lock :initform (make-lock "repl-sessions") :reader repl-sessions-lock))
   (:documentation "Holds per-session state for an MCP connection."))
 

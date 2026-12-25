@@ -74,6 +74,7 @@ Capture warnings without muffling them or changing ASDF's failure policy."
            (with-output-to-string (out)
              (write-string summary out)
              (format out "~&Saved source checked in a disposable worker with a private cache.~%")
+             (format out "A pass can hide an undeclared dependency already in the worker.~%")
              (when (and count (plusp count))
                (format out "Load warnings (~D):~%" count)
                (when (> count (length warnings))

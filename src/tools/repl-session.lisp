@@ -9,10 +9,11 @@
   (:import-from #:cl-mcp/src/project-root
                 #:remember-session-project-root #:forget-session-project-root
                 #:with-session-project-root)
-  (:import-from #:cl-mcp/src/proxy #:*use-worker-pool*)
+  (:import-from #:cl-mcp/src/proxy #:*use-worker-pool* #:cancel-registered-request)
   (:import-from #:cl-mcp/src/state
                 #:*current-session-id* #:*transport-session-id*
-                #:make-dedicated-repl-id #:protocol-version #:repl-sessions #:repl-sessions-lock)
+                #:make-dedicated-repl-id #:protocol-version #:repl-sessions #:repl-sessions-lock
+                #:verification-request)
   (:import-from #:cl-mcp/src/tools/define-tool #:define-tool)
   (:import-from #:cl-mcp/src/tools/helpers
                 #:extract-arg #:make-ht #:result #:text-content #:tool-error)
@@ -67,7 +68,7 @@
 
 (defun close-repl-sessions (state)
   "Stop admitting calls to STATE's REPLs and release them after admitted calls finish."
-  (let (idle)
+  (let (idle verification)
     (with-lock-held ((repl-sessions-lock state))
       (let ((sessions (repl-sessions state)))
         (when sessions
@@ -78,7 +79,11 @@
                        (when (zerop (repl-session-active-requests entry))
                          (push (repl-session-id entry) idle))))
                    sessions)
-          (setf (repl-sessions state) nil))))
+          (setf (repl-sessions state) nil
+                verification (verification-request state)))))
+    ;; The disposable worker has no binding for RELEASE-SESSION to end.
+    ;; Signal it outside the session lock, leaving admitted REPL calls alone.
+    (when verification (cancel-registered-request verification))
     (dolist (repl-id idle)
       (%release-repl repl-id))))
 
