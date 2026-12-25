@@ -2,7 +2,7 @@
 
 (defpackage #:cl-mcp/src/source-document
   (:use #:cl)
-  (:import-from #:cl-mcp/src/source-lexer #:map-code-characters)
+  (:import-from #:cl-mcp/src/source-lexer #:mask-script-header #:map-code-characters)
   (:documentation "Source coordinates and standard-syntax spans for one version of a text.")
   (:export #:source-document #:make-source-document #:document-text
            #:document-nodes #:document-read-error #:document-position
@@ -111,7 +111,7 @@ receives the line index and returns the nodes and any partial read error."
 (defun document-list-spans (document)
   "Return the spans of top-level lists in DOCUMENT, including any unfinished last list.
 Use the same standard-syntax traversal as delimiter diagnostics and patch checks."
-  (let ((content (document-text document))
+  (let ((content (mask-script-header (document-text document)))
         (forms nil)
         (depth 0)
         start-pos start-line)

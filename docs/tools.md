@@ -1020,6 +1020,12 @@ The collapsed view ignores a leading UTF-8 byte order mark and reports
 `No top-level forms in this file.` when an empty or comment-only file
 would otherwise give a blank result. Use `collapsed=false` for the raw text.
 
+If a Lisp source file starts with `#!`, the structural readers, `lisp-check-parens`,
+`lisp-edit-form` and `lisp-patch-form` skip the interpreter line. This works for
+Roswell `.ros` scripts and `.lisp` scripts run with `sbcl --script`. Edits preserve
+the line, and locations count from the beginning of the original file.
+A later `#!` is read normally, even at the start of a nonzero-offset window.
+
 Inputs:
 - `path` (string, required): absolute path or project-relative.
 - `collapsed` (boolean, default `true`): when `true` and the file is Lisp source

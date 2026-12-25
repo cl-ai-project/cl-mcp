@@ -2,6 +2,7 @@
 
 (defpackage #:cl-mcp/src/cst
   (:use #:cl)
+  (:import-from #:cl-mcp/src/source-lexer #:mask-script-header)
   (:import-from #:cl-mcp/src/source-document
                 #:make-source-document #:document-nodes #:document-read-error
                 #:line-number-at #:make-source-span #:wrapper-name-p)
@@ -855,29 +856,23 @@ different object (an uninterned symbol, or NIL) than the parse without RECOVER."
 
 (defun parse-source-document (text &key readtable source-path initial-package recover)
   "Index TEXT and read its CST using the context and recovery of PARSE-TOP-LEVEL-FORMS.
-Preserve skipped input and any partial read error alongside the original text."
-  (check-lisp-nesting text)
-  (make-source-document
-   text :parser
-   (lambda (starts)
-     (let ((*line-table* starts)
-           (*package* *package*)
-           (*recover-reader-errors* recover))
-       (cond
-         (initial-package
-          (call-with-package-context
-           initial-package
-           (lambda ()
-             (%parse-top-level-forms-core text readtable))
-           :source-path source-path))
-         (source-path
-          (call-with-file-package-context
-           source-path
-           (lambda ()
-             (%parse-top-level-forms-core text readtable))
-           :text text))
-         (t
-          (%parse-top-level-forms-core text readtable)))))))
+Preserve skipped input and any partial read error alongside the original text.
+A script interpreter line is whitespace for the readers only."
+  (let ((input (mask-script-header text)))
+    (check-lisp-nesting input)
+    (make-source-document
+     text :parser
+     (lambda (starts)
+       (let ((*line-table* starts)
+             (*package* *package*)
+             (*recover-reader-errors* recover))
+         (flet ((parse () (%parse-top-level-forms-core input readtable)))
+           (cond
+             (initial-package
+              (call-with-package-context initial-package #'parse :source-path source-path))
+             (source-path
+              (call-with-file-package-context source-path #'parse :text input))
+             (t (parse)))))))))
 
 (defun parse-top-level-forms (text &key readtable source-path initial-package recover)
   "Parse TEXT into CST-NODE values. When READTABLE is provided, use that named readtable.

@@ -6,6 +6,7 @@
 
 (defpackage #:cl-mcp/src/lisp-edit-form-core
   (:use #:cl)
+  (:import-from #:cl-mcp/src/source-lexer #:mask-script-header)
   (:import-from #:cl-mcp/src/source-document
                 #:document-nodes #:document-read-error #:wrapper-name-p)
   (:shadowing-import-from #:cl-mcp/src/cst
@@ -1508,6 +1509,7 @@ before the breakage, which lisp-edit-form can still address. This is the one
 place the classification is made: %LOCATE-TARGET-FORM signals the condition
 through SIGNAL-FILE-UNPARSEABLE, and lisp-read-file renders its message under
 the forms it could still show."
+  (setf text (mask-script-header text))
   (make-condition 'file-unparseable-error
                   :path (native-path-namestring abs)
                   :readtable readtable
@@ -2022,7 +2024,8 @@ error lists available forms. TEXT may be an edit that has not been written yet."
                                     :editable-prefix (and nodes t)))
           ;; No anchor exists. A skipped form still has source, even if
           ;; none of its definitions are active in this image.
-          (when (and (null readtable) (= (length text) (%skip-blank-and-comments text 0)))
+          (when (and (null readtable)
+                     (= (length text) (%skip-blank-and-comments (mask-script-header text) 0)))
             (error "The file holds no top-level forms. ~A"
                    (%rewrite-whole-file-instruction abs)))
           (error "Form ~A ~A not found in ~A.~%~A" form-type form-name
@@ -2152,6 +2155,7 @@ by lisp-check-parens so its next-step hint rests on the same verdict."
       (if text (values text nil) (fs-read-file pn))
     (when truncated
       (return-from %file-unparseable-by-edit-tools-p (values nil :truncated nil)))
+    (setf source (mask-script-header source))
     ;; An error in the initial pass signals. After a readtable switch it
     ;; comes back as a second value, alongside the editable prefix.
     (multiple-value-bind (nodes failure)
