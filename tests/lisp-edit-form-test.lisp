@@ -4253,6 +4253,148 @@ handling and return the file's text afterwards."
             (ok (gethash "isError" result-obj))
             (ok (search "found \"]\"" text))))))))
 
+(defun %check-content-diagnostic (path content kind marker &key (operation "replace") readtable)
+  "Check both wire shapes against the caller's exact CONTENT and leave PATH intact."
+  (let* ((before (fs-read-file path))
+         (offset (search marker content))
+         (line (1+ (count #\Newline content :end offset)))
+         (column (- offset (or (position #\Newline content :end offset :from-end t) -1)))
+         (args (make-ht "file_path" path "form_type" "defun" "form_name" "target"
+                        "operation" operation "content" content)))
+    (when readtable (setf (gethash "readtable" args) readtable))
+    (dolist (version '("2025-06-18" "2025-11-25"))
+      (let ((state (cl-mcp/src/state:make-state)))
+        (setf (cl-mcp/src/state:protocol-version state) version)
+        (let* ((reply (cl-mcp/src/lisp-edit-form::lisp-edit-form-handler state 58 args))
+               (err (gethash "error" reply))
+               (result (gethash "result" reply))
+               (data (if err (gethash "data" err) (gethash "remediation" result)))
+               (message (if err (gethash "message" err)
+                            (gethash "text" (aref (gethash "content" result) 0)))))
+          (if (string= version "2025-11-25")
+              (ok (and result (gethash "isError" result)))
+              (ok (and err (eql -32602 (gethash "code" err)))))
+          (ok (hash-table-p data))
+          (when data
+            (ok (equal "content_parse_error" (gethash "code" data)))
+            (ok (equal kind (gethash "kind" data)))
+            (ok (eql offset (gethash "offset" data)))
+            (ok (eql line (gethash "line" data)))
+            (ok (eql column (gethash "column" data)))
+            (ok (search marker (gethash "snippet" data)))
+            (ok (<= (length (gethash "snippet" data)) 160))
+            (ng (find #\Return (gethash "snippet" data)))
+            (ok (equal "lisp-check-parens" (gethash "next_tool" data)))
+            (ok (equalp #("code") (gethash "required_args" data))))
+          (ok (search "lisp-check-parens" message))
+          (ok (search (format nil "line ~D, column ~D" line column) message))
+          (ok (string= before (fs-read-file path))))))))
+
+(deftest lisp-edit-form-reports-content-delimiters
+  (with-temp-file "tests/tmp/edit-form-bad-delimiters.lisp"
+      (format nil "(defun target () :old)~%")
+    (lambda (path)
+      (%check-content-diagnostic path (format nil "(defun target ()~%  (list '")
+                                 "unclosed" "(list")
+      (%check-content-diagnostic path (format nil "; 前~C~%  ) #<" #\Return)
+                                 "extra-close" ")")
+      (%check-content-diagnostic path (format nil "(defun target ()~%  (let ((y 1]~%   y))")
+                                 "mismatch" "]")
+      (%check-content-diagnostic path (format nil "(defun target ()~%  \"未完")
+                                 "unclosed-string" "\"未完")
+      (%check-content-diagnostic path "(defun target () #|unclosed"
+                                 "unclosed-block-comment" "#|"))))
+
+(deftest lisp-edit-form-reports-the-original-reader-position
+  (with-temp-file "tests/tmp/edit-form-bad-reader.lisp"
+      (format nil "(defun target () :old)~%")
+    (lambda (path)
+      (%check-content-diagnostic path (format nil "(defun target ()~%  (list \"日\" #?))")
+                                 "reader-error" "#?")
+      ;; A later delimiter error or a symbol named ] must not hide a
+      ;; dispatch macro the reader rejected while reading the trailing forms.
+      (%check-content-diagnostic path "(a) #? (" "reader-error" "#?")
+      (%check-content-diagnostic path "(a) ] #?" "reader-error" "#?")
+      (%check-content-diagnostic path "(a) ) #?" "extra-close" ") #?")
+      (dolist (operation '("replace" "insert_before" "insert_after"))
+        (%check-content-diagnostic
+         path (format nil "(a)~%(b)~%  ; fails later~%    #<bad>")
+         "reader-error" "#<" :operation operation))
+      (%check-content-diagnostic
+       path (format nil "(a) ~A #?~A" (make-string 300 :initial-element #\x)
+                    (make-string 300 :initial-element #\x))
+       "reader-error" "#?")
+      (when (%try-load "named-readtables")
+        (%check-content-diagnostic path (format nil "(a)~%  #<bad>")
+                                   "reader-error" "#<" :readtable "standard")))))
+
+(deftest lisp-edit-form-reports-content-with-a-feature-prefix
+  (with-temp-file "tests/tmp/edit-form-bad-prefix.lisp"
+      (format nil "(defun target () :old)~%")
+    (lambda (path)
+      (%check-content-diagnostic path "#-sbcl (defun target () #?)" "reader-error" "#?")
+      (%check-content-diagnostic path (format nil "; lead~%#+sbcl ; prefix~%  (list '")
+                                 "unclosed" "(list")
+      (%check-content-diagnostic path "  #+(not x y) (defun target () t)"
+                                 "feature-expression" "#+")
+      (%check-content-diagnostic path (format nil "; lead~%  #+sbcl")
+                                 "feature-expression" "#+"))))
+
+(deftest lisp-edit-form-content-distinguishes-the-eof-keyword
+  (with-temp-file "tests/tmp/edit-form-literal-eof.lisp"
+      (format nil "(defun target () :old)~%")
+    (lambda (path)
+      (let ((literal (ignore-errors
+                       (lisp-edit-form :file-path path :form-type "defun" :form-name "target"
+                                       :operation "replace" :content ":eof" :dry-run t))))
+        (ok (and literal (equal ":eof" (gethash "preview_form" literal)))))
+      (ok (handler-case
+              (progn
+                (lisp-edit-form :file-path path :form-type "defun" :form-name "target"
+                                :operation "replace" :content "(a) :eof" :dry-run t)
+                nil)
+            (cl-mcp/src/lisp-edit-form::multiple-top-level-forms-error () t)
+            (error () nil)))
+      (%check-content-diagnostic path ":eof #?" "reader-error" "#?")
+      (%check-content-diagnostic path "(a) :eof #?" "reader-error" "#?")
+      (%check-content-diagnostic path (format nil "(b) :eof~%; comment~%  #?")
+                                 "reader-error" "#?"))))
+
+(deftest lisp-edit-form-reports-early-custom-reader-positions
+  (let ((name :cl-mcp-test-early-position)
+        (table (copy-readtable nil)))
+    (set-macro-character #\@ (lambda (s c) (declare (ignore s c)) :at) nil table)
+    (named-readtables:register-readtable name table)
+    (unwind-protect
+         (with-temp-file "tests/tmp/edit-form-early-reader-position.lisp"
+             (format nil "(defun target () :old)~%")
+           (lambda (path)
+             (let ((readtable (symbol-name name)))
+               (%check-content-diagnostic path (format nil "; first~%  ) #<")
+                                          "reader-error" ")" :readtable readtable)
+               (%check-content-diagnostic path (format nil "#|ok|#~%  #|open~%  #|nested|#")
+                                          "reader-error" "#|open" :readtable readtable))))
+      (named-readtables:unregister-readtable name))))
+
+(deftest lisp-edit-form-points-to-the-dispatch-not-a-previous-comment
+  (with-temp-file "tests/tmp/edit-form-dispatch-position.lisp"
+      (format nil "(defun target () :old)~%")
+    (lambda (path)
+      (dolist (table '(nil "standard"))
+        (%check-content-diagnostic path "(a) #|x|#) #?" "extra-close" ") #?" :readtable table)
+        (%check-content-diagnostic path "(a) #|x|#," "reader-error" "," :readtable table)
+        (%check-content-diagnostic path "(a) #5?" "reader-error" "#5?" :readtable table)))))
+
+(deftest lisp-edit-form-reports-skipped-trailing-content
+  ;; The reader returns no object for the last expression. A package restart
+  ;; during the first read must not provide the offset for the second one.
+  (with-temp-file "tests/tmp/edit-form-suppressed-tail.lisp"
+      (format nil "(defun target () :old)~%")
+    (lambda (path)
+      (%check-content-diagnostic path "(a) #+(or) (b)" "reader-error" "#+")
+      (%check-content-diagnostic path (format nil "(unknown-edit-pkg-58::foo)~%  #+(or) (b)")
+                                 "reader-error" "#+"))))
+
 (deftest lisp-edit-form-handler-broken-file-is-tool-error
   (testing "a file that does not parse yields guidance as an isError result"
     (with-temp-file "tests/tmp/edit-form-handler-broken.lisp"
