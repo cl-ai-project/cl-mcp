@@ -5,6 +5,7 @@
   (:import-from #:rove
                 #:deftest #:testing #:ok #:skip)
   (:import-from #:cl-ppcre)
+  (:import-from #:named-readtables)
   (:import-from #:cl-mcp/src/project-root)
   (:import-from #:cl-mcp/src/lisp-edit-form)
   (:import-from #:cl-mcp/src/lisp-patch-form)
@@ -289,6 +290,65 @@ the test when the parse reports an error."
                         nodes)))
       (ok (= 3 (length expr-nodes))
           (format nil "Expected 3 expr nodes, got ~A" (length expr-nodes))))))
+
+(deftest cl-reader-recovers-missing-packages-without-exporting-or-evaluating
+  (let* ((tail "(defun result-239 () 42)")
+         (text (format nil "(list worker-pkg-239::private worker-pkg-239:public ~
+                            worker-pkg-239:|Mixed| #.(error \"must not run\"))~%~
+                            #+worker-pkg-239:feature (ignore-me)~%~A~%" tail)))
+    (ok (null (find-package "WORKER-PKG-239")))
+    (multiple-value-bind (nodes error) (parse-top-level-forms text :readtable :standard)
+      (ok (null error) (princ-to-string error))
+      (ok (= 3 (length nodes)))
+      (when (= 3 (length nodes))
+        (let ((form (cst-node-value (first nodes)))
+              (after (third nodes)))
+          (ok (equal '("PRIVATE" "PUBLIC" "Mixed") (mapcar #'symbol-name (subseq form 1 4))))
+          (ok (every (lambda (s) (null (symbol-package s))) (subseq form 1 4)))
+          (ok (read-time-evaluation-p (fifth form)))
+          (ok (eq :skipped (cst-node-kind (second nodes))))
+          (ok (= 3 (cst-node-start-line after)))
+          (ok (equal tail (subseq text (cst-node-start after) (cst-node-end after)))))))
+    (ok (null (find-package "WORKER-PKG-239"))))
+  (testing "a real syntax error following an absent package still stops the parse"
+    (multiple-value-bind (nodes error)
+        (parse-top-level-forms "(worker-pkg-239:ok) ) (hidden)" :readtable :standard)
+      (ok (typep error 'cl-mcp/src/cst:stray-right-parenthesis))
+      (ok (= 1 (length nodes)))
+      (ok (null (find-package "WORKER-PKG-239"))))))
+
+(deftest cl-reader-recognizes-the-current-parsers-temporary-packages
+  (let ((text (format nil "(worker-pkg-239::first)~%~
+                           (named-readtables:in-readtable :standard)~%~
+                           (worker-pkg-239:first) (worker-pkg-239:second) (after)")))
+    (multiple-value-bind (nodes error) (parse-top-level-forms text)
+      (ok (null error) (princ-to-string error))
+      (ok (= 5 (count :expr nodes :key #'cst-node-kind)))
+      (ok (null (find-package "WORKER-PKG-239"))))))
+
+(deftest cl-reader-does-not-replay-a-macro-or-publish-the-worker-package
+  (let ((table (copy-readtable nil))
+        (calls 0)
+        (observed nil)
+        (name 'readtable-probe-239))
+    (set-dispatch-macro-character
+     #\# #\?
+     (lambda (stream char arg)
+       (declare (ignore char arg))
+       (incf calls)
+       (prog1 (read stream t nil t)
+         (when (find-package "WORKER-PKG-239") (setf observed t))))
+     table)
+    (named-readtables:register-readtable name table)
+    (unwind-protect
+         (multiple-value-bind (nodes error)
+             (parse-top-level-forms "(list #?worker-pkg-239:use) (after)" :readtable name)
+           (ok (null error) (princ-to-string error))
+           (ok (= 2 (length nodes)))
+           (ok (= 1 calls))
+           (ok (not observed))
+           (ok (null (find-package "WORKER-PKG-239"))))
+      (named-readtables:unregister-readtable name))))
 
 (deftest parse-top-level-forms-defmethod-unknown-class
   (testing "defmethod with unknown package-qualified specializer parses successfully"

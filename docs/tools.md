@@ -1069,10 +1069,14 @@ Inputs:
   (`#\Nul`, `#\U+2192`, `#\RIGHTWARDS_ARROW`) are accepted, and a qualified symbol that a
   package of the server lacks (a typo, a newer API, `cl::foreign`) reads as a stand-in shown as
   `pkg:name`, interning nothing. Under a named readtable (a `readtable` argument or the file's
-  own `in-readtable`) SBCL's own reader reads the file, and the content of an edit to it is
-  checked the same way, so a symbol a package lacks is refused there rather than written; a
-  file that already holds one stops the parse at it, the error says so, and `fs-write-file`
-  with `allow_unparseable_overwrite` may then rewrite the file.
+  own `in-readtable`) SBCL reads the file and checks proposed edits with the same rules.
+  If the server lacks a package that exists in the worker, it can read `pkg:fn` and
+  `pkg::helper` as uninterned symbols and continue to the following definitions. This
+  preserves the source positions and does not load the application into the server.
+  The readtable itself must still be registered there. A single-colon reference to a
+  missing or internal symbol in an existing server package still fails. If the file
+  already contains such a reference, `fs-write-file` with `allow_unparseable_overwrite`
+  can rewrite the file.
 - `name_pattern` (string, optional): CL-PPCRE regex; matching definition names are
   expanded even in collapsed mode. A definition's name is the second element of a `def…` /
   `define-…` form -- plus, for an FFI definer such as CFFI's `(defcfun ("strlen" c-strlen) …)`,

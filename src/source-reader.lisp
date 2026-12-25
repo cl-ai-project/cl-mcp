@@ -7,7 +7,7 @@
   (:import-from #:eclector.parse-result
                 #:parse-result-client)
   (:import-from #:cl-mcp/src/utils/lenient-read
-                #:lenient-package-p)
+                #:lenient-package-p #:with-source-package-recovery)
   (:export #:source-syntax-client
            #:source-parse-client
            #:read-time-evaluation
@@ -246,9 +246,9 @@ counts; one that adds or changes any of these does not.  Only code points below
 under a named readtable, from a READTABLE argument or its own IN-READTABLE,
 which PARSE-TOP-LEVEL-FORMS hands to the CL-reader pass whatever syntax the
 readtable has.  SOURCE-READ-FROM-STRING and SOURCE-READ then read with CL:READ
-too, so content is held to what that file's reader can read back: no
-stand-ins, which SBCL's reader cannot make.  The editing tools bind it when a
-readtable designator is in effect for the target.")
+too. SBCL can finish a token naming an absent package as an uninterned
+symbol. A missing external symbol in a real package still fails the read.
+The editing tools bind this when a readtable designator applies to the target.")
 
 (defun source-read-from-string (string &key (eof-error-p t) eof-value (start 0) end
                                             preserve-whitespace)
@@ -257,8 +257,9 @@ SOURCE-SYNTAX-CLIENT when *READTABLE* has standard syntax
 (STANDARD-SYNTAX-READTABLE-P) and *READ-WITH-CL-READER* is false, else with
 CL:READ under SOURCE-READTABLE of it.
 So content validated with this reads exactly as the file it is written into
-will be read back -- #., #S and SBCL's character names included -- and a
-missing symbol of a real package is a stand-in, never an intern.  Run it inside
+will be read back -- #., #S and SBCL's character names included. Eclector
+uses stand-ins for missing symbols in real packages. The CL reader can
+recover absent packages while checking source. Run this inside
 CALL-WITH-LENIENT-PACKAGES, as the parser runs.  Returns the object and the
 index of the first character not read, as READ-FROM-STRING does."
   (if (and (not *read-with-cl-reader*) (standard-syntax-readtable-p *readtable*))
@@ -267,9 +268,10 @@ index of the first character not read, as READ-FROM-STRING does."
                                           :start start :end end
                                           :preserve-whitespace preserve-whitespace))
       (let ((*readtable* (source-readtable *readtable*)))
-        (read-from-string string eof-error-p eof-value
-                          :start start :end end
-                          :preserve-whitespace preserve-whitespace))))
+        (with-source-package-recovery
+          (read-from-string string eof-error-p eof-value
+                            :start start :end end
+                            :preserve-whitespace preserve-whitespace)))))
 
 (defun source-read (stream &optional (eof-error-p t) eof-value)
   "READ from STREAM as SOURCE-READ-FROM-STRING reads a string."
@@ -277,4 +279,4 @@ index of the first character not read, as READ-FROM-STRING does."
       (let ((eclector.reader:*client* (make-instance 'source-syntax-client)))
         (eclector.reader:read stream eof-error-p eof-value))
       (let ((*readtable* (source-readtable *readtable*)))
-        (read stream eof-error-p eof-value))))
+        (with-source-package-recovery (read stream eof-error-p eof-value)))))

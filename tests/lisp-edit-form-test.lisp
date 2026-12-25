@@ -2996,6 +2996,38 @@ handling and return the file's text afterwards."
              (ok (string= "target" (gethash "form_name" result)))
              (ok (search "(defun target () #?:client)" (fs-read-file path))))))))))
 
+(deftest named-readtable-edits-through-a-worker-package
+  (call-with-qualified-readtable
+   (lambda (name client-name)
+     (declare (ignore name))
+     (dolist (declared '(nil t))
+       (let* ((start (format nil "(named-readtables:in-readtable ~A)~%" client-name))
+              (prefix (format nil "~A(defun before () #?:ok)~%" (if declared start "")))
+              (middle "(defun uses (x) #?(worker-pkg-239::helper x))")
+              (tail "(defun after () 2)"))
+         (with-temp-file "tests/tmp/named-rt-edit-worker-package.lisp"
+             (format nil "~A~A~%~A~%" prefix middle tail)
+           (lambda (path)
+             (flet ((call (tool form &rest args)
+                      (let ((input (apply #'make-ht "file_path" path "form_type" "defun"
+                                          "form_name" form args)))
+                        (unless declared (setf (gethash "readtable" input) client-name))
+                        (call-readtable-tool tool input))))
+               (let ((preview (call "lisp-edit-form" "after" "operation" "delete"
+                                    "dry_run" t)))
+                 (ok (equal tail (gethash "original" preview)))
+                 (ok (eql (if declared 4 3) (gethash "line" preview))))
+               (call "lisp-patch-form" "uses"
+                     "old_text" "helper x" "new_text" "helper :changed")
+               (call "lisp-edit-form" "after" "operation" "replace"
+                     "content" "(defun after () #?(worker-pkg-239:public 3))")
+               (call "lisp-patch-form" "after" "old_text" "public 3" "new_text" "public 5")
+               (ok (equal (format nil "~A(defun uses (x) #?(worker-pkg-239::helper :changed))~%~
+                                       (defun after () #?(worker-pkg-239:public 5))~%"
+                                  prefix)
+                          (fs-read-file path)))
+               (ng (find-package "WORKER-PKG-239"))))))))))
+
 (deftest lisp-edit-form-multiple-matches-error
   (testing "multiple matches without index signals descriptive error"
     (with-temp-file "tests/tmp/edit-form-multi-match.lisp"

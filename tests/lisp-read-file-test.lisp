@@ -988,6 +988,27 @@ shapes issue #322 found invisible to name-based reading.")
                (ok (eq t (gethash "unparseable" (gethash "meta" direct))))
                (ok (eq t (gethash "unparseable" (gethash "meta" json))))))))))))
 
+(deftest named-readtable-lists-forms-past-a-worker-package
+  (call-with-qualified-readtable
+   (lambda (name client-name)
+     (declare (ignore name))
+     (with-temp-lisp-file "tests/tmp/named-rt-list-worker-package.lisp"
+         (format nil "(defun before () #?:start)~%~
+                      (defun uses (x) #?(worker-pkg-239::helper x) (worker-pkg-239:public x))~%~
+                      (defun after () #?:end)~%")
+       (lambda (path)
+         (let* ((result (call-readtable-tool
+                         "lisp-read-file"
+                         (cl-mcp/src/tools/helpers:make-ht
+                          "path" path "name_pattern" "^(uses|after)$" "readtable" client-name)))
+                (meta (gethash "meta" result))
+                (text (gethash "text" result)))
+           (ng (gethash "unparseable" meta) text)
+           (ok (eql 2 (gethash "name_matches" meta)))
+           (ok (search "#?(worker-pkg-239::helper x) (worker-pkg-239:public x)" text) text)
+           (ok (search "3: (defun after () #?:end)" text) text)
+           (ng (find-package "WORKER-PKG-239"))))))))
+
 (deftest lisp-read-file-raw-truncated-footer
   (testing "appends footer when content is truncated in raw mode"
     (with-temp-lisp-file "tests/tmp/footer-test.lisp"
