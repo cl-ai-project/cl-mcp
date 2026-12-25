@@ -722,6 +722,15 @@ shapes issue #322 found invisible to name-based reading.")
     (ok (search "(define-thing sym with newline ...)" (first lines))
         "the newline is shown as a space")))
 
+(deftest collapsed-multiline-list-name-cannot-impersonate-its-sibling
+  (let ((lines (%collapsed-lines "tests/tmp/read-multiline-setf.lisp"
+                                 (format nil "(defun (setf |X~%Y|) (v) :newline)~%~
+                                              (defun (setf |X Y|) (v) :space)~%"))))
+    (ok (= 2 (length lines)))
+    (ok (search "#<multiline name \"(setf |X\\nY|)\">" (first lines)) (first lines))
+    (ng (search "(setf |X Y|)" (first lines)))
+    (ok (search "(setf |X Y|)" (second lines)))))
+
 (defun %try-load (system)
   "Attempt to load SYSTEM via Quicklisp or ASDF. Returns T on success, NIL on failure."
   (handler-case

@@ -1024,8 +1024,10 @@ Inputs:
   with the spelling matched by `name_pattern`. Ordinary symbols appear in lower
   case without their package or `#:` (`(defpackage my-app ...)`). Escaped names
   retain case and spaces, so `|Foo|`, `|foo|` and `foo` are distinct. Ordinary
-  symbols such as `3d` and `4x4` keep their bare spelling. The outline replaces
-  line breaks inside a name with spaces to keep each entry on one line. It shows a
+  symbols such as `3d` and `4x4` keep their bare spelling. Breaks inside a single
+  symbol or string appear as spaces. A list name with an embedded line break
+  appears as `#<multiline name "(setf |X\nY|)">`. Copy the quoted JSON string
+  as `form_name` to preserve the break. The outline shows a
   string with its quotes (`(defsystem "mylib" ...)` for `"MyLib"`), and a list such as
   `(define-controller (show :require-token t) ...)`. A name over 80 characters is cut at
   the last space before the limit, or at 80 when it has none. A top-level call whose head

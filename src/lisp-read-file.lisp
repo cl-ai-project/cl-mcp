@@ -38,6 +38,7 @@
   (:import-from #:cl-mcp/src/utils/paths
                 #:normalize-path-for-display)
   (:import-from #:cl-mcp/src/utils/sanitize
+                #:encode-json-text
                 #:sanitize-for-json
                 #:sanitize-error-message)
   (:import-from #:cl-mcp/src/utils/nesting #:lisp-nesting-limit)
@@ -363,11 +364,14 @@ distinction between an uninterned symbol and a temporary package."
             (*print-circle* (circular-p name))
             (*print-pprint-dispatch* *signature-pprint-dispatch*)
             (*print-right-margin* most-positive-fixnum)
-            (text (write-to-string name :pretty t :escape t :case :downcase)))
-       (%downcase-name
-        (if (or (find #\Newline text) (find #\Return text))
-            (%collapse-whitespace-runs text)
-            (%collapse-whitespace text)))))))
+            (printed (write-to-string name :pretty t :escape t :case :downcase))
+            (text (%downcase-name (%collapse-whitespace printed))))
+       ;; A break left inside an escape is data. Flattening it could show
+       ;; another writer's exact (SETF |X Y|) selector. Give the JSON string
+       ;; the caller can use as form_name, including the escaped line break.
+       (if (or (find #\Newline text) (find #\Return text))
+           (format nil "#<multiline name ~A>" (encode-json-text text))
+           text)))))
 
 (defun %ffi-lisp-name (head name)
   "Return the Lisp name an FFI definer gives the definition named NAME, or NIL:

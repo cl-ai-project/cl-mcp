@@ -2241,7 +2241,8 @@ handling and return the file's text afterwards."
 
 (deftest a-flattened-name-does-not-select-another-definition
   (with-temp-file "tests/tmp/edit-form-newline-name.lisp"
-      (format nil "(defun |X~%Y| () :newline)~%(defun |x y| () :space)~%")
+      (format nil "(defun |X~%Y| () :newline)~%(defun |x y| () :space)~%~
+                   (defun (setf |X~%Y|) (v) :writer)~%(defun (setf |X Y|) (v) :other)~%")
     (lambda (path)
       (flet ((preview (name)
                (handler-case
@@ -2251,7 +2252,9 @@ handling and return the file's text afterwards."
                  (error (e) (princ-to-string e)))))
         (ok (search "Multiple matches" (preview "X Y")))
         (ok (search ":newline" (preview (format nil "|X~%Y|"))))
-        (ok (search ":space" (preview "|x y|")))))))
+        (ok (search ":space" (preview "|x y|")))
+        (ok (search ":writer" (preview (format nil "(setf |X~%Y|)"))))
+        (ok (search ":other" (preview "(setf |X Y|)")))))))
 
 (deftest selectors-ignore-the-callers-print-escape
   (with-temp-file "tests/tmp/edit-form-print-escape.lisp"
