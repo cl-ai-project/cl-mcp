@@ -435,9 +435,11 @@ budget pressure a real response is under."
                text))))
     (let ((text (check "(progn (write-line \"progress\") (error \"unique message\"))"
                        "unique message")))
-      (ok (search "progress" text))
+      (ok (search (format nil "progress~%~%Restarts:") text) text)
       (ok (search "Backtrace:" text)))
-    (check "(absent-package-312:missing)" "ABSENT-PACKAGE-312"))
+    (check "(absent-package-312:missing)" "ABSENT-PACKAGE-312")
+    (check "(+ 1 2))" "Reader error:")
+    (check "#<foo>" "Reader error:"))
   (testing "a different printed diagnostic is preserved"
     (let* ((response (cl-mcp/src/tools/response-builders:build-eval-response
                       "additional detail" nil "" ""

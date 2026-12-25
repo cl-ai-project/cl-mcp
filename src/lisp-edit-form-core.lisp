@@ -17,6 +17,7 @@
   (:import-from #:cl-mcp/src/utils/nesting #:lisp-nesting-limit)
   (:import-from #:cl-mcp/src/utils/printing
                 #:circular-p)
+  (:import-from #:eclector.reader)
   (:import-from #:cl-ppcre
                 #:scan-to-strings)
   (:import-from #:cl-mcp/src/cst
@@ -91,6 +92,8 @@
            #:feature-verdict
            #:inactive-form-nodes
            #:%symbol-name-text
+           #:%flatten-symbol-lines
+           #:%decode-name-token
            #:%downcase-name
            #:%collapse-whitespace
            #:%normalize-string
@@ -132,11 +135,43 @@
 
 (in-package #:cl-mcp/src/lisp-edit-form-core)
 
+(defmethod eclector.reader:interpret-symbol
+    ((client (eql 'potential-number)) stream package name internp)
+  ;; Only the token's kind matters. Never look up a package or intern a name.
+  (declare (ignore stream name internp))
+  (eq package :current))
+
+(defun %potential-number-symbol-p (name)
+  "Whether the printer's potential number NAME actually reads as a symbol.
+Limit this to possible number constituents. INTERPRET-TOKEN never reads
+reader macros and the client above leaves the symbol table alone."
+  (and (find-if #'digit-char-p name)
+       (every (lambda (ch) (or (upper-case-p ch) (digit-char-p ch) (find ch "+-./^_")))
+              name)
+       (let ((*read-base* 10))
+         (eq t (ignore-errors
+                 (with-input-from-string (stream "")
+                   (eclector.reader:interpret-token
+                    'potential-number stream (copy-seq name) nil)))))))
+
+(defun %flatten-symbol-lines (name)
+  "Replace line breaks with spaces for the outline and its legacy bare alias.
+Never trim. Even a leading or trailing break distinguishes a name from a
+plain symbol with no whitespace."
+  (substitute #\Space #\Return (substitute #\Space #\Newline name)))
+
 (defun %symbol-name-text (name &optional (case :downcase))
-  "Print the symbol name NAME without package syntax, escaping it when necessary.
-A new, uninterned symbol lets the Lisp printer handle mixed case, delimiters
-and numeric tokens without modifying any package."
-  (write-to-string (make-symbol name) :case case :gensym nil :pretty nil :readably nil))
+  "Print NAME without package syntax, escaping it when necessary.
+A new, uninterned symbol lets the Lisp printer handle case and delimiters.
+It also bars potential numbers. Keep ordinary names like 3d and 1+x bare."
+  (let ((text (write-to-string (make-symbol name) :case case :gensym nil
+                               :pretty nil :readably nil :escape t :base 10)))
+    (if (and (char= #\| (char text 0)) (%potential-number-symbol-p name))
+        (case case
+          (:downcase (string-downcase name))
+          (:capitalize (string-capitalize name))
+          (otherwise name))
+        text)))
 
 (defun %symbol-spellings (symbol)
   "Return the selector spellings for SYMBOL, with the printable one last.
@@ -148,7 +183,7 @@ A case-only alias could select an entirely different definition."
     (if (find-if (lambda (ch)
                    (member ch '(#\Space #\Tab #\Newline #\Return #\Page #\( #\) #\:)))
                  name)
-        (list (string-downcase name) printed)
+        (list (string-downcase (%flatten-symbol-lines name)) printed)
         (list printed))))
 
 (defun %downcase-name (text)
@@ -204,6 +239,16 @@ quoted table, say -- costs no stack depth; only nesting does."
                  (t node))))
       (walk tree))))
 
+(defparameter *selector-pprint-dispatch*
+  (let ((table (copy-pprint-dispatch nil)))
+    (set-pprint-dispatch 'symbol
+                         (lambda (stream symbol)
+                           (when (keywordp symbol) (write-char #\: stream))
+                           (write-string (%symbol-name-text (symbol-name symbol)) stream))
+                         0 table)
+    table)
+  "Spell a name inside a SETF or method signature just as at top level.")
+
 (defun %signature-text (object)
   "Return OBJECT, part of a definition's signature, printed as form names are
 compared: lower case, on one line, and with no package prefix on any symbol.
@@ -220,6 +265,7 @@ copy it forever, and printing it without labels would never end."
          (*package* (find-package "COMMON-LISP-USER"))
          (*print-gensym* nil)
          (*print-pretty* t)
+         (*print-pprint-dispatch* *selector-pprint-dispatch*)
          (*print-right-margin* most-positive-fixnum)
          (*print-readably* nil)
          (*print-circle* circular))
@@ -777,12 +823,15 @@ is kept."
                (when pending-space
                  (write-char #\Space out)
                  (setf pending-space nil))
-               (if (and (token-start-p) (not (find c "():\"'`,#")))
+               (if (and (token-start-p) (not (find c "()\"'`,#")))
                    ;; Copy the token from just past its last colon.  A colon
                    ;; between |...| escapes is part of the name, not a
                    ;; package marker, and whitespace there does not end it.
                    (multiple-value-bind (end colon) (%token-end-and-colon s i)
                      (let ((token (subseq s (if colon (1+ colon) i) end)))
+                       ;; A leading colon belongs to the keyword. Read
+                       ;; :|A  B| as a unit so its two spaces survive.
+                       (when (eql colon i) (write-char #\: out))
                        (write-string (%canonical-escaped-token token) out))
                      (setf i end))
                    (progn

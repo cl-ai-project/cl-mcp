@@ -441,8 +441,12 @@ execution_status is \"execution-unknown\"."
                 (format s "~&~%;; stderr~%~A" stderr))
               (when error-context
                 (let ((restarts (getf error-context :restarts)))
-                  (unless same-message
-                    (format s "~&~%[~A] ~A" ctype (or message "")))
+                  (cond
+                    ((not same-message)
+                     (format s "~&~%[~A] ~A" ctype (or message "")))
+                    ((and (or restarts (getf error-context :frames))
+                          (or (plusp (length stdout)) (plusp (length stderr))))
+                     (format s "~&~%")))
                   (when restarts
                     (format s "~&Restarts: ~{~A~^, ~}"
                             (mapcar (lambda (r)

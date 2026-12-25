@@ -80,6 +80,19 @@
         (ok (search ":mixed" text))
         (ng (search ":lower" text))))))
 
+(deftest collapsed-symbol-names-distinguish-potential-numbers
+  (let ((names '("1+x" "3d" "2d" "4x4" "2x" "1d" "16x9" "+x1" "-x1" "_x1" "1/x"
+                 "2^n" "1e" "10k" "5a5" "1-2" "1_000" "|3d|" "|12|" "|1E2|" "|1/2|")))
+    (with-temp-lisp-file "tests/tmp/read-potential-numbers.lisp"
+        (format nil "~{(defclass ~A () ())~%~}" names)
+      (lambda (path)
+        (let ((text (gethash "content" (lisp-read-file path))))
+          (dolist (name names)
+            (ok (search (format nil "(defclass ~A " name) text) name)))
+        (let ((report (lisp-read-file path :name-pattern "^3d$")))
+          (ok (= 1 (gethash "name_matches" (gethash "meta" report))))
+          (ok (search "(defclass 3d () ())" (gethash "content" report))))))))
+
 (deftest collapsed-empty-files-and-initial-byte-order-mark
   (dolist (source (list "" "    " (format nil "; note~%#| only comments |#~%")))
     (with-temp-lisp-file "tests/tmp/read-empty.lisp" source

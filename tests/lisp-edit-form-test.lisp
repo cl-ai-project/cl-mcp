@@ -2228,6 +2228,59 @@ handling and return the file's text afterwards."
           (ok (search "(defun |foo| () :lower)" after))
           (ng (search ":plain" after)))))))
 
+(deftest method-keyword-escapes-survive-normalization
+  (with-temp-file "tests/tmp/edit-form-keyword-spaces.lisp"
+      (format nil "(defmethod f ((x (eql :|A  B|))) :two)~%~
+                   (defmethod f ((x (eql :|A B|))) :one)~%~
+                   (defmethod g :|A  B| (x) :two)~%(defmethod g :|A B| (x) :one)~%")
+    (lambda (path)
+      (dolist (name '("f ((x (eql :|A  B|)))" "g :|A  B| (x)"))
+        (let ((preview (lisp-edit-form :file-path path :form-type "defmethod"
+                                      :form-name name :operation "delete" :dry-run t)))
+          (ok (search ":two" (gethash "original" preview))))))))
+
+(deftest a-flattened-name-does-not-select-another-definition
+  (with-temp-file "tests/tmp/edit-form-newline-name.lisp"
+      (format nil "(defun |X~%Y| () :newline)~%(defun |x y| () :space)~%")
+    (lambda (path)
+      (flet ((preview (name)
+               (handler-case
+                   (gethash "original"
+                            (lisp-edit-form :file-path path :form-type "defun"
+                                            :form-name name :operation "delete" :dry-run t))
+                 (error (e) (princ-to-string e)))))
+        (ok (search "Multiple matches" (preview "X Y")))
+        (ok (search ":newline" (preview (format nil "|X~%Y|"))))
+        (ok (search ":space" (preview "|x y|")))))))
+
+(deftest selectors-ignore-the-callers-print-escape
+  (with-temp-file "tests/tmp/edit-form-print-escape.lisp"
+      (format nil "(defun |Foo| () :mixed)~%")
+    (lambda (path)
+      (let ((*print-escape* nil))
+        (ok (handler-case
+                (progn
+                  (lisp-edit-form :file-path path :form-type "defun" :form-name "foo"
+                                  :operation "delete" :dry-run t)
+                  nil)
+              (error (e) (search "not found" (princ-to-string e)))))))))
+
+(deftest potential-numbers-keep-their-source-spelling
+  (with-temp-file "tests/tmp/edit-form-potential-numbers.lisp"
+      (format nil "(defclass 3d () ())~%(defclass |3d| () ())~%(defun 4x4 () :plain)~%~
+                   (defun (setf 3d) (v) v)~%(defmethod area ((x 3d)) x)~%")
+    (lambda (path)
+      (loop for (type name expected)
+              in '(("defclass" "3d" "defclass 3d") ("defclass" "|3D|" "defclass 3d")
+                   ("defclass" "|3d|" "defclass |3d|") ("defun" "(setf 3d)" "(setf 3d)")
+                   ("defmethod" "area ((x 3d))" "((x 3d))"))
+            do (let ((preview (lisp-edit-form :file-path path :form-type type
+                                              :form-name name :operation "delete" :dry-run t)))
+                 (ok (search expected (gethash "original" preview)))))
+      (lisp-patch-form :file-path path :form-type "defun" :form-name "4x4"
+                       :old-text ":plain" :new-text ":patched")
+      (ok (search "(defun 4x4 () :patched)" (fs-read-file path))))))
+
 (deftest symbol-escapes-do-not-reinterpret-string-names
   (with-temp-file "tests/tmp/edit-form-bar-string-name.lisp"
       (format nil "(defthing \"|FOO|\" :bars)~%(defthing \"foo\" :plain)~%")

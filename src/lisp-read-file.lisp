@@ -44,7 +44,8 @@
   (:import-from #:cl-mcp/src/utils/strings
                 #:ensure-trailing-newline)
   (:import-from #:cl-mcp/src/lisp-edit-form-core
-                #:%symbol-name-text #:%downcase-name #:%collapse-whitespace
+                #:%symbol-name-text #:%flatten-symbol-lines
+                #:%downcase-name #:%collapse-whitespace
                 #:%feature-prefix-end
                 #:%skipped-feature-node-p
                 #:%wrapper-head-p
@@ -353,7 +354,7 @@ distinction between an uninterned symbol and a temporary package."
     ((symbolp name)
      (let ((text (symbol-name name)))
        (if (or (find #\Newline text) (find #\Return text))
-           (%collapse-whitespace-runs text)
+           (%flatten-symbol-lines text)
            (%symbol-name-text text))))
     ((stringp name)
      (string-downcase (%collapse-whitespace-runs (prin1-to-string name))))
