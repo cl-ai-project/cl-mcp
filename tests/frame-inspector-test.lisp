@@ -374,24 +374,16 @@
 (defstruct debugger-preview-record payload)
 
 #+sbcl
-(defstruct frame-preview-packet
-  "Three slots to check preview order, total slot count and a nested array handle."
-  header
-  flags
-  data)
-
-#+sbcl
-(setf (documentation 'frame-preview-packet-header 'function)
-      "First marker in the preview, before the flags."
-      (documentation 'frame-preview-packet-flags 'function)
-      "Second marker in the preview, between the header and the array."
-      (documentation 'frame-preview-packet-data 'function)
-      "Large heap array whose handle must survive in the final preview row.")
+(defclass frame-preview-message ()
+  ((header :initform 1 :documentation "First marker in the preview.")
+   (flags :initform 2 :documentation "Second marker before the final slot.")
+   (data :initarg :data :documentation "Large heap array to inspect through its preview ID."))
+  (:documentation "Exercise slot count and order in both frame preview collectors."))
 
 #+sbcl
 (deftest frame-previews-count-all-slots-and-keep-large-slot-handles
   (let* ((data (make-array 40000 :initial-element 7))
-         (record (make-frame-preview-packet :header 1 :flags 2 :data data)))
+         (record (make-instance 'frame-preview-message :data data)))
     (dolist (ordinary-p '(nil t))
       (let* ((*object-registry* (make-object-registry))
              (context (capture-preview-local record #'error ordinary-p))
@@ -437,6 +429,7 @@
             (ok (equal "CHARACTER" (gethash "type" (third elements))))
             (ok (equal "A" (gethash "value" (third elements))))
             (ok (equal "structure" (gethash "kind" record)))
+            (ok (eql 1 (gethash "slot_count" (gethash "meta" record))))
             (ok (eql 73 (gethash "value" (gethash "value"
                                                  (first (gethash "slots" record))))))
             (ok (equal "circular-ref" (gethash "kind" self)))
