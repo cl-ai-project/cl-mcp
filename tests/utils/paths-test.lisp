@@ -225,6 +225,30 @@
                         (ok (broad-root-p alias)))
                    (sb-posix:unlink alias)))))))))))
 
+(deftest home-ancestors-include-intermediate-link-targets
+  ;; alias/tree/home resolves through lexical/tree, then into actual/home.
+  ;; Exercise the policy with this HOME without changing the process environment.
+  (call-with-temp-project-root
+   (lambda (tmp)
+     (flet ((dir (name) (merge-pathnames name tmp)))
+       (ensure-directories-exist (dir "lexical/tree/"))
+       (ensure-directories-exist (dir "actual/home/project/"))
+       (unwind-protect
+            (progn
+              (sb-posix:symlink "lexical" (uiop:native-namestring (dir "alias")))
+              (sb-posix:symlink "../../actual/home"
+                                (uiop:native-namestring (dir "lexical/tree/home")))
+              (sb-posix:symlink "lexical/tree" (uiop:native-namestring (dir "other")))
+              (flet ((ancestor-p (name)
+                       (let ((path (dir name)))
+                         (cl-mcp/src/utils/paths::%home-ancestor-p
+                          path (truename path) (dir "alias/tree/home/")))))
+                (dolist (name '("alias/tree/" "lexical/tree/" "other/" "actual/" "actual/home/"))
+                  (ok (ancestor-p name) name))
+                (ok (not (ancestor-p "actual/home/project/")))))
+         (dolist (name '("other" "lexical/tree/home" "alias"))
+           (ignore-errors (sb-posix:unlink (uiop:native-namestring (dir name))))))))))
+
 (deftest discovery-judges-files-and-directories-by-truename
   (call-with-temp-project-root
    (lambda (tmp)

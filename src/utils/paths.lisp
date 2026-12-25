@@ -445,28 +445,35 @@ Match the directories themselves and aliases, leaving projects below them usable
 
 (declaim (ftype (function ((or string pathname)) boolean) broad-root-p))
 
+(defun %home-ancestor-p (dir resolved home)
+  "Whether DIR or its truename RESOLVED contains HOME, including HOME itself."
+  (when (and home (uiop:absolute-pathname-p home))
+    (flet ((contains-p (path)
+             (or (path-inside-p path dir)
+                 (path-inside-p path resolved))))
+      ;; If HOME crosses two links, the resolved parent of the first
+      ;; spelling can be in a different tree from the final home directory.
+      (or (contains-p home)
+          (loop for parent = home then (uiop:pathname-parent-directory-pathname parent)
+                while (rest (pathname-directory parent))
+                thereis (contains-p (uiop:truename* parent)))))))
+
 (defun broad-root-p (dir-path)
   "Reject system directories, HOME itself and every ancestor of HOME.
-Check both spellings and truenames. HOME can be a link under a different
-parent, and a system directory can itself be a link, e.g. /tmp on macOS."
+Check both spellings and truenames. A system directory can itself be a
+link, e.g. /tmp on macOS."
   (let* ((dir (uiop:ensure-directory-pathname dir-path))
          (resolved (uiop:truename* dir))
          (env (uiop:getenvp "HOME"))
-         (home (and env (uiop:parse-unix-namestring env :ensure-directory t)))
-         (absolute-home (and home (uiop:absolute-pathname-p home) home))
-         (real-home (and absolute-home (uiop:truename* absolute-home))))
-    (flet ((contains-home-p (candidate)
-             (or (path-inside-p absolute-home candidate)
-                 (path-inside-p real-home candidate))))
-      (or (contains-home-p dir)
-          (contains-home-p resolved)
-          (some (lambda (name)
-                  (let ((blocked (pathname name)))
-                    (or (equal dir blocked)
-                        (and resolved
-                             (or (equal resolved blocked)
-                                 (equal resolved (uiop:truename* blocked)))))))
-                *broad-root-deny-list*)))))
+         (home (and env (uiop:parse-unix-namestring env :ensure-directory t))))
+    (or (%home-ancestor-p dir resolved home)
+        (some (lambda (name)
+                (let ((blocked (pathname name)))
+                  (or (equal dir blocked)
+                      (and resolved
+                           (or (equal resolved blocked)
+                               (equal resolved (uiop:truename* blocked)))))))
+              *broad-root-deny-list*))))
 
 (defun native-path-namestring (pathname)
   "Return PATHNAME as a filesystem path string, or NIL for NIL.
