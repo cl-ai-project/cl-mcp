@@ -48,6 +48,7 @@
            #:*use-worker-pool*
            #:*worker-generation-check*
            #:*proxy-rpc-timeout*
+           #:%effective-rpc-timeout #:%clamp-timeout-param #:%proxy-error-result
            #:verify-proxy-bindings
            #:%invalidate-proxy-cache
            #:*current-session-id*

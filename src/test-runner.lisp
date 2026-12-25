@@ -4,6 +4,7 @@
   (:use #:cl)
   (:import-from #:alexandria #:copy-hash-table)
   (:import-from #:cl-mcp/src/state #:protocol-version)
+  (:import-from #:cl-mcp/src/test-runner/clean #:run-clean-tests)
   (:import-from #:cl-mcp/src/test-runner-core
                 #:run-tests
                 #:detect-test-framework
@@ -83,7 +84,13 @@ Set discover_only=true to list selectable Rove or FiveAM test names. Loading
 still runs top-level code. Use a returned name in test or an array in tests.
 Check resolved_asd and asd_location to confirm which copy of the test system ran.
 
-The system is reloaded from disk first, so no load-system is needed after an
+Set clean=true to check saved source in a disposable worker with a private
+compilation cache. The session keeps its definitions and object IDs. The report
+includes load_warnings and image_drift (extra definitions, exports, package uses
+and loaded systems relative to a fresh load). No inspection IDs are issued for
+the temporary worker. Check image_drift.status before interpreting its lists.
+
+By default the system is reloaded from disk first, so no load-system is needed after an
 edit, and test/tests names resolve against the freshly loaded packages.  The
 test system and its direct <system>/... dependencies are cleared and their .asd
 read again, so every system defined there that the test system reaches is loaded
@@ -217,6 +224,9 @@ Examples:
          (framework :type :string :required nil
                     :description "Force framework: 'rove', 'fiveam', 'prove', 'asdf', or 'auto'
 (default: auto-detect from the system's :depends-on). Any other value runs the ASDF fallback")
+         (clean :type :boolean :default nil
+                :description "Rebuild and test in a fresh worker. Keep the session intact and
+report differences from the live image when available.")
          (discover-only :type :boolean :default nil
                         :description "List test names without executing tests. Rove and FiveAM
 only. Omit test and tests, then pass names from the result to a second call.")
@@ -230,31 +240,33 @@ and FiveAM only; exclusive with test")
                           :description "Positive seconds to wait for the test run to complete
 (default: 300). Increase for large test suites."))
   :body
-  (%publish-test-report
-   (with-proxy-dispatch (id "worker/run-tests"
-                           (make-ht "system" system
-                                    "framework" framework
-                                    "discover_only" discover-only
-                                    "test" test
-                                    "tests" tests
-                                    "timeout_seconds" timeout-seconds))
-     (let ((effective-timeout (or (coerce-timeout-seconds timeout-seconds) 300)))
-       (multiple-value-bind (test-result status thread-leaked)
-           (call-with-test-run-deadline
-            (lambda ()
-              (run-tests system
-                         :framework framework
-                         :discover-only discover-only
-                         :test test
-                         :tests tests))
-            effective-timeout)
-         (result id
-                 (build-run-tests-response
-                  (ecase status
-                    (:ok test-result)
-                    (:timeout (make-timeout-result test-result
-                                                   :thread-leaked thread-leaked))
-                    ;; Re-signal so real failures stay visible instead of
-                    ;; being reported as a bogus test result.
-                    (:error (error test-result))))))))
-   (protocol-version state)))
+  (let ((params (make-ht "system" system
+                         "framework" framework
+                         "discover_only" discover-only
+                         "test" test
+                         "tests" tests
+                         "timeout_seconds" timeout-seconds)))
+    (%publish-test-report
+     (if clean
+         (result id (run-clean-tests id params))
+         (with-proxy-dispatch (id "worker/run-tests" params)
+           (let ((effective-timeout (or (coerce-timeout-seconds timeout-seconds) 300)))
+             (multiple-value-bind (test-result status thread-leaked)
+                 (call-with-test-run-deadline
+                  (lambda ()
+                    (run-tests system
+                               :framework framework
+                               :discover-only discover-only
+                               :test test
+                               :tests tests))
+                  effective-timeout)
+               (result id
+                       (build-run-tests-response
+                        (ecase status
+                          (:ok test-result)
+                          (:timeout (make-timeout-result test-result
+                                                         :thread-leaked thread-leaked))
+                          ;; Re-signal so real failures stay visible instead of
+                          ;; being reported as a bogus test result.
+                          (:error (error test-result)))))))))
+     (protocol-version state))))

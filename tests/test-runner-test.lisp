@@ -25,6 +25,31 @@
     ;; Rove is loaded since we're using it for tests
     (ok (eq :rove (detect-test-framework "any-system")))))
 
+(deftest disposable-reports-omit-worker-handles
+  (let* ((failures
+           (coerce
+            (loop for i below 35
+                  collect (cl-mcp/src/tools/helpers:make-ht
+                           "test_name" (format nil "failed-~D" i)
+                           "reason" (make-string 1800 :initial-element #\x)))
+            'vector))
+         (input (cl-mcp/src/tools/helpers:make-ht
+                 "failed" 35 "framework" "rove" "failed_tests" failures
+                 "available_tests" (make-array 22 :initial-element "name")))
+         (normal (build-run-tests-response input))
+         (reply (build-run-tests-response input :retain-objects nil))
+         (text (gethash "text" (aref (gethash "content" reply) 0))))
+    (ok (gethash "object_id" (aref (gethash "failures_index" normal) 0)))
+    (ok (gethash "available_tests_object_id" normal))
+    (ok (equal "fail" (gethash "verdict" reply)))
+    (ok (= 30 (length (gethash "failures_index" reply))))
+    (ok (eql 5 (gethash "tests" (gethash "failures_index_rest" reply))))
+    (ok (eql 2 (gethash "available_tests_omitted" reply)))
+    (ok (not (search "object_id" (cl-mcp/src/utils/sanitize:encode-json-line reply))))
+    (ok (not (search "object-id" text)))
+    (ok (not (search "inspect-object" text)))
+    (ok (search "available_tests" text))))
+
 (deftest detect-test-framework-prefers-the-systems-own-dependency
   (testing "a FiveAM system is detected as FiveAM even with Rove in the image"
     ;; This suite already has Rove loaded. A FiveAM system must select its

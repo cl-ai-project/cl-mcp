@@ -1,0 +1,198 @@
+;;;; tests/clean-tests-test.lisp
+;;;; Process tier. Keep a real session alive across a saved-source check.
+
+(defpackage #:cl-mcp/tests/clean-tests-test
+  (:use #:cl)
+  (:import-from #:rove #:deftest #:ok #:skip)
+  (:import-from #:cl-mcp/src/pool #:find-session-worker)
+  (:import-from #:cl-mcp/src/project-root #:*project-root*)
+  (:import-from #:cl-mcp/src/protocol #:make-state #:process-json-line)
+  (:import-from #:cl-mcp/src/proxy #:*use-worker-pool* #:proxy-to-worker #:cancel-request)
+  (:import-from #:cl-mcp/src/request-lifecycle #:find-request)
+  (:import-from #:cl-mcp/src/state #:*current-session-id* #:*transport-session-id*
+                #:protocol-version)
+  (:import-from #:cl-mcp/src/tools/helpers #:make-ht)
+  (:import-from #:cl-mcp/src/utils/sanitize #:encode-json-line)
+  (:import-from #:cl-mcp/tests/test-helpers #:with-pool #:spawn-available-p)
+  (:shadowing-import-from #:cl-mcp/tests/client-json #:parse))
+
+(in-package #:cl-mcp/tests/clean-tests-test)
+
+(declaim (optimize (safety 3) (debug 3)))
+
+(defun %write-file (name text)
+  (let ((path (merge-pathnames name *project-root*)))
+    (ensure-directories-exist path)
+    (with-open-file (out path :direction :output :if-exists :supersede
+                              :if-does-not-exist :create)
+      (write-line text out))))
+
+(defun %fixture (name)
+  (%write-file "clmcp-drift.asd"
+               "(defsystem \"clmcp-drift\" :depends-on (\"rove\")
+                  :components ((:file \"checks\")))")
+  (%write-file "clmcp-drift-extra.asd" "(defsystem \"clmcp-drift-extra\")")
+  (%write-file "checks.lisp"
+               (format nil "(defpackage #:clmcp-drift (:use #:cl #:rove))
+(in-package #:clmcp-drift)
+(defun ~A () 42)
+(defgeneric read-value (x))
+(defmethod read-value ((x integer)) x)
+(deftest from-disk (ok (= 42 (old-name))))
+(deftest other (ok (= 1 (read-value 1))))" name)))
+
+(defun %reply (state &rest options)
+  (let* ((args (apply #'make-ht "system" "clmcp-drift" options))
+         (request (make-ht "jsonrpc" "2.0" "id" 318 "method" "tools/call"
+                           "params" (make-ht "name" "run-tests" "arguments" args)))
+         (reply (parse (process-json-line (encode-json-line request) state)))
+         (result (gethash "result" reply)))
+    (unless result
+      (error "No run-tests response in ~A" (encode-json-line reply)))
+    result))
+
+(defun %run (state &rest options)
+  (let ((reply (apply #'%reply state options)))
+    (unless (gethash "structuredContent" reply)
+      (error "No test report in ~A" (encode-json-line reply)))
+    (gethash "structuredContent" reply)))
+
+(defun %in-session (code)
+  (let ((reply (proxy-to-worker 7 "worker/eval" (make-ht "code" code))))
+    (when (or (gethash "isError" reply) (gethash "error_context" reply))
+      (error "Fixture evaluation failed: ~A" (encode-json-line reply)))
+    reply))
+
+(defun %verify-mismatch (report)
+  (let ((summary (gethash "summary" report))
+        (drift (gethash "image_drift" report)))
+    (ok (gethash "clean" report))
+    (ok (equal "fail" (gethash "verdict" report)) summary)
+    (ok (eql 1 (gethash "failed" report)))
+    (ok (eql 0 (gethash "passed" report)) "the selected test ran alone")
+    (ok (search "OLD-NAME" (string-upcase (encode-json-line (gethash "load_warnings" report)))))
+    (ok (search "OLD-NAME" (string-upcase summary)))
+    (ok (search "Saved source" summary))
+    (ok (not (search "object_id" (encode-json-line report))))
+    (ok (not (search "object-id:" summary)))
+    (ok (and drift (equal "compared" (gethash "status" drift))))
+    (loop for (field needle) in '(("functions" "OLD-NAME") ("macros" "LIVE-MACRO")
+                                  ("methods" "STRING") ("exports" "ONLY-EXPORTED")
+                                  ("uses" "CLMCP-LIVE-USE") ("systems" "clmcp-drift-extra"))
+          do (ok (and drift (some (lambda (s) (search needle s)) (gethash field drift)))
+                 field))
+    (ok (not (search "INTEGER" (encode-json-line drift)))
+        "an unchanged method must not be reported")
+    (ok (not (search "NEW-NAME" (encode-json-line drift)))
+        "a definition only on disk is not an image-only definition")))
+
+(defun %cancel-verification (state)
+  ;; Only the disposable worker should receive the cancellation.
+  (let* ((root *project-root*)
+         (started (merge-pathnames "entered" root))
+         (session *current-session-id*)
+         (live (find-session-worker session))
+         (result nil))
+    (%write-file "checks.lisp"
+                 (format nil "(defpackage #:clmcp-drift (:use #:cl #:rove))
+(in-package #:clmcp-drift)
+(deftest waiting
+  (with-open-file (out ~S :direction :output) (write-line \"entered\" out))
+  (sleep 60))" started))
+    (let ((thread
+            (sb-thread:make-thread
+             (lambda ()
+               (let ((*project-root* root)
+                     (*use-worker-pool* t)
+                     (*current-session-id* session)
+                     (*transport-session-id* session))
+                 (setf result (%reply state "clean" t))))
+             :name "verify-saved-source")))
+      (unwind-protect
+           (progn
+             (loop repeat 600
+                   until (or (probe-file started) (not (sb-thread:thread-alive-p thread)))
+                   do (sleep 0.05))
+             (ok (probe-file started))
+             (ok (eq :stopping (cancel-request 318 session)))
+             (sb-thread:join-thread thread :timeout 30 :default nil)
+             (ok (and result (gethash "isError" result)))
+             (ok (and result (equal "execution-unknown" (gethash "execution_status" result))))
+             (ok (null (find-request session 318)))
+             (ok (eq live (find-session-worker session)))
+             (ok (search "42" (encode-json-line (%in-session "(clmcp-drift::old-name)")))))
+        (when (sb-thread:thread-alive-p thread)
+          (cancel-request 318 session)
+          (sb-thread:join-thread thread :timeout 30 :default nil))))))
+
+(defun %without-session (state)
+  ;; A first call must not acquire a session worker. Outputs outside
+  ;; the project must also retain their directory tree in the private cache.
+  (%write-file "checks.lisp"
+               "(defpackage #:clmcp-drift (:use #:cl #:rove))
+(in-package #:clmcp-drift)
+(eval-when (:compile-toplevel)
+  (let* ((cache cl-mcp/src/worker/fasl-cache:*worker-fasl-cache*)
+         (a (asdf:apply-output-translations #P\"/tmp/one/checks.fasl\"))
+         (b (asdf:apply-output-translations #P\"/tmp/two/checks.fasl\")))
+    (assert (and (uiop:subpathp a cache) (uiop:subpathp b cache) (not (equal a b))))))
+(deftest only (error \"discovery must not run this\"))")
+  (let ((discovery (%run state "clean" t "discover_only" t)))
+    (ok (equal "discovered" (gethash "verdict" discovery)) (gethash "summary" discovery))
+    (ok (eql 1 (gethash "discovered" discovery)))
+    (ok (equal "unavailable" (gethash "status" (gethash "image_drift" discovery))))
+    (ok (not (find-session-worker *current-session-id*))))
+  (%write-file "checks.lisp" "(eval-when (:compile-toplevel) (error \"cold failure\"))")
+  (let ((failed (%run state "clean" t)))
+    (ok (equal "load-failed" (gethash "verdict" failed)))
+    (ok (search "cold failure" (gethash "summary" failed)))
+    (ok (equal "unavailable" (gethash "status" (gethash "image_drift" failed))))
+    (ok (not (find-session-worker *current-session-id*)))))
+
+(deftest saved-source-check-preserves-the-repl
+  (if (not (spawn-available-p))
+      (skip "Worker spawning is unavailable")
+      (let* ((*use-worker-pool* t)
+             (*current-session-id* "saved-source")
+             (*project-root*
+               (merge-pathnames (format nil "clmcp-check-~36R/"
+                                        (random most-positive-fixnum (make-random-state t)))
+                                (uiop:temporary-directory)))
+             (state (make-state)))
+        (setf (protocol-version state) "2025-11-25")
+        (unwind-protect
+             (with-pool ()
+               (%fixture "old-name")
+               (%without-session state)
+               (%fixture "old-name")
+               (ok (equal "pass" (gethash "verdict" (%run state))))
+               (%fixture "new-name")
+               (let ((warm (%run state)))
+                 (ok (equal "pass" (gethash "verdict" warm)) (gethash "summary" warm))
+                 (ok (not (gethash "image_drift" warm))))
+               (let* ((worker (find-session-worker *current-session-id*))
+                      (saved
+                        (%in-session
+                         "(progn
+                            (defmacro clmcp-drift::live-macro () 42)
+                            (defmethod clmcp-drift::read-value ((x string)) x)
+                            (export 'clmcp-drift::only-exported :clmcp-drift)
+                            (use-package (make-package :clmcp-live-use) :clmcp-drift)
+                            (asdf:load-system \"clmcp-drift-extra\")
+                            (list :keep-me))"))
+                      (id (gethash "result_object_id" saved)))
+                 (ok (stringp id))
+                 (%verify-mismatch
+                  (%run state "clean" t "test" "clmcp-drift::from-disk"))
+                 (ok (eq worker (find-session-worker *current-session-id*)))
+                 (ok (search "KEEP-ME"
+                             (string-upcase
+                              (encode-json-line
+                               (proxy-to-worker 8 "worker/inspect-object" (make-ht "id" id))))))
+                 (ok (search "42" (encode-json-line (%in-session "(clmcp-drift::old-name)"))))
+                 (ok (search "LIVE-MACRO"
+                             (string-upcase
+                              (encode-json-line
+                               (%in-session "(macro-function 'clmcp-drift::live-macro)"))))))
+                 (%cancel-verification state))
+          (uiop:delete-directory-tree *project-root* :validate t :if-does-not-exist :ignore)))))

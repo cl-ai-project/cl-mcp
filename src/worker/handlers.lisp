@@ -25,6 +25,8 @@
   (:import-from #:cl-mcp/src/system-loader-core
                 #:load-system
                 #:*system-load-lock-wrapper*)
+  (:import-from #:cl-mcp/src/test-runner/image #:test-image #:unavailable-drift)
+  (:import-from #:cl-mcp/src/test-runner/saved #:call-with-saved-load #:attach-saved-report)
   (:import-from #:cl-mcp/src/test-runner-core
                 #:run-tests
                 #:call-with-test-run-deadline
@@ -253,7 +255,8 @@ caller is answered at the deadline even while the suite is still blocked."
     ;; Always enforce a server-side deadline so the worker's connection
     ;; thread is never blocked indefinitely.  Use the documented default
     ;; (300 s) when the client omits timeout_seconds.
-    (let ((effective-timeout (or timeout 300)))
+    (let ((effective-timeout (or timeout 300))
+          (observations (and (gethash "clean" params) (make-ht))))
       (flet ((do-run ()
                ;; The lock covers RUN-TESTS' force-reload only; see the
                ;; docstring for why the test run itself must stay outside it.
@@ -266,7 +269,11 @@ caller is answered at the deadline even while the suite is still blocked."
                          ;; first and never sees which thread held the lock.
                          (let ((*asdf-load-lock-timeout*
                                  (* effective-timeout 9/10)))
-                           (with-asdf-load-lock (funcall thunk))))))
+                           (with-asdf-load-lock
+                             (if observations
+                                 (call-with-saved-load thunk system (gethash "image" params)
+                                                       observations)
+                                 (funcall thunk)))))))
                  (run-tests system
                             :framework framework
                             :discover-only (gethash "discover_only" params)
@@ -274,14 +281,26 @@ caller is answered at the deadline even while the suite is still blocked."
                             :tests tests))))
         (multiple-value-bind (result status thread-leaked)
             (call-with-test-run-deadline #'do-run effective-timeout)
-          (build-run-tests-response
-           (ecase status
-             (:ok result)
-             (:timeout (make-timeout-result result
-                                            :thread-leaked thread-leaked))
-             ;; Re-signal so genuine failures still surface as JSON-RPC
-             ;; errors instead of being reported as a bogus test result.
-             (:error (error result)))))))))
+          (let* ((raw (ecase status
+                        (:ok result)
+                        (:timeout
+                         (make-timeout-result result :thread-leaked
+                                              (and thread-leaked (not observations))))
+                        (:error (error result))))
+                 (report (build-run-tests-response raw :retain-objects (not observations))))
+            (if observations
+                ;; A timed-out thread might still be writing its observations.
+                (attach-saved-report report (if thread-leaked (make-ht) observations))
+                report)))))))
+
+(defun %handle-test-image (params)
+  "Take a short, read-only snapshot for a separate worker's saved-source run."
+  (handler-case
+      (sb-ext:with-timeout 3
+        (let ((*asdf-load-lock-timeout* 1))
+          (with-asdf-load-lock (test-image (gethash "system" params)))))
+    (sb-ext:timeout () (unavailable-drift "The live inventory timed out."))
+    (error () (unavailable-drift "The live inventory could not be read."))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; worker/code-find
@@ -612,6 +631,7 @@ Log how many methods this call registered."
           in (list (cons "worker/eval" #'%handle-eval)
                    (cons "worker/load-system" #'%handle-load-system)
                    (cons "worker/run-tests" #'%handle-run-tests)
+                   (cons "worker/test-image" #'%handle-test-image)
                    (cons "worker/code-find" #'%handle-code-find)
                    (cons "worker/code-describe" #'%handle-code-describe)
                    (cons "worker/code-find-references" #'%handle-code-find-references)

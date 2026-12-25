@@ -113,6 +113,7 @@
     "cl-mcp/tests/tcp-test"
     "cl-mcp/tests/cancel-test"
     "cl-mcp/tests/test-runner-deadline-test"
+    "cl-mcp/tests/clean-tests-test"
     "cl-mcp/tests/worker-fasl-cache-test"
     "cl-mcp/tests/coalton-reader-test"
     "cl-mcp/tests/coalton-edit-test"
