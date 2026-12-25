@@ -12,6 +12,7 @@
                 #:symbol-is-not-external)
   (:export #:call-with-lenient-packages
            #:call-with-managed-packages
+           #:with-source-package-recovery
            #:lenient-package-p
            #:*homeless-due-to-teardown*
            #:record-homeless-on-teardown))
@@ -137,47 +138,24 @@ Invokes the USE-ANYWAY restart to accept the internal symbol as-is."
 
 #+sbcl
 (defun %handle-sbcl-reader-package-error (condition stubs)
-  "Handle SBCL's simple-reader-package-error condition.
-Dispatches on the format control string to determine whether the error
-is about a missing package, a missing symbol, or a non-external symbol."
-  (let ((ctrl (simple-condition-format-control condition))
-         (args (simple-condition-format-arguments condition)))
+  "Resolve an absent package or a symbol in a temporary package.
+For a missing package SBCL supplies the package name. For a missing or
+non-external symbol it supplies the actual package object. Only temporary
+packages of this read, including those of enclosing contexts, may change."
+  (let ((package (package-error-package condition)))
     (cond
-      ;; "Package ~A does not exist."
-      ((search "does not exist" ctrl :test #'char-equal)
-       (let ((name (first args)))
-         (when (stringp name)
-           (unless (find-package name)
-             (push (make-package name :use nil) (car stubs)))
-           (let ((r (%find-restart-by-name-and-description
-                     "RETRY" "finding" condition)))
-             (when r (invoke-restart r))))))
-      ;; "Symbol ~S not found in the ~A package."
-      ;; Only handle if the package is a stub we created.
-      ((search "not found" ctrl :test #'char-equal)
-       (let ((sym-name (first args))
-             (pkg-name (second args)))
-         (when (and (stringp sym-name) (stringp pkg-name))
-           (let ((pkg (find-package pkg-name)))
-             (when (and pkg
-                        (or (member pkg (car stubs) :test #'eq)
-                            (member pkg *managed-lenient-packages* :test #'eq)))
-               (%export-stub-symbol sym-name pkg)
-               (let ((r (%find-restart-by-name "CONTINUE" condition)))
-                 (when r (invoke-restart r))))))))
-      ;; "The symbol ~S is not external in the ~A package."
-      ;; Only handle if the package is a stub we created.
-      ((search "not external" ctrl :test #'char-equal)
-       (let ((sym-name (first args))
-             (pkg-name (second args)))
-         (when (and (stringp sym-name) (stringp pkg-name))
-           (let ((pkg (find-package pkg-name)))
-             (when (and pkg
-                        (or (member pkg (car stubs) :test #'eq)
-                            (member pkg *managed-lenient-packages* :test #'eq)))
-               (%export-stub-symbol sym-name pkg)
-               (let ((r (%find-restart-by-name "CONTINUE" condition)))
-                 (when r (invoke-restart r)))))))))))
+      ((stringp package)
+       (let ((retry (%find-restart-by-name-and-description "RETRY" "finding" condition)))
+         (when retry
+           (unless (find-package package)
+             (push (make-package package :use nil) (car stubs)))
+           (invoke-restart retry))))
+      ((and (packagep package) (lenient-package-p package))
+       (let ((name (first (simple-condition-format-arguments condition)))
+             (continue (find-restart 'continue condition)))
+         (when (and continue (stringp name))
+           (%export-stub-symbol name package)
+           (invoke-restart continue)))))))
 
 (defun %cleanup-stub-packages (stubs)
   "Delete all stub packages, first recording their soon-to-be-homeless
@@ -203,6 +181,32 @@ which a lenient read must not intern into."
   (or (member package *managed-lenient-packages* :test #'eq)
       (some (lambda (cell) (member package (car cell) :test #'eq))
             *lenient-stub-cells*)))
+
+#+sbcl
+(defun %recover-source-package-error (condition)
+  "Handle only absent packages and temporary packages owned by this read."
+  (when *lenient-stub-cells*
+    (let ((package (package-error-package condition)))
+      ;; For an absent package SBCL supplies its name and the reader's
+      ;; UNINTERN restart. Use the token it has already scanned, without
+      ;; creating a globally visible package or replaying a reader macro.
+      (when (stringp package)
+        (let ((restart (find-restart 'unintern condition)))
+          (when restart (invoke-restart restart))))
+      ;; A preceding Eclector pass or a synthesized local nickname may
+      ;; already own a stub. Keep the existing fallback on older SBCLs.
+      (%handle-sbcl-reader-package-error condition (first *lenient-stub-cells*)))))
+
+(defmacro with-source-package-recovery (&body body)
+  "Let SBCL finish reading qualified tokens inside CALL-WITH-LENIENT-PACKAGES.
+Wrap the actual CL read, inside the HANDLER-CASE that records a partial parse.
+Otherwise that handler unwinds the package restarts before the outer handler
+can use them. Errors for real packages still reach the caller."
+  #+sbcl
+  `(handler-bind ((sb-int:simple-reader-package-error #'%recover-source-package-error))
+     ,@body)
+  #-sbcl
+  `(progn ,@body))
 
 (defun call-with-lenient-packages (thunk)
   "Call THUNK with handler-bind that intercepts unknown-package conditions.

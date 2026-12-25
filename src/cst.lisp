@@ -12,7 +12,7 @@
                 #:call-with-file-package-context
                 #:call-with-package-context)
   (:import-from #:cl-mcp/src/utils/lenient-read
-                #:call-with-lenient-packages)
+                #:call-with-lenient-packages #:with-source-package-recovery)
   (:import-from #:cl-mcp/src/source-reader
                 #:read-time-evaluation-p
                 #:source-featurep
@@ -331,6 +331,11 @@ carrying one."
                (get-dispatch-macro-character #\# sub-char *standard-readtable*))))
     (and (same-p #\+) (same-p #\-))))
 
+(defun %read-cl-form (stream eof-error-p eof-value)
+  "Read at the current position with package restarts still in scope."
+  (with-source-package-recovery
+    (read-preserving-whitespace stream eof-error-p eof-value)))
+
 (defun %pass-feature-conditionals (stream readtable)
   "Read the #+/#- feature expressions STREAM is at, as the standard reader does
 -- in the KEYWORD package, held to the grammar of CLHS 24.1.2.1 and evaluated
@@ -371,7 +376,7 @@ of that form overwrote both.  READTABLE must read #+ and #- the standard way
           (read-char stream)
           (let* ((expression (handler-case (let ((*package* (find-package "KEYWORD"))
                                                  (*read-suppress* nil))
-                                             (read-preserving-whitespace stream t nil nil))
+                                             (%read-cl-form stream t nil))
                                (error (e) (return-from %pass-feature-conditionals
                                             (values :error e)))))
                  (problem (%feature-expression-problem expression)))
@@ -403,7 +408,7 @@ of that form overwrote both.  READTABLE must read #+ and #- the standard way
                 (setf holds (not holds)))
               (unless holds
                 (handler-case (let ((*read-suppress* t))
-                                (read-preserving-whitespace stream t nil nil))
+                                (%read-cl-form stream t nil))
                   (end-of-file () (return-from %pass-feature-conditionals (no-form)))
                   (error (e) (return-from %pass-feature-conditionals (values :error e))))
                 ;; Behind expressions that held, the outer one still takes the
@@ -552,7 +557,7 @@ character ). Remove the extra \")\" (lisp-check-parens reports its line and colu
             (t
              ;; READ-PRESERVING-WHITESPACE keeps END immediately after the form,
              ;; matching Eclector's spans.
-             (let ((form (handler-case (read-preserving-whitespace stream nil :eof)
+             (let ((form (handler-case (%read-cl-form stream nil :eof)
                            (error (e)
                              ;; On read error, return what we have so far and
                              ;; report the error as the second value,
@@ -876,8 +881,8 @@ Preserve skipped input and any partial read error alongside the original text."
 
 (defun parse-top-level-forms (text &key readtable source-path initial-package recover)
   "Parse TEXT into CST-NODE values. When READTABLE is provided, use that named readtable.
-Unknown package-qualified symbols are handled leniently by creating ephemeral
-stub packages that are cleaned up after parsing.
+Unknown packages are handled with temporary stubs or SBCL's restart for
+reading a qualified token as an uninterned symbol.
 When an IN-PACKAGE form is encountered, *PACKAGE* is updated so that
 package-local-nicknames activate for subsequent forms.
 Returns a second value: the read error that stopped the lenient CL-reader

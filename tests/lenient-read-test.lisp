@@ -287,6 +287,17 @@
       (ok (null (find-package "SBCL-STUB-REPEAT"))
           "stub package removed after call"))))
 
+(deftest nested-cl-reads-can-finish-an-enclosing-contexts-stub
+  (call-with-lenient-packages
+   (lambda ()
+     (eclector.reader:read-from-string "(outer-239::internal)")
+     (multiple-value-bind (nodes error)
+         (parse-top-level-forms "(outer-239:internal) (outer-239:public)" :readtable :standard)
+       (ok (null error) (princ-to-string error))
+       (ok (= 2 (length nodes)))
+       (ok (find-package "OUTER-239")))))
+  (ok (null (find-package "OUTER-239"))))
+
 (deftest parse-top-level-forms-multi-use-unknown-pkg
   (testing "parse-top-level-forms: multiple uses of unknown-pkg:symbol"
     (let* ((text "(in-package #:totally-nonexistent-pkg)
