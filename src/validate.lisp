@@ -2,6 +2,7 @@
 
 (defpackage #:cl-mcp/src/validate
   (:use #:cl)
+  (:import-from #:cl-mcp/src/source-lexer #:mask-script-header)
   (:import-from #:cl-mcp/src/fs
                 #:fs-read-file
                 #:fs-resolve-read-path
@@ -392,6 +393,9 @@ it is flagged in \"diagnosis_text\" as a likely artifact of the window."
               (gethash "expected" h) nil
               (gethash "found" h) nil)
         (return-from lisp-check-parens h)))
+    ;; A window starting later can begin with #! in ordinary source.
+    (when (zerop base-off)
+      (setf text (mask-script-header text)))
     (let* ((diagnosis (let ((d (diagnose-delimiters text :base-offset base-off)))
                         ;; Suppress the standard-syntax reparenting diagnostic
                         ;; when the reader reaches a custom readtable, where a

@@ -2,6 +2,7 @@
 
 (defpackage #:cl-mcp/src/fs
   (:use #:cl)
+  (:import-from #:cl-mcp/src/source-lexer #:mask-script-header)
   (:import-from #:cl-mcp/src/utils/input-error #:reject-input)
   (:import-from #:cl-mcp/src/log #:log-event)
   (:import-from #:cl-mcp/src/fs-read
@@ -545,7 +546,8 @@ repair only if the guard can read the entire file on the next write."
                    "The form is nested too deeply for the reader. Split or flatten it.")
                   (otherwise
                    (or (ignore-errors
-                        (let ((diagnosis (diagnose-delimiters content)))
+                        (let* ((content (mask-script-header content))
+                               (diagnosis (diagnose-delimiters content)))
                           (multiple-value-bind (line column sub-char)
                               (and (getf diagnosis :ok) (unreadable-dispatch-position content))
                             (if line

@@ -3,10 +3,23 @@
 (defpackage #:cl-mcp/src/source-lexer
   (:use #:cl)
   (:documentation "Standard-syntax source traversal without invoking the Lisp reader.")
-  (:export #:map-code-characters
+  (:export #:mask-script-header #:script-header-end
+           #:map-code-characters
            #:prefix-needs-object-p))
 
 (in-package #:cl-mcp/src/source-lexer)
+
+(defun script-header-end (text)
+  "Return the index of the LF ending a leading #! line, or EOF, else NIL."
+  (when (uiop:string-prefix-p "#!" text)
+    (or (position #\Newline text) (length text))))
+
+(defun mask-script-header (text)
+  "Return a parser view of TEXT with a leading #! line replaced by spaces.
+Only call this at the start of a source file. Keep character offsets and
+line numbers valid for slices and edits of the original, unmodified text."
+  (let ((end (script-header-end text)))
+    (if end (fill (copy-seq text) #\Space :end end) text)))
 
 (defun prefix-needs-object-p (ch before)
   "Return T when CH, read as code, needs an object after it, so that a )

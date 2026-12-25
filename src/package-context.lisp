@@ -7,6 +7,7 @@
 
 (defpackage #:cl-mcp/src/package-context
   (:use #:cl)
+  (:import-from #:cl-mcp/src/source-lexer #:mask-script-header)
   (:import-from #:cl-mcp/src/fs-read
                 #:fs-read-file)
   (:import-from #:cl-mcp/src/project-root
@@ -524,6 +525,7 @@ package prefix, #. or another dispatch it does not know) no longer ends the
 scan before a header that follows it.  A conditional whose verdict decides
 where a form ends, and that cannot be judged, does end it: no boundary after
 it could be trusted."
+  (setf text (mask-script-header text))
   (when (lisp-too-deep-p text)
     (return-from %read-header-forms-from-text nil))
   (call-with-lenient-packages

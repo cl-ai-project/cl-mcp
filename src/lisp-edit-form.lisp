@@ -58,6 +58,7 @@
                 #:check-lisp-nesting)
   (:import-from #:cl-mcp/src/package-context
                 #:call-with-package-context)
+  (:import-from #:cl-mcp/src/source-lexer #:script-header-end)
   (:import-from #:cl-mcp/src/source-reader
                 #:*read-with-cl-reader*
                 #:read-time-evaluation-p
@@ -239,23 +240,25 @@ necessary to leave one blank line between top-level forms."
     (values (subseq text 0 ws-end)
             (subseq text ws-end))))
 
-(defun %split-trailing-whitespace (text whitespace)
-  "Split TEXT into two values: text without trailing whitespace and trailing whitespace."
-  (let ((last-non-ws (position-if-not (lambda (ch) (member ch whitespace))
-                                     text :from-end t)))
-    (if last-non-ws
-        (values (subseq text 0 (1+ last-non-ws))
-                (subseq text (1+ last-non-ws)))
-        (values "" text))))
+(defun %split-edit-prefix (text end whitespace)
+  "Return the core and trailing whitespace before END, plus any script line ending.
+The interpreter line owns its trailing spaces and its original LF or CRLF.
+Its terminator also starts the gap that an insertion can copy."
+  (let* ((lf (script-header-end text))
+         (last (position-if-not (lambda (ch) (member ch whitespace))
+                                text :from-end t :end end))
+         (split (1+ (or last -1))))
+    (if (and lf (<= split lf) (< lf end))
+        (let ((eol (if (char= #\Return (char text (1- lf))) (1- lf) lf)))
+          (values (subseq text 0 eol) (subseq text eol end) (subseq text eol (1+ lf))))
+        (values (subseq text 0 split) (subseq text split end) nil))))
 
-(defun %normalized-separator (left-text right-text newline)
-  "Return normalized separator between LEFT-TEXT and RIGHT-TEXT at top-level.
-No separator is emitted before the first form. Between top-level forms use one
-blank line. For EOF boundary use a single newline."
+(defun %normalized-separator (left-text right-text newline &optional header-ending)
+  "Separate forms by a blank line, keeping the interpreter line ending intact."
   (cond
     ((zerop (length left-text)) "")
-    ((zerop (length right-text)) newline)
-    (t (concatenate 'string newline newline))))
+    ((zerop (length right-text)) (or header-ending newline))
+    (t (concatenate 'string (or header-ending newline) newline))))
 
 (defun %trim-outer-whitespace (text)
   "Trim leading/trailing horizontal and vertical whitespace from TEXT."
@@ -1267,8 +1270,7 @@ file's own (CRLF in a CRLF file)."
              (if (find #\Newline gap) gap (concatenate 'string newline newline)))
            (gap-before (from)
              ;; The whitespace in front of FROM, back to the text before it.
-             (let ((core (string-right-trim whitespace (subseq text 0 from))))
-               (values core (subseq text (length core) from))))
+             (%split-edit-prefix text from whitespace))
            (line-indent (at)
              ;; Blank space as wide as AT's line up to AT, tabs kept.
              (map 'string (lambda (ch) (if (char= ch #\Tab) #\Tab #\Space))
@@ -1357,7 +1359,8 @@ file's own (CRLF in a CRLF file)."
              ;; The last form: the gap before it goes too, and the file keeps
              ;; one final line break -- or, inside a wrapper, the wrapper's
              ;; ) follows the child before it.
-             (let ((before-core (gap-before start)))
+             (multiple-value-bind (before-core gap header-ending) (gap-before start)
+               (declare (ignore gap))
                (cond (closing (concatenate 'string before-core
                                            ;; The line break the ) had, if
                                            ;; any, so an insert undoes.
@@ -1368,7 +1371,7 @@ file's own (CRLF in a CRLF file)."
                                                  (t newline))
                                            following))
                      ((plusp (length before-core))
-                      (concatenate 'string before-core newline))
+                      (concatenate 'string before-core (or header-ending newline)))
                      (t "")))))))))
 
 (defun %apply-operation-normalized (text node end operation content
@@ -1390,25 +1393,25 @@ file's own (CRLF in a CRLF file)."
                                   (if (and replacement-line-comment-p (< form-end end))
                                       newline "")
                                   trailing-comment)))
-         (multiple-value-bind (prefix-core _)
-             (%split-trailing-whitespace (subseq text 0 comment-start) whitespace)
+         (multiple-value-bind (prefix-core _ header-ending)
+             (%split-edit-prefix text comment-start whitespace)
            (declare (ignore _))
            (multiple-value-bind (_ suffix-core)
                (%split-leading-whitespace (subseq text end) whitespace)
              (declare (ignore _))
              (concatenate 'string prefix-core
-                          (%normalized-separator prefix-core front newline) front
+                          (%normalized-separator prefix-core front newline header-ending) front
                           (%normalized-separator front suffix-core newline)
                           suffix-core)))))
       ((:insert-before)
        (let ((snippet (%trim-outer-whitespace content))
              (comment-start (%attached-comment-start text start comment-floor readtable)))
-         (multiple-value-bind (prefix-core _)
-             (%split-trailing-whitespace (subseq text 0 comment-start) whitespace)
+         (multiple-value-bind (prefix-core _ header-ending)
+             (%split-edit-prefix text comment-start whitespace)
            (declare (ignore _))
            (let ((target (subseq text comment-start end)) (suffix (subseq text end)))
              (concatenate 'string prefix-core
-                          (%normalized-separator prefix-core snippet newline) snippet
+                          (%normalized-separator prefix-core snippet newline header-ending) snippet
                           (%normalized-separator snippet target newline) target
                           suffix)))))
       ((:insert-after)
@@ -1421,8 +1424,8 @@ file's own (CRLF in a CRLF file)."
                           snippet (%normalized-separator snippet suffix-core newline)
                           suffix-core)))))
       ((:delete)
-       (multiple-value-bind (prefix-core _)
-           (%split-trailing-whitespace (subseq text 0 start) whitespace)
+       (multiple-value-bind (prefix-core _ header-ending)
+           (%split-edit-prefix text start whitespace)
          (declare (ignore _))
          (multiple-value-bind (_ suffix-core)
              (%split-leading-whitespace (subseq text end) whitespace)
@@ -1434,10 +1437,10 @@ file's own (CRLF in a CRLF file)."
             ((zerop (length prefix-core))
              suffix-core)
             ((zerop (length suffix-core))
-             (concatenate 'string prefix-core newline))
+             (concatenate 'string prefix-core (or header-ending newline)))
             (t
              (concatenate 'string prefix-core
-                          (%normalized-separator prefix-core suffix-core newline)
+                          (%normalized-separator prefix-core suffix-core newline header-ending)
                           suffix-core)))))))))
 
 (defun %apply-operation (text node end operation content normalize-blank-lines readtable
