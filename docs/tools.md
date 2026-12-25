@@ -2141,8 +2141,10 @@ including dependencies outside the project, to its own empty cache.
 It does not inherit in-memory source registry changes. Check `resolved_asd`.
 Tests still have access to the filesystem and external services.
 
-The server allows one such extra process at a time. A concurrent check returns
-`execution_status="not-executed"`. The test timeout starts after worker startup.
+The server allows one check at a time. With pooling enabled it needs a worker
+slot and counts towards `CL_MCP_MAX_POOL_SIZE`. A concurrent check or a full
+pool returns `execution_status="not-executed"`. The test timeout starts after
+worker startup.
 Cancelling an executing check stops the disposable worker. The result keeps
 the normal verdict, counts and bounded failure index. Inspection IDs described
 below are available only on normal runs because the disposable worker exits.
@@ -2150,17 +2152,21 @@ below are available only on normal runs because the disposable worker exits.
 The report adds the following fields.
 
 - `clean` is true. `load_warning_count` counts load warnings other than
-  redefinitions. `load_warnings` shows up to 20 messages of 1,000 characters
-  each, including undefined functions even when the load succeeded.
+  redefinitions. `load_warnings` shows the last 20 messages of up to 1,000
+  characters each, including late warnings about undefined functions.
 - `image_drift.status` is `"compared"` when a comparison was possible.
   `packages_checked` counts packages whose recorded defining file belongs
   to the registered ASDF project in the live image. `functions`, `macros`,
   `methods`, `exports` and `uses` list names or signatures present there
   and missing immediately after loading the saved system, before tests run.
-  Functions and methods are grouped by the home package of their function
-  name. The comparison does not detect changes in bodies or variable values.
+  This covers functions and generics named in those packages and methods
+  specialized on their classes, even on external generics such as
+  `cl:print-object`. A method with both name and classes outside the
+  project, changes to function bodies and variable values are outside
+  this comparison.
 - `image_drift.systems` lists loaded systems outside the test system's
-  declared dependency closure, excluding the worker's startup systems.
+  declared dependency closure, excluding the worker's startup systems and
+  the Rove reporter loaded by the test runner.
   These are candidates to review. A system loaded for unrelated work can
   appear here. Each list shows at most 20 entries of up to 500 characters,
   with `<field>_omitted` counting further entries.
@@ -2505,13 +2511,15 @@ Return worker pool diagnostic information. No arguments required.
 
 Output fields:
 - `pool_running` (boolean): whether the pool health monitor is active
-- `total_workers` (integer): total live workers (bound + standby)
-- `bound_count` (integer): workers assigned to sessions
+- `total_workers` (integer): workers currently tracked by the pool
+- `bound_count` (integer): total minus standby, including a disposable
+  `verifying` worker and any crashed worker awaiting removal
 - `standby_count` (integer): idle workers available for assignment
 - `max_pool_size` (integer): configured maximum worker count
 - `warmup_target` (integer): target number of warm standby workers
 - `workers` (array): per-worker details including `id`, `state` (the worker's state in lower
-  case, normally `bound` or `standby`), `session` (string or null; longer ids are cut to 8
+  case, normally `bound` or `standby`, or `verifying` for a saved-source check),
+  `session` (string or null; longer ids are cut to 8
   characters plus `...`), `pid`, `tcp_port`, and `leaked_threads` (threads a deadline could
   not stop, as of that worker's last answer; the text shows it when non-zero)
 - Bound workers also show `idle_seconds`, whole seconds since the last worker RPC

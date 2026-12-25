@@ -2,15 +2,17 @@
 ;;;; Process tier. Keep a real session alive across a saved-source check.
 
 (defpackage #:cl-mcp/tests/clean-tests-test
+  ;; Registered in tests.lisp via *process-tier-suites* because this starts workers.
   (:use #:cl)
   (:import-from #:rove #:deftest #:ok #:skip)
-  (:import-from #:cl-mcp/src/pool #:find-session-worker)
+  (:import-from #:cl-mcp/src/pool #:find-session-worker #:shutdown-pool #:*max-pool-size*)
   (:import-from #:cl-mcp/src/project-root #:*project-root*)
   (:import-from #:cl-mcp/src/protocol #:make-state #:process-json-line)
   (:import-from #:cl-mcp/src/proxy #:*use-worker-pool* #:proxy-to-worker #:cancel-request)
   (:import-from #:cl-mcp/src/request-lifecycle #:find-request)
   (:import-from #:cl-mcp/src/state #:*current-session-id* #:*transport-session-id*
                 #:protocol-version)
+  (:import-from #:cl-mcp/src/test-runner/image #:compare-test-image)
   (:import-from #:cl-mcp/src/tools/helpers #:make-ht)
   (:import-from #:cl-mcp/src/utils/sanitize #:encode-json-line)
   (:import-from #:cl-mcp/tests/test-helpers #:with-pool #:spawn-available-p)
@@ -35,7 +37,9 @@
   (%write-file "checks.lisp"
                (format nil "(defpackage #:clmcp-drift (:use #:cl #:rove))
 (in-package #:clmcp-drift)
+(eval-when (:compile-toplevel) (dotimes (i 24) (warn 'style-warning)))
 (defun ~A () 42)
+(defclass sample () ())
 (defgeneric read-value (x))
 (defmethod read-value ((x integer)) x)
 (deftest from-disk (ok (= 42 (old-name))))
@@ -71,22 +75,27 @@
     (ok (eql 1 (gethash "failed" report)))
     (ok (eql 0 (gethash "passed" report)) "the selected test ran alone")
     (ok (search "OLD-NAME" (string-upcase (encode-json-line (gethash "load_warnings" report)))))
+    (ok (> (gethash "load_warning_count" report) 20))
+    (ok (= 20 (length (gethash "load_warnings" report))))
     (ok (search "OLD-NAME" (string-upcase summary)))
     (ok (search "Saved source" summary))
     (ok (not (search "object_id" (encode-json-line report))))
     (ok (not (search "object-id:" summary)))
     (ok (and drift (equal "compared" (gethash "status" drift))))
     (loop for (field needle) in '(("functions" "OLD-NAME") ("macros" "LIVE-MACRO")
-                                  ("methods" "STRING") ("exports" "ONLY-EXPORTED")
+                                  ("methods" "STRING") ("methods" "PRINT-OBJECT")
+                                  ("exports" "ONLY-EXPORTED")
                                   ("uses" "CLMCP-LIVE-USE") ("systems" "clmcp-drift-extra"))
           do (ok (and drift (some (lambda (s) (search needle s)) (gethash field drift)))
                  field))
+    (ok (equalp #("clmcp-drift-extra") (gethash "systems" drift))
+        (encode-json-line drift))
     (ok (not (search "INTEGER" (encode-json-line drift)))
         "an unchanged method must not be reported")
     (ok (not (search "NEW-NAME" (encode-json-line drift)))
         "a definition only on disk is not an image-only definition")))
 
-(defun %cancel-verification (state)
+(defun %cancel-verification (state &key shutdown)
   ;; Only the disposable worker should receive the cancellation.
   (let* ((root *project-root*)
          (started (merge-pathnames "entered" root))
@@ -98,7 +107,8 @@
 (in-package #:clmcp-drift)
 (deftest waiting
   (with-open-file (out ~S :direction :output) (write-line \"entered\" out))
-  (sleep 60))" started))
+  (sleep 15))" started))
+    (when (probe-file started) (delete-file started))
     (let ((thread
             (sb-thread:make-thread
              (lambda ()
@@ -114,13 +124,17 @@
                    until (or (probe-file started) (not (sb-thread:thread-alive-p thread)))
                    do (sleep 0.05))
              (ok (probe-file started))
-             (ok (eq :stopping (cancel-request 318 session)))
-             (sb-thread:join-thread thread :timeout 30 :default nil)
+             (if shutdown
+                 (shutdown-pool)
+                 (ok (eq :stopping (cancel-request 318 session))))
+             (sb-thread:join-thread thread :timeout 5 :default nil)
+             (ok (not (sb-thread:thread-alive-p thread)))
              (ok (and result (gethash "isError" result)))
              (ok (and result (equal "execution-unknown" (gethash "execution_status" result))))
              (ok (null (find-request session 318)))
-             (ok (eq live (find-session-worker session)))
-             (ok (search "42" (encode-json-line (%in-session "(clmcp-drift::old-name)")))))
+             (unless shutdown
+               (ok (eq live (find-session-worker session)))
+               (ok (search "42" (encode-json-line (%in-session "(clmcp-drift::old-name)"))))))
         (when (sb-thread:thread-alive-p thread)
           (cancel-request 318 session)
           (sb-thread:join-thread thread :timeout 30 :default nil))))))
@@ -149,11 +163,17 @@
     (ok (equal "unavailable" (gethash "status" (gethash "image_drift" failed))))
     (ok (not (find-session-worker *current-session-id*)))))
 
+(deftest same-primary-name-does-not-imply-dependency
+  (let* ((image (make-ht "systems" #("ghost" "ghost/tests" "bootstrap")))
+         (comparison (compare-test-image "ghost/tests" image '("bootstrap"))))
+    (ok (equalp #("ghost") (gethash "systems" comparison)))))
+
 (deftest saved-source-check-preserves-the-repl
   (if (not (spawn-available-p))
       (skip "Worker spawning is unavailable")
       (let* ((*use-worker-pool* t)
              (*current-session-id* "saved-source")
+             (*max-pool-size* 2)
              (*project-root*
                (merge-pathnames (format nil "clmcp-check-~36R/"
                                         (random most-positive-fixnum (make-random-state t)))
@@ -176,6 +196,8 @@
                          "(progn
                             (defmacro clmcp-drift::live-macro () 42)
                             (defmethod clmcp-drift::read-value ((x string)) x)
+                            (defmethod print-object ((x clmcp-drift::sample) stream)
+                              (call-next-method))
                             (export 'clmcp-drift::only-exported :clmcp-drift)
                             (use-package (make-package :clmcp-live-use) :clmcp-drift)
                             (asdf:load-system \"clmcp-drift-extra\")
@@ -193,6 +215,12 @@
                  (ok (search "LIVE-MACRO"
                              (string-upcase
                               (encode-json-line
-                               (%in-session "(macro-function 'clmcp-drift::live-macro)"))))))
-                 (%cancel-verification state))
+                               (%in-session "(macro-function 'clmcp-drift::live-macro)")))))
+                 (let* ((*max-pool-size* 1)
+                        (reply (%reply state "clean" t)))
+                   (ok (gethash "isError" reply))
+                   (ok (equal "not-executed" (gethash "execution_status" reply)))
+                   (ok (eq worker (find-session-worker *current-session-id*)))))
+               (%cancel-verification state)
+               (%cancel-verification state :shutdown t))
           (uiop:delete-directory-tree *project-root* :validate t :if-does-not-exist :ignore)))))

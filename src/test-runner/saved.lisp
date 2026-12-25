@@ -43,8 +43,11 @@ Capture warnings without muffling them or changing ASDF's failure policy."
          (handler-bind
              ((warning (lambda (w)
                          (unless (%redefinition-warning-p w)
-                           (when (<= (incf count) 20)
-                             (push (or (ignore-errors (%warning-text w)) "Warning") warnings))))))
+                           ;; Undefined functions are often reported only at
+                           ;; the end of the compilation unit. Keep the tail.
+                           (incf count)
+                           (push (or (ignore-errors (%warning-text w)) "Warning") warnings)
+                           (when (> count 20) (setf warnings (subseq warnings 0 20)))))))
            (funcall thunk))
       (setf (gethash "load_warnings" observations) (coerce (nreverse warnings) 'vector)
             (gethash "load_warning_count" observations) count))
@@ -70,8 +73,8 @@ Capture warnings without muffling them or changing ASDF's failure policy."
              (format out "~&Saved source checked in a disposable worker with a private cache.~%")
              (when (plusp count)
                (format out "Load warnings (~D):~%" count)
-               (loop for warning across warnings do (format out "  ~A~%" warning))
                (when (> count (length warnings))
-                 (format out "  ... ~D more~%" (- count (length warnings)))))
+                 (format out "  ... ~D earlier warnings omitted~%" (- count (length warnings))))
+               (loop for warning across warnings do (format out "  ~A~%" warning)))
              (write-drift out drift))))
     report))

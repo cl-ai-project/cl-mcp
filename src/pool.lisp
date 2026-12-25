@@ -73,6 +73,7 @@
            #:initialize-pool
            #:shutdown-pool
            #:get-or-assign-worker
+           #:call-with-verification-worker
            #:set-dedicated-repl-idle
            #:set-http-worker-idle
            #:release-session
@@ -1739,6 +1740,46 @@ Used by cancel-request to avoid spawning a worker just to kill it."
       (when (and entry (typep entry 'worker)
                  (eq :bound (worker-state entry)))
         entry))))
+
+(defun call-with-verification-worker (function)
+  "Call FUNCTION on a fresh worker outside session affinity, then end it.
+Charge its spawn to the current generation. While it runs it occupies one
+slot and belongs to shutdown, but is never lent, initialized or recovered."
+  (let ((generation nil) (standby nil) (worker nil) (registered nil))
+    (bt:with-lock-held (*pool-lock*)
+      (unless *pool-running* (error 'pool-shutting-down))
+      ;; A standby may already have a different root or a configured
+      ;; runtime. As for a dedicated REPL, reclaim its slot when full.
+      (when (>= (%effective-pool-size) *max-pool-size*)
+        (unless *standby-workers*
+          (error 'pool-capacity-exceeded :limit *max-pool-size*))
+        (setf standby (%begin-ending (pop *standby-workers*))
+              *all-workers* (remove standby *all-workers*)))
+      (setf generation (%begin-spawn)))
+    (unwind-protect
+         (progn
+           (when standby (%end-worker standby))
+           (setf worker (%spawn-worker))
+           (bt:with-lock-held (*pool-lock*)
+             (unless (and *pool-running* (eq generation *generation*))
+               (error 'pool-shutting-down))
+             (setf (worker-state worker) :verifying)
+             (push worker *all-workers*)
+             (%hand-over-spawn generation)
+             (setf registered t))
+           (funcall function worker))
+      (cond
+        (registered
+         ;; Shutdown may already have taken the worker out to end it.
+         (when (bt:with-lock-held (*pool-lock*)
+                 (when (member worker *all-workers*)
+                   (setf *all-workers* (remove worker *all-workers*))
+                   (%begin-ending worker)))
+           (%end-worker worker)))
+        (t
+         (when worker (ignore-errors (%kill-worker worker)))
+         (%end-spawn generation)))
+      (when (eq generation *generation*) (%schedule-replenish)))))
 
 (defun get-or-assign-worker (session-id)
   "Return the worker bound to SESSION-ID, assigning one if needed.

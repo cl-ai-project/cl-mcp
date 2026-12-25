@@ -3,7 +3,8 @@
 
 (defpackage #:cl-mcp/src/test-runner/image
   (:use #:cl)
-  (:import-from #:cl-mcp/src/code-core #:%ensure-sb-introspect)
+  (:import-from #:sb-introspect #:find-definition-sources-by-name
+                #:definition-source-pathname)
   (:import-from #:cl-mcp/src/test-runner/detection #:%transitive-dependency-names)
   (:import-from #:cl-mcp/src/tools/helpers #:make-ht)
   (:import-from #:cl-mcp/src/utils/fasls #:registered-source-owners)
@@ -21,18 +22,14 @@
 (defun %project-packages (system)
   ;; Observe the image, including a package whose defining file has been
   ;; edited or removed. Reading the files here could intern symbols in it.
-  (let ((owners (registered-source-owners system))
-        (introspect (%ensure-sb-introspect)))
-    (unless introspect (error "Package source information is unavailable."))
+  (let ((owners (registered-source-owners system)))
     (loop for package in (list-all-packages)
           for name = (package-name package)
           when (and name
                     (some (lambda (source)
-                            (let ((path (uiop:symbol-call introspect
-                                                          "DEFINITION-SOURCE-PATHNAME" source)))
+                            (let ((path (definition-source-pathname source)))
                               (and path (eq :project (gethash (namestring path) owners)))))
-                          (uiop:symbol-call introspect "FIND-DEFINITION-SOURCES-BY-NAME"
-                                            (make-symbol name) :package)))
+                          (find-definition-sources-by-name (make-symbol name) :package)))
             collect name)))
 
 (defun %name (string)
@@ -57,8 +54,18 @@
       (let ((name (class-name specializer)))
         (if name (%qualified name) "<anonymous>"))))
 
+(defun %method-signature (method)
+  (let ((name (sb-mop:generic-function-name (sb-mop:method-generic-function method))))
+    (format nil "~A ~{~A ~}(~{~A~^ ~})"
+            (if (consp name)
+                (format nil "(SETF ~A)" (%qualified (second name)))
+                (%qualified name))
+            (mapcar #'%qualified (method-qualifiers method))
+            (mapcar #'%specializer (sb-mop:method-specializers method)))))
+
 (defun %signatures (names)
-  (let ((functions nil) (macros nil) (methods nil) (exports nil) (uses nil))
+  (let ((functions nil) (macros nil) (methods nil)
+        (seen (make-hash-table :test 'eq)) (exports nil) (uses nil))
     (with-standard-io-syntax
       (let ((*print-readably* nil))
         (flet ((note (name key)
@@ -67,11 +74,14 @@
                    (let ((fn (fdefinition key)))
                      (when (typep fn 'generic-function)
                        (dolist (method (sb-mop:generic-function-methods fn))
-                         (push (format nil "~A ~{~A ~}(~{~A~^ ~})" name
-                                       (mapcar #'%qualified (method-qualifiers method))
-                                       (mapcar #'%specializer
-                                               (sb-mop:method-specializers method)))
-                               methods)))))))
+                         (setf (gethash method seen) t))))))
+               (note-class (s)
+                 ;; A project method may extend an external generic. A method
+                 ;; can be reached via the generic and several specializers.
+                 (let ((class (find-class s nil)))
+                   (when (and class (eq (class-name class) s))
+                     (dolist (method (sb-mop:specializer-direct-methods class))
+                       (setf (gethash method seen) t))))))
           (map nil
                (lambda (name)
                  (let ((package (find-package name)))
@@ -83,10 +93,13 @@
                        (push (format nil "~A::~A" (%name name) (%name (symbol-name s))) exports))
                      (do-symbols (s package)
                        (when (eq (symbol-package s) package)
+                         (note-class s)
                          (let ((key (%qualified s)))
                            (if (macro-function s) (push key macros) (note key s))
                            (note (format nil "(SETF ~A)" key) (list 'setf s))))))))
-               names))))
+               names))
+        (loop for method being the hash-keys of seen
+              do (push (%method-signature method) methods))))
     (make-ht "functions" (coerce functions 'vector) "macros" (coerce macros 'vector)
              "methods" (coerce methods 'vector) "exports" (coerce exports 'vector)
              "uses" (coerce uses 'vector))))
@@ -123,7 +136,9 @@ BOOTSTRAP lists systems the unbound worker started with, outside the user's cont
          (saved (%signatures names))
          (report (make-ht "status" "compared" "packages_checked" (length names))))
     (setf (gethash "systems" saved)
-          (list* system (asdf:primary-system-name system)
+          ;; The test runner loads the quiet reporter on demand. Shared
+          ;; primary names alone do not make a system a dependency.
+          (list* system "rove/reporter/none"
                  (append bootstrap (%transitive-dependency-names system :max-systems nil))))
     (dolist (field *fields* report)
       (let* ((extra (%only-in-image (gethash field image) (gethash field saved)))

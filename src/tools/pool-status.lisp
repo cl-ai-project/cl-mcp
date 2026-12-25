@@ -26,8 +26,9 @@ init_owner_session uses the same abbreviated session id as the workers array.
 Each entry in the workers array is an object with keys:
 id (integer), session (string or null; a longer id is cut to its first 8
 characters plus \"...\"), tcp_port (integer), pid (integer), state (the
-worker's state in lower case: normally \"bound\" or \"standby\"; a crashed
-worker not yet reaped shows its own state and is counted in bound_count),
+worker's state in lower case: normally \"bound\" or \"standby\". A disposable
+\"verifying\" worker and a crashed worker not yet reaped show their own states
+and count towards bound_count),
 leaked_threads (integer): threads a deadline could not stop, as of that
 worker's last answer. Bound workers include idle_seconds since the last
 RPC response (zero during an exchange). Per-worker initialization adds init_state (initializing,

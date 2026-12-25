@@ -3,7 +3,7 @@
 
 (defpackage #:cl-mcp/src/test-runner/clean
   (:use #:cl)
-  (:import-from #:cl-mcp/src/pool #:find-session-worker)
+  (:import-from #:cl-mcp/src/pool #:find-session-worker #:call-with-verification-worker)
   (:import-from #:cl-mcp/src/proxy
                 #:*use-worker-pool* #:*worker-generation-check*
                 #:%effective-rpc-timeout #:%clamp-timeout-param #:%proxy-error-result)
@@ -40,9 +40,16 @@
     (rpc-not-sent () (unavailable-drift "The session worker is busy."))
     (error () (unavailable-drift "Could not read the session image."))))
 
+(defun %call-with-worker (function)
+  (if *use-worker-pool*
+      (call-with-verification-worker function)
+      (let ((worker nil))
+        (unwind-protect
+             (progn (setf worker (spawn-worker)) (funcall function worker))
+          (when worker (kill-worker worker))))))
+
 (defun %verify (request params)
-  (let ((live (and *use-worker-pool* (find-session-worker *current-session-id*)))
-        (child nil))
+  (let ((live (and *use-worker-pool* (find-session-worker *current-session-id*))))
     (when (and live *worker-generation-check* (not (funcall *worker-generation-check* live)))
       (return-from %verify
         (%proxy-error-result "Worker generation changed." :not-executed)))
@@ -56,16 +63,14 @@
                 image)))
     (when (cancellation-requested-p request)
       (return-from %verify (%proxy-error-result "Verification cancelled." :not-executed)))
-    (unwind-protect
-         (progn
-           (setf child (spawn-worker))
-           (note-request-worker request child)
-           (worker-rpc child "worker/run-tests" params
-                       :timeout (%effective-rpc-timeout (%clamp-timeout-param params))
-                       :before-send (lambda () (begin-send request))
-                       :after-receive (lambda () (note-response request))
-                       :preserve-json-types t))
-      (when child (kill-worker child)))))
+    (%call-with-worker
+     (lambda (child)
+       (note-request-worker request child)
+       (worker-rpc child "worker/run-tests" params
+                   :timeout (%effective-rpc-timeout (%clamp-timeout-param params))
+                   :before-send (lambda () (begin-send request))
+                   :after-receive (lambda () (note-response request))
+                   :preserve-json-types t)))))
 
 (defun run-clean-tests (id params)
   "Run PARAMS in a disposable worker with its own cache, preserving the session image."
