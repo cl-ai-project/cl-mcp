@@ -655,6 +655,13 @@ Returns a hash-table with keys:
         (setf (gethash "workers" h) (pool-worker-info)))
       h)))
 
+(defun %check-client-root (dir)
+  (when (broad-root-p dir)
+    (reject-input "Refusing to set project root to ~A — too broad. Choose a project ~
+                   directory below it, or start the server with MCP_PROJECT_ROOT set ~
+                   to the intended root."
+                  (native-path-namestring dir))))
+
 (defun fs-set-project-root (path)
   "Set the project root to PATH and change the current working directory.
 Returns a hash-table with updated path information:
@@ -677,16 +684,11 @@ Returns a hash-table with updated path information:
               (uiop/pathname:merge-pathnames* requested base))))
     (unless (uiop/filesystem:directory-exists-p temp-root)
       (reject-input "Directory ~A does not exist" path))
-    ;; C2: Reject overly broad roots that would disable the security sandbox.
-    (when (broad-root-p temp-root)
-      (reject-input "Refusing to set project root to ~A — too broad"
-                    (native-path-namestring temp-root)))
+    (%check-client-root temp-root)
     (let ((new-root (truename temp-root)))
       ;; Checked again on what the path resolves to: a link such as
       ;; /proc/self/cwd or ~/link-to-root passes the check above as spelled.
-      (when (broad-root-p new-root)
-        (reject-input "Refusing to set project root to ~A — too broad"
-                      (native-path-namestring new-root)))
+      (%check-client-root new-root)
       ;; Only the calling session's root changes.
       (set-project-root new-root)
       (log-event :info "fs.set-project-root" "previous"

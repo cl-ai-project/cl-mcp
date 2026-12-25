@@ -508,14 +508,20 @@ Returns a success payload."
     (let ((dir-path (uiop:parse-unix-namestring path :ensure-directory t)))
       (unless (uiop/filesystem:directory-exists-p dir-path)
         (error "Directory does not exist: ~A" path))
-      ;; Reject overly broad roots (same policy as fs-set-project-root)
-      (when (broad-root-p dir-path)
-        (error "Refusing to set project root to ~A -- too broad"
-               (native-path-namestring dir-path)))
-      ;; Resolve symlinks for a canonical path
+      ;; The parent checks client roots before forwarding them. It also
+      ;; sends this worker its startup root again before a per-worker hook.
+      ;; That root can be HOME in a container. Accept the configured
+      ;; directory itself, without making other broad roots selectable.
       (let ((resolved (truename dir-path)))
-        (when resolved
-          (setf dir-path resolved)))
+        (when (broad-root-p dir-path)
+          (let ((configured (uiop:getenvp "MCP_PROJECT_ROOT")))
+            (unless (and configured
+                         (equal resolved
+                                (uiop:truename*
+                                 (uiop:parse-unix-namestring configured :ensure-directory t))))
+              (error "Refusing to set project root to ~A -- too broad"
+                     (native-path-namestring dir-path)))))
+        (setf dir-path resolved))
       (setf *project-root* dir-path)
       (uiop/os:chdir dir-path)
       ;; Give the new root's systems precedence over same-named systems in

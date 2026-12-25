@@ -158,6 +158,7 @@ scratch directories %SCRATCH-DIR made."
              (message (gethash "message" reply)))
         (ok (eql -32602 (gethash "code" reply)))
         (ok (and message (search "too broad" message)))
+        (ok (and message (search "MCP_PROJECT_ROOT" message)))
         (ok (equal (%root-of "tBroad") (%native project))))
       (setf (gethash "protocolVersion" params) "2025-06-18"
             (gethash "rootUri" params) "file:///usr/")
