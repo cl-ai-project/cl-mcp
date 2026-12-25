@@ -91,13 +91,14 @@ twice:
 No request is ever sent again automatically. The text of these results says
 the same as the field, since a client need show only the text.
 
-A session's requests run on its worker one at a time. A request that arrives
-while another of the session is running waits for it, for at most its own
-RPC budget (its `timeout_seconds`, or the default, plus the proxy's margin),
-and stops waiting at once when it is cancelled. Either way it was not sent:
-`not-executed`. A pool with no room for a new session's worker refuses at
-once (`Pool size limit reached`, `not-executed`); requests are not queued for
-room.
+Each worker serves requests one at a time in the order they join its queue.
+The default REPL and each dedicated REPL have separate queues. By default
+each request can wait up to its own RPC budget (its `timeout_seconds` or
+the default, plus the proxy's margin). For `repl-eval` you can
+[set a separate queue limit](#limiting-the-wait-for-a-busy-repl). Expiry
+and cancellation while waiting both return `not-executed` and leave the
+running request alone. A pool with no room for a new session's worker
+refuses at once (`Pool size limit reached`, `not-executed`).
 
 The health monitor releases an HTTP session's default worker after 15 minutes
 without requests (`CL_MCP_HTTP_WORKER_IDLE_SECONDS`, set to `0` to disable).
@@ -349,19 +350,21 @@ can reject rewritten MCP arguments and ask for a new call. [Claude Code hook per
 ## `repl-eval`
 Evaluate one or more forms and return the last value as a text item.
 
-Supply non-negative integers for print, output and preview limits. A supplied
-`timeout_seconds` must be positive. The server checks these ranges before dispatching
-to a worker or evaluating any code. Rejected arguments have no evaluation outcome.
+Supply non-negative integers for print, output and preview limits. Both
+`timeout_seconds` and `queue_timeout_seconds` require positive numbers when
+supplied. The server checks these ranges before dispatching to a worker or
+evaluating any code. Rejected arguments have no evaluation outcome.
 
 Input schema (JSON):
 - `code` (string, required): one or more s‑expressions
 - `package` (string, optional): package to evaluate in (default `CL-USER`)
 - `print_level` (integer|null) limits result nesting to 64 levels by default.
-  Larger values are capped at 64. Deeper values print as `#` and the underlying
-  object remains available for inspection.
+  Larger values are capped at 64. Deeper values print as `#`. You can inspect
+  the underlying object if you retained the result.
 - `print_length` (integer|null): binds `*print-length*`
-- `timeout_seconds` (number, default `300`): abort evaluation after this many seconds; must be
-  positive
+- `timeout_seconds` (number, default `300`) limits evaluation in seconds.
+- `queue_timeout_seconds` (optional number) limits the wait for the assigned
+  worker in seconds. Fractional seconds are allowed. The maximum is 86,400.
 - `max_output_length` (optional integer, non-negative, default `50000`): keep at most this many characters of
   `content`/`stdout`/`stderr`. `stdout` and `stderr` are bounded as the form
   writes them, so output past the limit is never held in memory, and a short
@@ -369,8 +372,12 @@ Input schema (JSON):
   limit. `0` suppresses the output. `content` is truncated after the fact and
   marked `...(truncated)`.
 - `safe_read` (boolean|null): when `true`, disables `*read-eval*` while reading forms
-- `include_result_preview` (boolean, default `true`): attach `result_preview` to a
-  non-primitive result
+- `retain_result` (boolean, default `true`) keeps a non-primitive return value in
+  the object registry for `inspect-object`. Set it to `false` to get the printed
+  value without a result ID or preview. This takes precedence over
+  `include_result_preview` and allocates no handles for the result or its children.
+- `include_result_preview` (boolean, default `true`) attaches `result_preview` to a
+  retained non-primitive result. Turning off only the preview still registers the result.
 - `preview_max_depth` (integer, default `1`) / `preview_max_elements` (integer, default `8`):
   bound that preview
 - `locals_preview_frames` (integer, default `0`): on an error, expand the non-primitive locals
@@ -425,7 +432,9 @@ Output fields:
   reported at the end of `repl-eval`'s compilation unit, after a `compile-file` it called has
   returned, so that `compile-file`'s failure-p does not count it (`asdf:load-system` loads such
   a file everywhere)
-- `result_object_id` (string|null): an opaque id, such as `"o-4f1c9a0e7b2d58c3a91e06f2d7b48c5e-17"`; when the result is a non-primitive object (list, hash-table, CLOS instance, etc.), this ID can be used with `inspect-object` to drill down into its internal structure
+- `result_object_id` (string, when present) identifies a retained non-primitive
+  result, such as a list, hash table or CLOS instance. Pass it to `inspect-object`
+  to explore the value in the same REPL.
 - `result_preview` (object, with `result_object_id`): a lightweight structural preview of the
   result — its kind, type and first elements or slots — shaped like `inspect-object`'s output
   and subject to the same 1000-id limit. Pass `result_preview.meta.continuation`, when
@@ -513,6 +522,53 @@ Response (excerpt):
 ```json
 {"result":{"content":[{"type":"text","text":"3"}]}}
 ```
+
+### Limiting the wait for a busy REPL
+
+These arguments allow a quarter of a second to get a turn on the REPL and
+five seconds for the evaluation once it starts.
+
+```json
+{"code":"(incf *counter*)","queue_timeout_seconds":0.25,"timeout_seconds":5}
+```
+
+The queue timer starts after worker assignment and ends when the request
+gets the worker's stream. It excludes worker startup, sending the request
+and returning the answer. The proxy adds no margin to an explicit queue
+limit and caps it at one day. Waiting consumes none of `timeout_seconds`.
+If you omit the queue limit, the default wait in this example is 35 seconds.
+
+When you supply `queue_timeout_seconds`, the result reports `queue_wait_ms`
+for a call that joined the queue (zero for inline evaluation). An evaluator
+reply also reports `evaluation_ms`, including reading the forms, printing
+and any timeout cleanup. Both are elapsed times rounded to milliseconds.
+The same fields appear in `structuredContent` on MCP 2025-06-18 and later.
+
+- If the queue limit expires, the result has `isError: true`,
+  `queue_timed_out: true` and `execution_status: "not-executed"`. The
+  worker never receives this increment. There is no `evaluation_ms`.
+  The structured outcome is `worker-error`.
+  Cancelling while queued also prevents execution and omits `queue_timed_out`.
+- If the evaluator times out, the structured outcome is `timeout` and
+  `execution_status` is `"execution-unknown"`. The increment might already
+  have happened. Check the state before retrying.
+
+### Returning a large value once
+
+If you only need a sample of a large result, send these `repl-eval` arguments.
+
+```json
+{"code":"(make-array 1048576 :element-type '(unsigned-byte 8) :initial-element 7)","print_length":4,"retain_result":false}
+```
+
+The call prints the first few elements. It leaves earlier handles, application
+definitions and debugger locals alone. A later call uses the default again.
+The registry holds strong references to up to 1,000 objects, so the number of
+handles alone gives no bound on the memory they keep live. A variable in your
+application or an existing handle can still refer to the value.
+
+When you only need a count, return a number such as `(length (collect-results))`.
+This also works with older servers and avoids printing the collection.
 
 ### Debugging and recovery
 

@@ -214,6 +214,7 @@
         (skip "socket unavailable")
         (let* ((previous-secret (uiop:getenv "MCP_WORKER_SECRET"))
                (secret (or previous-secret "init-hook-test-secret"))
+               (outputs (asdf/output-translations:output-translations))
                (server (make-worker-server :port 0)))
           (unwind-protect
                (progn
@@ -258,6 +259,9 @@
                      (ignore-errors (usocket:socket-close socket))
                      (when accept-thread (bt:join-thread accept-thread)))))
             (stop-server server)
+            ;; The in-process worker restores its own FASL paths on each request.
+            ;; Give the test runner its private output directory back.
+            (setf (asdf/output-translations:output-translations) outputs)
             (unless previous-secret (sb-posix:unsetenv "MCP_WORKER_SECRET")))))))
 
 (deftest init-eval-failure-records-failed

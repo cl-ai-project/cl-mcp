@@ -578,6 +578,67 @@
              (ok (not (gethash "isError" (request-result r))))))
       (setf cl-mcp/src/proxy::*proxy-rpc-buffer* saved))))
 
+(deftest a-queue-timeout-cuts-short-even-the-first-poll
+  (with-fake-worker (server worker)
+    (hold server "worker/r")
+    (let ((running (start-request "owner" 7 "worker/r")))
+      (unwind-protect
+           (let ((*current-session-id* "owner")
+                 (cl-mcp/src/proxy::*proxy-rpc-buffer* 0)
+                 ;; A whole polling slice would greatly exceed this queue budget.
+                 (cl-mcp/src/worker-client::*stream-wait-slice* 1))
+             (ok (await-received server "worker/r"))
+             (let* ((start (get-internal-real-time))
+                    (answer (proxy-to-worker 8 "worker/eval"
+                                             (make-ht "timeout_seconds" 1
+                                                      "queue_timeout_seconds" 0.04d0)))
+                    (took (/ (- (get-internal-real-time) start)
+                             internal-time-units-per-second)))
+               (ok (< took 0.8) "the queue wait gets neither a whole slice nor the RPC margin")
+               (ok (gethash "isError" answer))
+               (ok (equal "not-executed" (execution-status answer)))
+               (ok (search "queue" (result-text answer) :test #'char-equal))
+               (ok (gethash "queue_timed_out" answer))
+               (ok (typep (gethash "queue_wait_ms" answer) '(integer 39 *)))
+               (ok (not (nth-value 1 (gethash "evaluation_ms" answer))))
+               (ok (not (received-p server "worker/eval")))
+               (ok (eq :bound (worker-state worker)))))
+        (release server "worker/r")
+        (ok (not (gethash "isError" (request-result running))))))))
+
+(deftest a-waiting-request-keeps-its-place-between-polls
+  ;; Suspend the first waiter inside its cancellation check. Once the stream
+  ;; is free, a later caller must still wait for that waiter to take its turn.
+  (with-fake-worker (server worker)
+    (let ((checking (sb-thread:make-semaphore))
+          (resume (sb-thread:make-semaphore))
+          (observed (sb-thread:make-semaphore))
+          (first nil) (second nil) (order nil))
+      (flet ((run (id while-waiting)
+               (bt:make-thread
+                (lambda ()
+                  (cl-mcp/src/worker-client::%call-with-stream-held
+                   worker (lambda ()
+                            (push id order)
+                            (when (= id 2) (sb-thread:signal-semaphore observed)))
+                   :timeout 10 :while-waiting while-waiting)))))
+        (unwind-protect
+             (progn
+               (bt:with-lock-held ((cl-mcp/src/worker-client::worker-stream-lock worker))
+                 (setf first (run 1 (lambda ()
+                                      (sb-thread:signal-semaphore checking)
+                                      (sb-thread:wait-on-semaphore resume :timeout 5)
+                                      :wait)))
+                 (ok (sb-thread:wait-on-semaphore checking :timeout 5)))
+               (setf second (run 2 (lambda ()
+                                     (sb-thread:signal-semaphore observed)
+                                     :wait)))
+               (ok (sb-thread:wait-on-semaphore observed :timeout 5)))
+          (sb-thread:signal-semaphore resume)
+          (when first (bt:join-thread first))
+          (when second (bt:join-thread second)))
+        (ok (equal '(1 2) (reverse order)))))))
+
 ;;; ------------------------------------------------------------------------
 ;;; A full pool
 

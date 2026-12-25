@@ -309,6 +309,13 @@ a dedicated worker with automatic crash recovery and circuit breaker protection.
 File-system and editing tools run inline in the parent process, each request under
 its own session's project root.
 
+For concurrent calls to the same REPL, `repl-eval` lets you
+[limit how long a call can wait to start](docs/tools.md#limiting-the-wait-for-a-busy-repl)
+with `queue_timeout_seconds`. The evaluation still gets its full `timeout_seconds`.
+For large results you only need to print once, set
+[`retain_result` to `false`](docs/tools.md#returning-a-large-value-once)
+to skip both the inspection handle and the preview.
+
 With the worker pool enabled, a worker crash loses all worker-local Lisp state
 (loaded systems, definitions, packages, and REPL state). Any in-flight call
 that observes the crash fails. The pool normally attempts recovery; if it
@@ -331,6 +338,8 @@ or terminate a noninteractive server before it sends a JSON reply. An evaluation
 timeout cannot guarantee a reply if the host exits.
 
 To use the host image, set `MCP_NO_WORKER_POOL=1` or pass `:worker-pool nil`.
+The environment variable sets the initial mode. An explicit `:worker-pool`
+setting takes precedence and survives extension loading during initialization.
 
 ```lisp
 (cl-mcp:run :transport :stdio :worker-pool nil)
