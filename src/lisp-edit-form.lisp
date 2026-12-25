@@ -1497,6 +1497,22 @@ instead."
      3)
     (t 2)))
 
+(defun %signature-children (node size)
+  "Return source ranges only when they correspond to the first SIZE items.
+Eclector includes a consing dot among the children of a dotted list, while
+the reader splices the tail into the form. Printing the parsed signature
+then avoids showing the dot or the body in place of a lambda list."
+  (let ((tail (cst-node-value node))
+        (parts nil))
+    (dolist (child (cst-node-children (source-form-body node)))
+      (when (eq :expr (cst-node-kind child))
+        (unless (and (consp tail) (eql (car tail) (cst-node-value child)))
+          (return nil))
+        (push child parts)
+        (setf tail (cdr tail))
+        (when (zerop (decf size))
+          (return (nreverse parts)))))))
+
 (defun %matched-signature (location)
   "Show the definition actually matched, including a method's specializers.
 Use the source spelling of each component when the reader supplied its range.
@@ -1507,11 +1523,7 @@ Named readtables and inactive forms can supply only the already-read value."
          (size (%signature-size form (form-location-type location)))
          (prefix (feature-key text (cst-node-start node)))
          (out (make-bounded-output-stream +preview-signature-limit+))
-         (parts (loop with count = 0
-                      for child in (cst-node-children (source-form-body node))
-                      when (eq :expr (cst-node-kind child))
-                        collect child into children
-                        and do (when (= size (incf count)) (return children)))))
+         (parts (%signature-children node size)))
     (when prefix (format out "~A " prefix))
     (write-char #\( out)
     (if parts

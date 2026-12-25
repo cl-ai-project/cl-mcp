@@ -3819,6 +3819,26 @@ handling and return the file's text afterwards."
             (ok (equal form (gethash "original" p)))
             (ok (= (length form) (gethash "end" (gethash "target" p))))))))))
 
+(deftest lisp-edit-form-matches-signature-parts-to-the-read-form
+  (with-temp-file "tests/tmp/edit-preview-signature-parts.lisp"
+      (format nil "(defmethod draw :after . (((s circle)) nil))~%~
+                   (defmethod paint . (:before ((s square)) :body))~%~
+                   (defun f . ((x) x))~%~
+                   (defun . (g (y) y))~%~
+                   (defun #+(or) ignored h (z) z)~%")
+    (lambda (path)
+      (flet ((check (type selector signature)
+               (let ((p (lisp-edit-form :file-path path :form-type type :form-name selector
+                                        :operation "delete" :dry-run t)))
+                 (ok (equal signature (gethash "matched_signature" p))))))
+        ;; A dotted tail and a skipped name both have their own source ranges.
+        ;; Only the name and lambda list of the actual definition belong here.
+        (check "defmethod" "draw" "(defmethod draw :after ((s circle)))")
+        (check "defmethod" "paint" "(defmethod paint :before ((s square)))")
+        (check "defun" "f" "(defun f (x))")
+        (check "defun" "g" "(defun g (y))")
+        (check "defun" "h" "(defun h (z))")))))
+
 (deftest lisp-edit-form-dry-run-summary-excludes-whole-file
   (testing "dry-run replace summary shows the edited form, not the updated file"
     (with-temp-file "tests/tmp/edit-form-dry-run-large.lisp"
