@@ -912,8 +912,7 @@ in the cleanup form regardless of success or failure."
                 "restarts is a vector")
             (let ((frames (gethash "frames" ctx)))
               (ok (vectorp frames) "frames is a vector")
-              ;; On SBCL, frames should be non-empty
-              (when (> (length frames) 0)
+              (when (ok (plusp (length frames)) "the evaluated code left frames")
                 (let ((frame (aref frames 0)))
                   (ok (integerp (gethash "index" frame))
                       "frame has integer index")
@@ -1014,39 +1013,30 @@ in the cleanup form regardless of success or failure."
     (let ((*use-worker-pool* t)
           (*current-session-id* "e2e-locals-preview-session"))
       (with-pool ()
-        ;; The error is signalled under MAPCAR, so the backtrace holds SBCL's
-        ;; MAP1, whose list locals are non-primitive; with
-        ;; locals_preview_skip_internal=false they get previews.  This
-        ;; validates the full preview pipeline through JSON round-trip.
+        ;; DEBUG 3 keeps the user's X visible independently of SBCL's own frames.
         (let ((params (make-hash-table :test 'equal)))
-          (setf (gethash "code" params) "(mapcar (lambda (x) (error \"e2e-locals-test ~A\" x)) (list 1 2))"
+          (setf (gethash "code" params)
+                "(funcall (lambda (x) (declare (optimize (debug 3)))
+                            (error \"e2e-locals-test ~A\" x)) (list 1 2))"
                 (gethash "package" params) "CL-USER"
-                (gethash "locals_preview_frames" params) 5
-                (gethash "locals_preview_skip_internal" params) nil)
-          (let ((result (proxy-to-worker 1 "worker/eval" params)))
+                (gethash "locals_preview_frames" params) 5)
+          (let* ((result (proxy-to-worker 1 "worker/eval" params))
+                 (ctx (gethash "error_context" result)))
             (ok (hash-table-p result) "result is a hash-table")
-            (let ((ctx (gethash "error_context" result)))
-              (ok ctx "result has error_context")
-              (let ((frames (gethash "frames" ctx)))
-                (ok (vectorp frames) "frames is a vector")
-                (progn
-                  (ok (plusp (length frames)) "the evaluated code left frames")
-                  (let ((found-preview nil))
-                    (dotimes (i (length frames))
-                      (let ((locals (gethash "locals" (aref frames i))))
-                        (when (and (vectorp locals) (> (length locals) 0))
-                          (dotimes (j (length locals))
-                            (let ((local-var (aref locals j)))
-                              (when (gethash "preview" local-var)
-                                (setf found-preview t)
-                                (ok (hash-table-p
-                                     (gethash "preview" local-var))
-                                    "local preview is a hash-table")
-                                (ok (gethash "kind"
-                                             (gethash "preview" local-var))
-                                    "local preview has kind")))))))
-                    (ok found-preview
-                        "at least one local variable has a preview")))))))))))
+            (ok ctx "result has error_context")
+            (let ((frames (gethash "frames" ctx)))
+              (ok (vectorp frames) "frames is a vector")
+              (ok (plusp (length frames)) "the evaluated code left frames")
+              (let* ((local (loop for frame across frames
+                                  thereis (find "X" (gethash "locals" frame)
+                                                :key (lambda (v) (gethash "name" v))
+                                                :test #'equal)))
+                     (preview (and local (gethash "preview" local))))
+                (ok (hash-table-p preview) "X has a preview")
+                (ok (equal "list" (and preview (gethash "kind" preview))))
+                (ok (and local (stringp (gethash "object_id" local))))
+                (ok (and preview
+                         (equal (gethash "id" preview) (gethash "object_id" local))))))))))))
 
 (deftest e2e-crash-recovery
   (testing "crashed worker is replaced and notifies agent once"

@@ -455,7 +455,7 @@ Output fields:
   with a line counting the frames of those left out between them. The text is cut at
   `max_output_length` from its end, so with a small budget that line and the outermost frame
   go first. Each displayed frame (not SBCL's) is followed by its locals as `NAME = VALUE`,
-  with `[object-id: ID]` on a non-primitive one, capped at 10 per frame. Two variables of one
+  with `[object-id: ID]` on an inspectable one, capped at 10 per frame. Two variables of one
   name in a frame -- an inner binding shadowing an argument, or a `labels` helper's variables
   merged into its caller -- are named as SBCL's debugger names them, `PATTERN` and `PATTERN#1`, here and in the JSON `name`; a variable the
   compiler introduced or renamed, such as the key `case` binds, is written with its package,
@@ -465,6 +465,23 @@ Output fields:
   with its full length noted, and a preview over 20 lines likewise: `print_level`/`print_length`
   bound a structure's depth and width but not a string, so one large local would otherwise spend
   the whole `max_output_length` budget and drop the frames below it.
+
+A stack-allocated local is valid only while its frame is live. The same risk
+applies to a heap container holding a stack temporary. Before assigning an ID,
+the diagnostic checks the object, conses, boxed array elements, displaced array
+storage and hash keys and values. The check has a budget of 131,072 per
+candidate. Each value visited costs one, including repeated references.
+Each distinct hash table also costs its capacity, since a sparse table can
+take time to traverse. The check stops at opaque objects such as instances
+and closures, so an ID cannot guarantee that their contents will still be
+valid after unwind.
+
+When the check finds stack storage or runs out of budget, the diagnostic
+keeps the printed value, sets `object_id_omitted: true` and gives the reason
+in the text. With previews enabled, a heap container in either case still
+shows its immediate rows up to `locals_preview_max_elements`. These snapshots
+contain no IDs or continuation links. A local itself on the stack gets no
+preview.
 
 All frames in one error response share the 1000-id limit. The worker reserves
 ids for the non-primitive locals first, then expands previews from the

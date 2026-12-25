@@ -12,6 +12,7 @@
   (:import-from #:cl-mcp/src/utils/printing
                 #:safe-prin1)
   (:import-from #:cl-mcp/src/utils/sanitize
+                #:copy-stack-string
                 #:json-number-p)
   (:import-from #:cl-mcp/src/tools/helpers
                 #:make-ht)
@@ -43,7 +44,7 @@ range, or anything that is not a number, string, character or symbol."
     (flet ((repr (value type)
              (make-ht "value" value "type" type "printed" printed)))
       (typecase object
-        (string (repr object (%type-name object)))
+        (string (repr (copy-stack-string object) (%type-name object)))
         (number (repr (if (json-number-p object) object printed) (%type-name object)))
         (character (repr (string object) "CHARACTER"))
         (symbol
@@ -88,21 +89,24 @@ tracks its own expansion path so one local cannot hide another."
     (return-from %value-repr (%primitive-value-repr object)))
   (let* ((seen (inspection-seen view))
          (known (gethash object seen))
-         (id (or known (funcall (inspection-id-for view) object)))
          (child-depth (1+ depth)))
-    (cond
-      ((null id)
-       (setf (inspection-id-limit-p view) t)
-       nil)
-      ((gethash object (inspection-active view))
-       (make-ht "kind" "circular-ref" "ref_id" id
-                "summary" (format nil "<circular to #~A>" id)))
-      (t
-       (setf (gethash object seen) id)
-       (if (or known (>= child-depth (inspection-max-depth view)))
-           (make-ht "kind" "object-ref" "id" id
-                    "summary" (safe-prin1 object) "type" (%type-name object))
-           (%inspect-object-impl object view child-depth))))))
+    (multiple-value-bind (id withheld) (or known (funcall (inspection-id-for view) object))
+      (cond
+        ;; A snapshot has no persistent handle. Keep this row and its siblings.
+        ((and (null id) withheld)
+         (make-ht "kind" "object-ref" "summary" (safe-prin1 object) "type" (%type-name object)))
+        ((null id)
+         (setf (inspection-id-limit-p view) t)
+         nil)
+        ((gethash object (inspection-active view))
+         (make-ht "kind" "circular-ref" "ref_id" id
+                  "summary" (format nil "<circular to #~A>" id)))
+        (t
+         (setf (gethash object seen) id)
+         (if (or known (>= child-depth (inspection-max-depth view)))
+             (make-ht "kind" "object-ref" "id" id
+                      "summary" (safe-prin1 object) "type" (%type-name object))
+             (%inspect-object-impl object view child-depth)))))))
 
 (defun %collect-rows (object view depth meta visit)
   "Call VISIT with the starting index and a function to accept each row.
@@ -310,7 +314,8 @@ row at depth one so even a single very large subtree makes progress."
                    ((typep object 'standard-object) (%inspect-instance object view depth))
                    (t (make-ht "kind" "other" "summary" (safe-prin1 object)
                                "type" (%type-name object))))))
-           (setf (gethash "id" result) (gethash object (inspection-seen view)))
+           (let ((id (gethash object (inspection-seen view))))
+             (when id (setf (gethash "id" result) id)))
            result)
       (remhash object active))))
 

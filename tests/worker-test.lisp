@@ -754,8 +754,7 @@ Cleans up server and socket on exit. AUTHENTICATED selects post-auth tests."
               "error message contains original text")
           (let ((frames (gethash "frames" ctx)))
             (ok (vectorp frames) "frames is a vector")
-            ;; On SBCL frames should be non-empty; on other impls may be empty
-            (when (> (length frames) 0)
+            (when (ok (plusp (length frames)) "the evaluated code left frames")
               (let ((frame (aref frames 0)))
                 (ok (integerp (gethash "index" frame))
                     "frame has integer index")
@@ -794,40 +793,30 @@ Cleans up server and socket on exit. AUTHENTICATED selects post-auth tests."
 (deftest worker-eval-locals-preview-frames
   (testing "locals_preview_frames adds preview to frame locals"
     (with-handler-server (stream :authenticated t)
-      ;; The error is signalled under MAPCAR, so the backtrace holds SBCL's
-      ;; MAP1, whose list locals are non-primitive; with
-      ;; locals_preview_skip_internal=false they get previews.  SBCL does not
-      ;; reliably preserve locals for functions defined via eval, so a
-      ;; standard function's frame is the dependable one.  This validates the
-      ;; preview pipeline end-to-end through JSON.
+      ;; DEBUG 3 keeps the user's X visible independently of SBCL's own frames.
       (let ((params (make-hash-table :test 'equal)))
-        (setf (gethash "code" params) "(mapcar (lambda (x) (error \"locals-preview-test ~A\" x)) (list 1 2))"
+        (setf (gethash "code" params)
+              "(funcall (lambda (x) (declare (optimize (debug 3)))
+                          (error \"locals-preview-test ~A\" x)) (list 1 2))"
               (gethash "package" params) "CL-USER"
-              (gethash "locals_preview_frames" params) 5
-              (gethash "locals_preview_skip_internal" params) nil)
+              (gethash "locals_preview_frames" params) 5)
         (let* ((response (%send-and-receive stream 520 "worker/eval" params))
                (result (%result-of response))
                (ctx (gethash "error_context" result)))
           (ok ctx "result has error_context")
           (let ((frames (gethash "frames" ctx)))
             (ok (vectorp frames) "frames is a vector")
-            ;; Look for a frame that has locals with a preview key
-            (progn
-              (ok (plusp (length frames)) "the evaluated code left frames")
-              (let ((found-preview nil))
-                (dotimes (i (length frames))
-                  (let ((locals (gethash "locals" (aref frames i))))
-                    (when (and (vectorp locals) (> (length locals) 0))
-                      (dotimes (j (length locals))
-                        (let ((local-var (aref locals j)))
-                          (when (gethash "preview" local-var)
-                            (setf found-preview t)
-                            (ok (hash-table-p (gethash "preview" local-var))
-                                "local preview is a hash-table")
-                            (ok (gethash "kind" (gethash "preview" local-var))
-                                "local preview has kind")))))))
-                (ok found-preview
-                    "at least one local variable has a preview")))))))))
+            (ok (plusp (length frames)) "the evaluated code left frames")
+            (let* ((local (loop for frame across frames
+                                thereis (find "X" (gethash "locals" frame)
+                                              :key (lambda (v) (gethash "name" v))
+                                              :test #'equal)))
+                   (preview (and local (gethash "preview" local))))
+              (ok (hash-table-p preview) "X has a preview")
+              (ok (equal "list" (and preview (gethash "kind" preview))))
+              (ok (and local (stringp (gethash "object_id" local))))
+              (ok (and preview
+                       (equal (gethash "id" preview) (gethash "object_id" local)))))))))))
 
 (deftest worker-eval-inspect-hash-table
   (testing "eval a hash-table, then inspect it to verify structure"

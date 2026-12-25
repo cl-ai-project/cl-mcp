@@ -113,37 +113,100 @@ been visited. In a debugger capture every diagnostic condition must escape."
     (nreverse locals)))
 
 #+sbcl
+(defconstant +frame-id-scan-limit+ 131072
+  "Work per candidate handle, including repeated references and hash table capacity.
+A cons costs two visits after its own. Allow ordinary large locals such as
+a list of 5,000 six-element plists (70,001 visits) to remain pageable.")
+
+#+sbcl
+(defun %frame-id-omission (object)
+  "Return why OBJECT cannot have a persistent frame handle, or NIL.
+SB-DI can expose stack temporaries directly or inside a heap container.
+Walk readily accessible data without calling user accessors or following
+opaque objects into the rest of the image. Bound work even for a sparse
+hash table, heavily shared graph, cycle or deep list."
+  (let ((remaining +frame-id-scan-limit+)
+        (seen (make-hash-table :test #'eq))
+        (pending nil))
+    (labels ((visit (value)
+               (when (minusp (decf remaining))
+                 (return-from %frame-id-omission :scan-limit))
+               (when (sb-ext:stack-allocated-p value)
+                 (return-from %frame-id-omission :stack))
+               (when (and (or (consp value) (arrayp value) (hash-table-p value))
+                          (not (gethash value seen)))
+                 (setf (gethash value seen) t)
+                 (push value pending))))
+      (visit object)
+      (loop while pending
+            for item = (pop pending)
+            do (etypecase item
+                 (cons
+                  (visit (car item))
+                  (visit (cdr item)))
+                 (array
+                  (let ((base (array-displacement item)))
+                    (cond (base (visit base))
+                          ((eq t (array-element-type item))
+                           (when (> (array-total-size item) remaining)
+                             (return-from %frame-id-omission :scan-limit))
+                           (dotimes (i (array-total-size item))
+                             (visit (row-major-aref item i)))))))
+                 (hash-table
+                  ;; MAPHASH can visit empty buckets. Charge each distinct table.
+                  (when (minusp (decf remaining (hash-table-size item)))
+                    (return-from %frame-id-omission :scan-limit))
+                  (maphash (lambda (key value) (visit key) (visit value)) item)))))))
+
+#+sbcl
 (defun %finish-frame-locals (frames debugger preview-max-depth preview-max-elements &key defer)
   "Reserve local handles first, then expand from the innermost frame out.
 Replace every temporary record with just the data intended for the client."
   (call-with-inspection-ids
-   (lambda (id-for)
-     (dolist (frame frames)
-       (dolist (local (getf frame :locals))
-         (funcall id-for (third local))))
-     (labels ((preview (value)
-                (let ((depth (or preview-max-depth 1))
-                      (elements (or preview-max-elements 5)))
-                  (if debugger
-                      (generate-debugger-preview value :id-for id-for
-                                                       :max-depth depth :max-elements elements)
-                      (ignore-errors
-                        (generate-result-preview value :id-for id-for
-                                                       :max-depth depth :max-elements elements)))))
-              (finish (record)
-                (destructuring-bind (name text value expand-p) record
-                  (let ((local (list :name name :value text)))
-                    (when (inspectable-p value)
-                      (let ((id (funcall id-for value)))
-                        (cond
-                          (id
-                           (setf (getf local :object-id) id)
-                           (when expand-p
-                             (setf (getf local :preview) (preview value))))
-                          (t (setf (getf local :object-id-omitted) t)))))
-                    local))))
-       (dolist (frame frames)
-         (setf (getf frame :locals) (mapcar #'finish (getf frame :locals))))))
+   (lambda (allocate)
+     (let ((checked (make-hash-table :test #'eq)))
+       (labels ((id-for (object)
+                  (when (inspectable-p object)
+                    (let ((status (or (gethash object checked)
+                                      (setf (gethash object checked)
+                                            (or (%frame-id-omission object) :safe)))))
+                      (if (eq status :safe)
+                          (funcall allocate object)
+                          (values nil status)))))
+                (snapshot (object)
+                  ;; No descendant may offer a continuation through a dead parent.
+                  (declare (ignore object))
+                  (values nil :snapshot))
+                (preview (value allocator)
+                  (let ((depth (or preview-max-depth 1))
+                        (elements (or preview-max-elements 5)))
+                    (if debugger
+                        (generate-debugger-preview value :id-for allocator
+                                                        :max-depth depth :max-elements elements)
+                        (ignore-errors
+                          (generate-result-preview value :id-for allocator
+                                                        :max-depth depth :max-elements elements)))))
+                (finish (record)
+                  (destructuring-bind (name text value expand-p) record
+                    (let ((local (list :name name :value text)))
+                      (when (inspectable-p value)
+                        (multiple-value-bind (id reason) (id-for value)
+                          (if id
+                              (setf (getf local :object-id) id)
+                              (setf (getf local :object-id-omitted) (or reason t)))
+                          (when expand-p
+                            (cond
+                              (id (setf (getf local :preview) (preview value #'id-for)))
+                              ;; The live frame still permits a bounded snapshot, even
+                              ;; when we could not finish checking the whole container.
+                              ((and reason (not (sb-ext:stack-allocated-p value)))
+                               (setf (getf local :preview) (preview value #'snapshot)))))))
+                      local))))
+         (dolist (frame frames)
+           (dolist (local (getf frame :locals))
+             (id-for (third local))))
+         (dolist (frame frames)
+           (setf (getf frame :locals) (mapcar #'finish (getf frame :locals)))))))
    :defer defer))
 
 #+sbcl
