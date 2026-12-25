@@ -103,7 +103,7 @@ project root for integration tool calls.")
            (text4 (and first4 (gethash "text" first4))))
       (ok (string= (gethash "jsonrpc" obj4) "2.0"))
       (ok (stringp text4))
-      (ok (search "4.0.0" text4)))))
+      (ok (search "5.0.0" text4)))))
 
 (deftest reader-diagnostics-ignore-only-the-stream-identity
   (flet ((message (id &optional (line 1) (column 0) (position 0))
