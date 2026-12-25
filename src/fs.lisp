@@ -657,9 +657,10 @@ Returns a hash-table with keys:
 
 (defun %check-client-root (dir)
   (when (broad-root-p dir)
-    (reject-input "Refusing to set project root to ~A — too broad. Choose a project ~
-                   directory below it, or start the server with MCP_PROJECT_ROOT set ~
-                   to the intended root."
+    (reject-input "Refusing to set project root to ~A — too broad. Check fs-get-project-info. ~
+                   If this is already the active root, no change is needed. Otherwise ~
+                   choose a project directory below it or start the server with ~
+                   MCP_PROJECT_ROOT set to the intended root."
                   (native-path-namestring dir))))
 
 (defun fs-set-project-root (path)

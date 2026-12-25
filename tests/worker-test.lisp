@@ -1291,17 +1291,21 @@ Cleans up server and socket on exit. AUTHENTICATED selects post-auth tests."
 ;;; ---------------------------------------------------------------------------
 
 (deftest worker-set-project-root-rejects-filesystem-root
-  (testing "worker/set-project-root rejects / as root"
-    (with-handler-server (stream :authenticated t)
-      (let ((params (make-hash-table :test 'equal)))
-        (setf (gethash "path" params) "/")
-        (let* ((response (%send-and-receive
-                          stream 400 "worker/set-project-root" params))
-               (err (gethash "error" response)))
-          (ok err "response has error for filesystem root")
-          (ok (search "too broad"
-                      (gethash "message" err))
-              "error mentions too broad"))))))
+  (testing "worker/set-project-root rejects / unless it is the configured root"
+    (let ((previous (uiop:getenv "MCP_PROJECT_ROOT")))
+      (unwind-protect
+           (progn
+             (sb-posix:unsetenv "MCP_PROJECT_ROOT")
+             (with-handler-server (stream :authenticated t)
+               (let ((params (make-hash-table :test 'equal)))
+                 (setf (gethash "path" params) "/")
+                 (let* ((response (%send-and-receive
+                                   stream 400 "worker/set-project-root" params))
+                        (err (gethash "error" response)))
+                   (ok err "response has error for filesystem root")
+                   (ok (and err (search "too broad" (gethash "message" err)))
+                       "error mentions too broad")))))
+        (%restore-env "MCP_PROJECT_ROOT" previous)))))
 
 (deftest handshake-output-uses-nil-not-keyword-null
   (testing "handshake JSON uses nil (not :null) for absent swank_port — works on all YASON versions"
