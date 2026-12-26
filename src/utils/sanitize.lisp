@@ -158,7 +158,7 @@ has ended SBCL puts a stand-in of another type in a condition's stream slot.)"
   (let ((stream (and (typep condition 'stream-error)
                      (ignore-errors (stream-error-stream condition)))))
     (if (and (streamp stream) (not (typep stream 'file-stream)))
-        (let* ((name (format nil " on ~S" stream))
+        (let* ((name (let ((*print-readably* nil)) (format nil " on ~S" stream)))
                (start (search name text)))
           (if start
               (concatenate 'string (subseq text 0 start) (subseq text (+ start (length name))))

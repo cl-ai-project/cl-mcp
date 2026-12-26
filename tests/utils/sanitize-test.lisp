@@ -299,6 +299,9 @@
       (let ((text (reader-text "1/0")))
         (ok (search "failed to build ratio" text) text)
         (ok (null (search "STRING-INPUT-STREAM" text))))
+      ;; A stream cannot be printed readably; asking for that must not signal.
+      (ok (string= "unexpected end of file after reading a colon"
+                   (let ((*print-readably* t)) (reader-text "foo::"))))
       ;; A stream still alive when the report is printed prints another way.
       (let ((in (make-string-input-stream "foo::")))
         (ok (string= "unexpected end of file after reading a colon"
