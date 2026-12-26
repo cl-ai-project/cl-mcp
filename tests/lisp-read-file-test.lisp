@@ -1599,6 +1599,21 @@ message it signals, or NIL when it returns normally."
         (ok (eq t (gethash "unparseable" meta)))
         (ok (eql 4 (gethash "unparseable_from_line" meta)))))))
 
+(deftest lisp-read-file-says-where-a-recovered-listing-stops-again
+  ;; The second stop is a plain END-OF-FILE on the server's own string stream,
+  ;; which tells the reader of the listing nothing.
+  (with-temp-lisp-file "tests/tmp/read-file-stops-again.lisp"
+      (format nil "(in-package #:cl-user)~%~
+                   (named-readtables:in-readtable :no-such-readtable-601)~%~
+                   (named-readtables:in-readtable :standard)~%~
+                   (defun closed () 1)~%~
+                   (defun unclosed ()~%  (list 1~%")
+    (lambda (path)
+      (let ((content (gethash "content" (lisp-read-file path))))
+        (ok (search "The listing stops again after line 4: unexpected end of input" content)
+            content)
+        (ng (search "STRING-INPUT-STREAM" content))))))
+
 (deftest lisp-read-file-reads-past-a-readtable-without-a-standard-diagnosis
   ;; Review of PR #340: an odd number of " in a pythonic-string file made the
   ;; standard scan's verdict the stop line and the reason, with a repair hint.

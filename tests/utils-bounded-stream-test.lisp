@@ -12,7 +12,8 @@
                 #:make-bounded-output-stream
                 #:bounded-output-string
                 #:bounded-output-dropped
-                #:bounded-output-tail))
+                #:bounded-output-tail
+                #:prin1-string-prefix))
 
 (in-package #:cl-mcp/tests/utils-bounded-stream-test)
 
@@ -238,3 +239,14 @@ three!" s)
     (let ((s (make-bounded-output-stream 100)))
       (write-string "anything" s)
       (ok (null (bounded-output-tail s))))))
+
+(deftest prin1-string-prefix-prints-as-prin1-or-princ
+  (testing "it prints as PRIN1 unless told otherwise"
+    (ok (equal "\"abc\"" (prin1-string-prefix "abc" 10)))
+    (ok (equal "\"ab" (prin1-string-prefix "abc" 3)))
+    (ok (equal "\"abc\"" (prin1-string-prefix "abc" nil))))
+  (testing "with ESCAPE NIL it prints as PRINC, which turns *PRINT-READABLY* off"
+    (let ((*print-readably* t))
+      (ok (equal "abc" (prin1-string-prefix "abc" 10 :escape nil)))
+      (ok (equal "ab" (prin1-string-prefix "abc" 2 :escape nil)))
+      (ok (equal "abc" (prin1-string-prefix "abc" nil :escape nil))))))

@@ -476,7 +476,7 @@ Load the system that registers it with load-system and retry."
                                 (file-unparseable-path e) missing)
                         (princ-to-string e))))))
       (error (e)
-        (failure -32603 (sanitize-for-json (sanitize-error-message (format nil "~A" e))))))))
+        (failure -32603 (sanitize-for-json (sanitize-error-message e)))))))
 
 (defun %handle-macroexpand (params)
   "Expand an addressed file form or a vector of source snippets."

@@ -278,9 +278,10 @@ the shared secret."
                   (:debugger
                    (error (request-debugger-result-error outcome))))))
           (serious-condition (e)
+            ;; The report belongs in the reply. It can include the caller's data.
             (log-event :warn "worker.handler.error"
                        "method" method
-                       "error" (princ-to-string e))
+                       "error" (symbol-name (type-of e)))
             (%encode-response
              (%make-error id -32603
                           (format nil "Internal error: ~A"

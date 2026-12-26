@@ -917,7 +917,7 @@ of RELATIVE, written with CONTENT by FS-WRITE-FILE first; delete it after."
       (let ((message (handler-case (fs-read-file path) (error (e) (princ-to-string e)))))
         (ok (search path message))
         (ok (search "UTF-8" message))
-        (ng (search "#<" message) "the file name must survive removal of stream objects"))
+        (ng (search "#<" message) "the message names the file, not the stream object"))
       (ok (nth-value 2 (%call-fs-write path fixed)))
       (let ((cl-mcp/src/fs::*fs-read-max-bytes* 4))
         (ok (nth-value 2 (%call-fs-write path fixed :allow t))

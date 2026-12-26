@@ -8,8 +8,6 @@
                 #:version)
   (:import-from #:cl-mcp/src/log
                 #:log-event)
-  (:import-from #:cl-mcp/src/utils/printing
-                #:bounded-princ-to-string)
   (:import-from #:cl-mcp/src/state
                 #:server-state
                 #:initialized-p
@@ -45,6 +43,7 @@
                 #:cancel-inline-request)
   (:import-from #:cl-mcp/src/utils/sanitize
                 #:sanitize-for-json
+                #:sanitize-error-message
                 #:decode-json-text
                 #:encode-json-text
                 #:transport-safe-json
@@ -163,9 +162,10 @@ On second failure, return a hardcoded valid JSON-RPC error response."
   (handler-case
       (encode-json-text obj)
     (error (e1)
+      ;; Both reports can print the payload that failed to encode.
       (ignore-errors
         (log-event :warn "json-encode-retry"
-                   "reason" (ignore-errors (princ-to-string e1))))
+                   "reason" (symbol-name (type-of e1))))
       (handler-case
           (let ((id-preserved (and (hash-table-p obj) (gethash "id" obj)))
                  (clean (%sanitize-for-encoding obj)))
@@ -178,7 +178,7 @@ On second failure, return a hardcoded valid JSON-RPC error response."
         (error (e2)
           (ignore-errors
             (log-event :error "json-encode-failed"
-                       "reason" (ignore-errors (princ-to-string e2))))
+                       "reason" (symbol-name (type-of e2))))
           (let* ((id (and (hash-table-p obj) (gethash "id" obj)))
                  (id-json (cond
                             ((numberp id)
@@ -444,7 +444,7 @@ MCP_ENABLE_TOOL_GROUPS=~A in the server's environment, or by passing ~
         ;; A condition whose report signals, or prints without end, must not
         ;; take the line (or the thread) with it.
         (ignore-errors (log-event :error "rpc.internal" "id" logged-id "method" logged-method
-                                  "error" (or (ignore-errors (bounded-princ-to-string e))
+                                  "error" (or (ignore-errors (sanitize-error-message e))
                                               (format nil "unprintable ~S"
                                                       (type-of e)))))
         (when valid-id (rpc-error id -32603 "Internal error")))

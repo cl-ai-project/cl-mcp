@@ -506,10 +506,10 @@ told here, once."
         (t
          (log-event :debug "proxy.worker-rpc-error"
                     "session" session-id "method" method
-                    "error" (princ-to-string condition))
+                    "error" (symbol-name (type-of condition)))
          ;; The worker answered, with an error: the request ran.
          (fail (format nil "Worker error: ~A"
-                       (sanitize-error-message (princ-to-string condition)))
+                       (sanitize-error-message condition))
                (if (eq outcome :completed) :completed outcome)))))))
 
 (defun %dispatch-to-worker (record session-id method worker params preserve-json-types)
@@ -568,11 +568,11 @@ sent, because it was written against state the session no longer has."
                 (log-event :warn "proxy.pool-error"
                            "session" session-id
                            "method" method
-                           "error" (princ-to-string e))
+                           "error" (sanitize-error-message e))
                 (return-from %run-proxied-request
                   (%proxy-error-result
                    (format nil "Pool error: ~A"
-                           (sanitize-error-message (princ-to-string e)))
+                           (sanitize-error-message e))
                    :not-executed :events events :worker-in-place bound)))))))
     ;; A cancellation that arrived while the worker was being found or
     ;; started: the worker stays the session's, the request does not run.

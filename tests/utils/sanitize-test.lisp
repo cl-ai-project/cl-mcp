@@ -214,107 +214,199 @@
     (ok (string= "a b c"
                  (sanitize-error-message
                   (format nil "  a ~C b~%~C c  " #\Tab #\Return)))))
-  (testing "an object representation goes, and the space around it collapses"
-    (ok (string= "boom here"
-                 (sanitize-error-message
-                  "boom #<SB-SYS:FD-STREAM for \"file /x\" {1001}> here"))))
   (testing "a Stream: section goes, with everything after it"
     (ok (string= "failed"
                  (sanitize-error-message
                   (format nil "failed Stream: #<SB-SYS:FD-STREAM {1}>~%  more"))))))
 
-(deftest sanitize-error-message-removes-complete-printed-objects
-  (testing "the matching outer delimiter ends a nested printed object"
-    (ok (string= "x y" (sanitize-error-message "x #<A #<B {1}> {2}> y")))
-    (ok (string= "a>b" (sanitize-error-message "a#<A #<B #<C>>>#<D>>b"))))
-  (testing "delimiters inside printed strings and quoted symbol names stay inside"
-    (ok (string= "x y" (sanitize-error-message "x #<THREAD \"a>b\" {1}> y")))
-    (ok (string= "x y" (sanitize-error-message "x #<RESOURCE #P\"a>b\" {1}> y")))
-    (ok (string= "x y" (sanitize-error-message "x #<FUNCTION |A\\|B>C| {1}> y")))
-    (ok (string= "left right"
-                 (sanitize-error-message "left #<A \"a\\\"#<b>\\\\\" {1}> right"))))
-  (testing "adjacent complete Lisp fields can introduce another object or quoted field"
-    (dolist (field '("\"field\"" "#P\"a\"" "|field|" "#\\\"" "#\\|" "#\\\\" "#\\Newline"))
-      (dolist (next '("\"a>b\"" "#<READTABLE {2}>"))
-        (ok (string= "left right"
-                     (sanitize-error-message (format nil "left #<PAIR ~A~A {1}> right"
-                                                     field next)))))))
-  (testing "a printed character does not open a string or close an object"
-    (ok (string= "left right" (sanitize-error-message "left #<A #\\\" #\\> {1}> right"))))
-  (testing "a short object cannot borrow a later object's identity"
-    (ok (string= "left keep right"
-                 (sanitize-error-message
-                  "left #<THREAD \"normal\" FINISHED values: 42> keep #<READTABLE {1}> right")))
-    (ok (string= "left keep > right"
-                 (sanitize-error-message "left #<A (unfinished> keep #<READTABLE {1}> > right"))))
-  (testing "outside text and incomplete printed forms stay visible"
-    (ok (string= "keep > #<unfinished"
-                 (sanitize-error-message "#<DONE> keep > #<unfinished")))
-    (ok (string= "keep #<unfinished tail"
-                 (sanitize-error-message "keep #<unfinished #<DONE> tail")))))
+(defgeneric sanitize-test-area (shape)
+  (:documentation "A generic function without methods, for its error message."))
 
-(deftest sanitize-error-message-handles-long-runs-of-short-objects
-  #+sbcl
-  (testing "each header is inspected locally in a diagnostic containing many objects"
-    (let ((message (with-output-to-string (out)
-                     (write-string "left " out)
-                     (dotimes (i 16000) (write-string "#<A>#<THREAD \"worker\" RUNNING>" out))
-                     (write-string " right" out))))
-      (ok (handler-case
-              (sb-ext:with-timeout 5 (string= "left right" (sanitize-error-message message)))
-            (sb-ext:timeout () nil))
-          "a long run of short objects is removed within five seconds"))))
+(defclass sanitize-test-account () ()
+  (:documentation "A class whose instances print as #<SANITIZE-TEST-ACCOUNT {...}>."))
 
-(defclass |A\|B| () ()
-  (:documentation "A class whose name SBCL prints verbatim with PRINC."))
+(deftest sanitize-error-message-keeps-printed-objects
+  (testing "a printed object says what the error is about, so it stays, identity included"
+    (dolist (message '("The value #<ACCOUNT {1001}> is not of type NUMBER"
+                       "#<ACCOUNT {1001}> is not a subclass of #<STANDARD-CLASS ACCOUNT>"
+                       "x #<A #<B {1}> {2}> y"
+                       "keep #<unfinished tail"))
+      (ok (string= message (sanitize-error-message message)))))
+  (testing "a #<...> that is part of a name is not touched either"
+    (ok (string= "Symbol \"a#<b>c\" not found in package \"X\""
+                 (sanitize-error-message "Symbol \"a#<b>c\" not found in package \"X\"")))
+    (ok (string= "file /tmp/a#<b>.lisp missing"
+                 (sanitize-error-message "file #P\"/tmp/a#<b>.lisp\" missing"))))
+  (testing "a real report still names its function and its argument"
+    (let* ((account (make-instance 'sanitize-test-account))
+           (message (handler-case (sanitize-test-area account)
+                      (error (e) (sanitize-error-message e)))))
+      (ok (search "SANITIZE-TEST-AREA" message) message)
+      ;; The report prints its argument with ~S, so the package matters.
+      (ok (search (prin1-to-string account) message) message)))
+  (testing "a printed object counts toward the 500 characters and can be cut by them"
+    (let ((start (make-string 480 :initial-element #\a)))
+      (ok (string= (format nil "~A #<ACCOUNT {1001}..." start)
+                   (sanitize-error-message (format nil "~A #<ACCOUNT {1001}> end" start)))))))
 
-(defclass sanitize-arg->result () ()
-  (:documentation "A class with an angle bracket in its printed type name."))
+(defclass config ()
+  ((value :initarg :value :reader config-value))
+  (:documentation "An application object whose printer writes all it holds."))
 
-(deftest sanitize-error-message-keeps-text-around-sbcl-names
-  #+sbcl
-  (testing "waitqueue names are printed verbatim, including apparent Lisp syntax"
-    (dolist (name '("A|B" "A\"B" "A#<B" "|unfinished" "a name > here"
-                    "A>B" "A>B#<C" "A>private #<B"))
-      (let ((queue (sb-thread:make-waitqueue :name name)))
-        (ok (string= "left keep| > right"
-                     (sanitize-error-message (format nil "left ~A keep| > right" queue)))))))
-  #+sbcl
-  (testing "a thread's returned function can have a delimiter in its name"
-    (dolist (thunk (list (lambda () #'>) (lambda () #'string>)
-                         (lambda () (values #'string> 12)) (lambda () (list #'string>))
-                         (lambda () 'string>) (lambda () :arg->result)
-                         (lambda () (values 'string> 12)) (lambda () (list #'string> 'string>))
-                         (lambda () (compile nil '(lambda (x->y) x->y)))))
-      (let ((thread (sb-thread:make-thread thunk :name "normal")))
-        (unwind-protect
-             (progn
-               (sb-thread:join-thread thread)
-               (ok (string= "left right"
-                            (sanitize-error-message (format nil "left ~A right" thread)))))
-          (when (sb-thread:thread-alive-p thread)
-            (ignore-errors (sb-thread:terminate-thread thread)))
-          (sb-thread:join-thread thread :default nil)))))
-  (testing "a raw class name and adjacent printed values keep the separating text"
-    (ok (string= "left keep| > right"
-                 (sanitize-error-message
-                  (format nil "left ~A keep| > right" (make-instance '|A\|B|)))))
-    (ok (string= "left right"
-                 (sanitize-error-message
-                  (format nil "left ~A right" (make-instance 'sanitize-arg->result)))))
-    (ok (string= "left ,keep, right"
-                 (sanitize-error-message
-                   (format nil "left ~S,keep,~S right" #'car (copy-readtable nil))))))
-  (testing "angle brackets inside a function name and after a printed object"
-    (dolist (name '("COMMON-LISP:>" "COMMON-LISP:>="))
-      (ok (string= "left right"
-                   (sanitize-error-message (format nil "left #<FUNCTION ~A> right" name)))))
-    (ok (string= "left right"
-                 (sanitize-error-message "left #<FUNCTION #:NUMBER->TEXT {1}> right")))
-    (ok (string= "left bar> right"
-                 (sanitize-error-message "left #<FUNCTION FOO>bar> right")))
-    (ok (string= "left > right"
-                 (sanitize-error-message "left #<FUNCTION STRING>> right")))))
+(defmethod print-object ((object config) stream)
+  (print-unreadable-object (object stream :type t :identity t)
+    (format stream "owner=~A" (config-value object))))
+
+(defstruct route
+  "A structure with SBCL's own printer. FROM and TO are the two ends of the route,
+of any type: a test puts in them what the printer is to write."
+  from to)
+
+(defstruct price
+  "A structure that prints as text for people under ~A. AMOUNT is an integer, in dollars."
+  amount)
+
+(defmethod print-object ((object price) stream)
+  (if *print-escape*
+      (print-unreadable-object (object stream :type t)
+        (prin1 (price-amount object) stream))
+      (format stream "$~D" (price-amount object))))
+
+(defclass chatty ()
+  ((writes :initform 0 :accessor chatty-writes
+           :documentation "How many times the printer wrote."))
+  (:documentation "An object whose printer writes 500,000 characters when nothing stops it."))
+
+(defmethod print-object ((object chatty) stream)
+  (dotimes (i 100000)
+    (incf (chatty-writes object))
+    (write-string "more " stream)))
+
+(defclass silent-node ()
+  ((next :initarg :next :accessor node-next
+         :documentation "Another node, or the node itself."))
+  (:documentation "A node whose printer prints the next one before it writes anything."))
+
+(defmethod print-object ((object silent-node) stream)
+  (prin1 (node-next object) stream)
+  (write-string ">" stream))
+
+(defgeneric route-length (route)
+  (:documentation "A generic function whose method an error can name.")
+  (:method ((route route)) 1))
+
+(define-condition filled-stream-error (stream-error) ()
+  (:documentation "A stream error with a filled report: a line can break before the stream.")
+  (:report (lambda (condition stream)
+             (format stream "~@<~A ended on ~S too early~:@>"
+                     (make-string 60 :initial-element #\w)
+                     (stream-error-stream condition)))))
+
+(defun report-with (control &rest arguments)
+  "Return what SANITIZE-ERROR-MESSAGE makes of an error reporting ARGUMENTS."
+  (sanitize-error-message (make-condition 'simple-error :format-control control
+                                                        :format-arguments arguments)))
+
+(deftest sanitize-error-message-keeps-short-objects
+  (testing "an object that prints briefly keeps what it says about itself"
+    (let ((text (report-with "bad ~S" (make-instance 'config :value "alice"))))
+      (ok (search "owner=alice" text) text))
+    (let ((text (report-with "no way along ~S" (make-route :from 1 :to 2))))
+      (ok (search ":FROM 1 :TO 2" text) text))
+    (let ((text (report-with "bad method ~S"
+                             (find-method #'route-length nil (list (find-class 'route))))))
+      (ok (search "ROUTE-LENGTH" text) text))
+    (let ((text (report-with "cannot compile ~S" (asdf:find-system "cl-mcp"))))
+      (ok (search "\"cl-mcp\"" text) text)))
+  (testing "~A and ~S keep their difference"
+    (ok (string= "$5 is over the limit"
+                 (report-with "~A is over the limit" (make-price :amount 5))))
+    (let ((text (report-with "~S is over the limit" (make-price :amount 5))))
+      (ok (search "PRICE 5>" text) text)))
+  (testing "what a report prints twice is written out twice"
+    (let ((file (copy-seq "config.lisp"))
+          (route (make-route :from 1 :to 2)))
+      (ok (string= "Cannot rename config.lisp to config.lisp"
+                   (report-with "Cannot rename ~A to ~A" file file)))
+      (ok (null (search "#1" (report-with "~S is not ~S" route route))))))
+  (testing "a type error names the value it is about"
+    (let ((condition (make-condition 'type-error :datum (make-instance 'config :value "alice")
+                                                 :expected-type 'number)))
+      (dolist (render (list #'sanitize-error-message #'sanitize-condition-text))
+        (let ((text (let ((*print-pretty* nil)) (funcall render condition))))
+          (ok (search "owner=alice" text) text)
+          (ok (search "NUMBER" text) text))))))
+
+(define-condition self-reporting-error (error) ()
+  (:documentation "An error whose report is its own report, and nothing else.")
+  (:report (lambda (condition stream)
+             (princ condition stream))))
+
+(deftest sanitize-error-message-ends-whatever-the-session-printer
+  (flet ((message (condition)
+           ;; A failure here is the end of the stack, or no end at all.
+           (handler-case (sb-ext:with-timeout 10 (sanitize-error-message condition))
+             ((or storage-condition sb-ext:timeout) (e) (string (type-of e))))))
+    (testing "a session's right margin does not decide whether a circular list ends"
+      (let ((list (list 1 2))
+            (*print-right-margin* most-positive-fixnum))
+        (setf (cddr list) list)
+        (let ((text (message (make-condition 'simple-error :format-control "bad ~S: cause"
+                                                           :format-arguments (list list)))))
+          (ok (search "#1=(1 2" text) text)
+          (ok (search ": cause" text) text))))
+    (testing "a report that prints only itself ends"
+      (let ((text (message (make-condition 'self-reporting-error))))
+        (ok (string= "#1=#1#" text) text)))))
+
+(deftest sanitize-condition-text-finds-the-stream-across-a-line-break
+  (let ((text (let ((*print-right-margin* 70))
+                (sanitize-condition-text
+                 (make-condition 'filled-stream-error
+                                 :stream (make-string-input-stream "x"))))))
+    (ok (null (search "STRING-INPUT-STREAM" text)) text)
+    (ok (search "ended too early" text) text)))
+
+(deftest sanitize-error-message-summarizes-long-objects
+  (let ((long (make-instance 'config :value (make-string 700 :initial-element #\x))))
+    (testing "a long object gives way to the cause, nested in a list as well"
+      (let ((text (report-with "Invalid ~A in ~S: unknown option 'enble'" long (list long))))
+        (ok (search "CONFIG" text) text)
+        (ok (null (search "owner=" text)) text)
+        (ok (search "unknown option 'enble'" text) text)
+        (ok (<= (length text) 500))))
+    (testing "a short object beside it is kept"
+      (let ((text (report-with "~S: ~S" long (make-route :from 1 :to 2))))
+        (ok (search ":FROM 1 :TO 2" text) text)))
+    (testing "a value the long object holds is written out where the report repeats it"
+      (let* ((option (copy-seq "enble"))
+             (route (make-route :from (make-string 200 :initial-element #\x) :to option))
+             (text (report-with "Invalid ~S: unknown option ~S" route option)))
+        (ok (search "unknown option \"enble\"" text) text)))
+    (testing "the session printer outside the report is unchanged"
+      (ok (search "owner=" (prin1-to-string long)))))
+  (testing "a printer that goes on, or signals, leaves the type and the cause"
+    (let* ((chatty (make-instance 'chatty))
+           (text (report-with "Invalid ~S: unknown option" chatty)))
+      (ok (search "CHATTY" text) text)
+      (ok (search "unknown option" text) text)
+      (ok (< (chatty-writes chatty) 1000) "and is stopped soon after the limit"))
+    (let ((text (report-with "Invalid ~S: unknown option" (make-instance 'config))))
+      (ok (search "CONFIG" text) text)
+      (ok (search "unknown option" text) text)))
+  (testing "circular objects end, whatever their printer does"
+    (let ((route (make-route :from 1))
+          (cons (list nil))
+          (node (make-instance 'silent-node)))
+      (setf (route-to route) route
+            (car cons) cons
+            (cdr cons) cons
+            (node-next node) node)
+      (loop for (object name) in `((,route "ROUTE") (,(make-route :from cons) "ROUTE")
+                                   (,node "SILENT-NODE") (,cons "#1="))
+            for text = (report-with "Invalid ~S: unknown option" object)
+            do (ok (search name text) text)
+               (ok (search "unknown option" text) text)))))
 
 (deftest sanitize-for-json-strips-escape-sequence-cut-at-end
   (testing "a CSI sequence cut off by the end of the input leaves no fragment"
@@ -354,6 +446,39 @@
       (ok (stringp result) "answered")
       (ok (and (stringp result) (search "cannot use #1=(1 2 #1# . #1#)" result))
           (format nil "the report is kept, cut short: ~A" result)))))
+
+(deftest sanitize-condition-text-leaves-out-the-string-stream
+  (flet ((reader-text (source)
+           (handler-case (with-input-from-string (in source) (read in))
+             (error (e) (sanitize-condition-text e)))))
+    (testing "a reader error on a string says what was wrong, not which stream"
+      (ok (string= "unexpected end of input" (reader-text "(a")))
+      (ok (string= "unexpected end of file after reading a colon" (reader-text "foo::")))
+      (ok (string= "unexpected end of file after escape" (reader-text "#\\")))
+      (let ((text (reader-text "1/0")))
+        (ok (search "failed to build ratio" text) text)
+        (ok (null (search "STRING-INPUT-STREAM" text))))
+      ;; A stream cannot be printed readably; asking for that must not signal.
+      (ok (string= "unexpected end of file after reading a colon"
+                   (let ((*print-readably* t)) (reader-text "foo::"))))
+      ;; A stream still alive when the report is printed prints another way.
+      (let ((in (make-string-input-stream "foo::")))
+        (ok (string= "unexpected end of file after reading a colon"
+                     (handler-case (read in)
+                       (error (e) (sanitize-condition-text e))))))))
+  (testing "a stream on a file names the file, so it stays"
+    (uiop:with-temporary-file (:pathname path :stream out)
+      (write-string "foo::" out)
+      (finish-output out)
+      (let ((text (handler-case (with-open-file (in path) (read in))
+                    (error (e) (sanitize-condition-text e)))))
+        (ok (search (uiop:native-namestring path) text) text)
+        (ok (search "after reading a colon" text)))))
+  (testing "an object that is not a stream stays"
+    (let ((account (make-instance 'sanitize-test-account)))
+      (ok (search (prin1-to-string account)
+                  (handler-case (sanitize-test-area account)
+                    (error (e) (sanitize-condition-text e))))))))
 
 (defun %raw-controls ()
   "Every character below U+0020 but tab, newline and return, in order."

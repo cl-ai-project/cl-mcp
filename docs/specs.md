@@ -39,7 +39,7 @@ behavior's checks cover.
 |---|---|---|
 | `cl-mcp/src/utils/strings:ensure-trailing-newline` | ends in a newline, starts with the whole argument as it was before the call, at most one character longer, and leaves the argument as it was | `ensure-trailing-newline-keeps-terminated-text` |
 | `cl-mcp/src/utils/sanitize:sanitize-for-json` | `NIL` gives `NIL`. A string gives a string no longer than the argument and free of DEL and C0 controls other than tab/LF/CR. An integer gives its printed form. The preservation property includes supplementary Unicode characters. | `…-keeps-allowed-text`, `…-is-idempotent`, `…-removes-complete-escape-sequences`, `…-removes-truncated-escape-sequence`, `…-leaves-its-argument-unmodified` |
-| `cl-mcp/src/utils/sanitize:sanitize-error-message` | a single line of at most 500 characters with normalized whitespace. The printed-object examples keep exactly their surrounding text. | `…-keeps-normalized-text`, `…-truncates-long-text`, `…-keeps-only-visible-words` |
+| `cl-mcp/src/utils/sanitize:sanitize-error-message` | a single line of at most 500 characters with normalized whitespace. The string examples keep their `#<...>` text. | `…-keeps-normalized-text`, `…-truncates-long-text`, `…-keeps-only-visible-words`, `…-summarizes-report-arguments` |
 | `cl-mcp/src/utils/paths:allowed-read-path` | none (see *Read access*) | `read-allows-project-files-as-themselves`, `read-follows-dependency-registration`, `read-denies-unlisted-regions`, `read-judges-symlinks-by-their-target` |
 | `cl-mcp/src/utils/paths:resolve-readable-path` | none | the same four |
 | `cl-mcp/src/utils/paths:ensure-write-path` | none (see *Write access*) | `write-resolves-project-targets-without-creating`, `write-refuses-outside-and-absolute`, `write-follows-existing-links`, `writer-changes-only-the-expected-entries`, `write-preserves-safe-spellings` |
@@ -135,27 +135,35 @@ Boundaries are also covered by fixed inputs, apart from generated trials:
 `call-examples` in each spec file lists concrete calls that the runner checks
 with `cl-spec:check-call`, and the default Rove suite has exact-value tests for
 the 499/500/501-character limit, whitespace collapse, `Stream:` removal,
-nested printed objects, quoted names with escaped characters, and a CSI
+printed objects, `#<...>` inside names, and a CSI
 sequence cut off at the end of the input
 (`tests/utils/sanitize-test.lisp`, `tests/utils/strings-test.lisp`).
 
-A closed string, quoted symbol or printed character can be followed
-immediately by the next field. An angle bracket inside a parenthesized
-Lisp value or a type name such as `ARG->RESULT` stays part of that value.
-For a standalone bare type followed by a braced hexadecimal identity,
-the sanitizer treats the identity as the end of the printed instance.
-SBCL writes waitqueue names verbatim. The sanitizer recognizes their
-space and braced hexadecimal identity followed by `>`. If a raw name
-itself contains the same identity-shaped text, the first such terminator
-wins. When a short closing delimiter is followed by a separator and
-another printed object, the intervening diagnostic text stays visible.
+Pass a condition to `sanitize-error-message` before printing it. During a report,
+an instance, structure or condition that takes more than 120 characters to print is
+shown by type and identity. `Invalid #<CONFIG {1001}>: unknown option 'enble'` then
+keeps the cause even when the configuration's own printer would write hundreds of
+settings. A shorter one prints as it does anywhere else, since it often names what
+the error is about: `#<CL-SOURCE-FILE "my-app" "parser">`, `#S(POINT :X 1 :Y 2)`.
+Class, generic function, package and file stream names are kept at any length.
+A condition printed with `~A` is a report of its own and is not summarized. A value
+the report prints twice is written out twice, unless the report is longer than the
+message limit: then circle notation labels it, which also ends a circular list.
+The property `…-summarizes-report-arguments` constructs a condition with a
+structure holding 501–1500 characters of generated text, and checks that the type
+and the cause survive and the text does not. Reader errors omit the server's own
+input stream.
 
-Bare function names also admit `>`. SBCL prints both `#'string>` and
-`#'string` followed by an ordinary `>` as `#<FUNCTION STRING>>`.
-Standalone, the sanitizer keeps the extra `>` as diagnostic text.
-In SBCL's `FINISHED values:` display, the enclosing thread's own identity
-ends the object. This also covers multiple return values, lists, and
-symbols such as `STRING>`.
+This is for legibility. It is no protection for private data, which a short object,
+plain text, a file path or a REPL value can hold as well. Strings that already contain
+`#<...>` keep that text, including inside a file or symbol name (#419). The usual
+pathname, whitespace, `Stream:` and length rules still apply.
+
+The `worker.handler.error`, `proxy.worker-rpc-error`, `json-encode-retry` and
+`json-encode-failed` events record the condition type in their error or reason
+field, so these logs do not repeat a request's data while the client still receives
+a diagnostic. `proxy.pool-error` records the message: it is about the pool, and says
+why no worker was found.
 
 ## Read access
 
