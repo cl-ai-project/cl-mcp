@@ -258,11 +258,12 @@
     (format stream "owner=~A" (config-value object))))
 
 (defstruct route
-  "A structure with SBCL's own printer."
+  "A structure with SBCL's own printer. FROM and TO are the two ends of the route,
+of any type: a test puts in them what the printer is to write."
   from to)
 
 (defstruct price
-  "A structure that prints as text for people under ~A."
+  "A structure that prints as text for people under ~A. AMOUNT is an integer, in dollars."
   amount)
 
 (defmethod print-object ((object price) stream)
@@ -271,11 +272,24 @@
         (prin1 (price-amount object) stream))
       (format stream "$~D" (price-amount object))))
 
-(defclass endless () ()
-  (:documentation "An object whose printer never returns by itself."))
+(defclass chatty ()
+  ((writes :initform 0 :accessor chatty-writes
+           :documentation "How many times the printer wrote."))
+  (:documentation "An object whose printer writes 500,000 characters when nothing stops it."))
 
-(defmethod print-object ((object endless) stream)
-  (loop (write-string "more " stream)))
+(defmethod print-object ((object chatty) stream)
+  (dotimes (i 100000)
+    (incf (chatty-writes object))
+    (write-string "more " stream)))
+
+(defclass silent-node ()
+  ((next :initarg :next :accessor node-next
+         :documentation "Another node, or the node itself."))
+  (:documentation "A node whose printer prints the next one before it writes anything."))
+
+(defmethod print-object ((object silent-node) stream)
+  (prin1 (node-next object) stream)
+  (write-string ">" stream))
 
 (defgeneric route-length (route)
   (:documentation "A generic function whose method an error can name.")
@@ -309,6 +323,12 @@
                  (report-with "~A is over the limit" (make-price :amount 5))))
     (let ((text (report-with "~S is over the limit" (make-price :amount 5))))
       (ok (search "PRICE 5>" text) text)))
+  (testing "what a report prints twice is written out twice"
+    (let ((file (copy-seq "config.lisp"))
+          (route (make-route :from 1 :to 2)))
+      (ok (string= "Cannot rename config.lisp to config.lisp"
+                   (report-with "Cannot rename ~A to ~A" file file)))
+      (ok (null (search "#1" (report-with "~S is not ~S" route route))))))
   (testing "a type error names the value it is about"
     (let ((condition (make-condition 'type-error :datum (make-instance 'config :value "alice")
                                                  :expected-type 'number)))
@@ -343,19 +363,28 @@
         (ok (search "unknown option \"enble\"" text) text)))
     (testing "the session printer outside the report is unchanged"
       (ok (search "owner=" (prin1-to-string long)))))
-  (testing "a printer that never ends, or signals, leaves the type and the cause"
-    (let ((text (report-with "Invalid ~S: unknown option" (make-instance 'endless))))
-      (ok (search "ENDLESS" text) text)
-      (ok (search "unknown option" text) text))
+  (testing "a printer that goes on, or signals, leaves the type and the cause"
+    (let* ((chatty (make-instance 'chatty))
+           (text (report-with "Invalid ~S: unknown option" chatty)))
+      (ok (search "CHATTY" text) text)
+      (ok (search "unknown option" text) text)
+      (ok (< (chatty-writes chatty) 1000) "and is stopped soon after the limit"))
     (let ((text (report-with "Invalid ~S: unknown option" (make-instance 'config))))
       (ok (search "CONFIG" text) text)
       (ok (search "unknown option" text) text)))
-  (testing "a structure that holds itself ends"
-    (let ((route (make-route :from 1)))
-      (setf (route-to route) route)
-      (let ((text (report-with "Invalid ~S: unknown option" route)))
-        (ok (search "ROUTE" text) text)
-        (ok (search "unknown option" text) text)))))
+  (testing "circular objects end, whatever their printer does"
+    (let ((route (make-route :from 1))
+          (cons (list nil))
+          (node (make-instance 'silent-node)))
+      (setf (route-to route) route
+            (car cons) cons
+            (cdr cons) cons
+            (node-next node) node)
+      (loop for (object name) in `((,route "ROUTE") (,(make-route :from cons) "ROUTE")
+                                   (,node "SILENT-NODE") (,cons "#1="))
+            for text = (report-with "Invalid ~S: unknown option" object)
+            do (ok (search name text) text)
+               (ok (search "unknown option" text) text)))))
 
 (deftest sanitize-for-json-strips-escape-sequence-cut-at-end
   (testing "a CSI sequence cut off by the end of the input leaves no fragment"

@@ -85,14 +85,17 @@ PRINC representation when ESCAPE is NIL.
 A LIMIT of NIL means the entire representation. A caller testing for truncation
 requests one character beyond its display budget. Stop the writer once the prefix
 is full, even in the middle of a bulk write."
-  (cond ((null limit) (write-to-string object :escape escape))
-        ((zerop limit) "")
-        (t (let ((stream (make-bounded-output-stream limit)))
-             (block printing
-               (setf (%on-full stream) (lambda () (return-from printing)))
-               (unwind-protect (write object :stream stream :escape escape)
-                 (setf (%on-full stream) nil)))
-             (get-output-stream-string (%sink stream))))))
+  (let ((*print-escape* escape)
+        ;; As PRINC does.
+        (*print-readably* (and escape *print-readably*)))
+    (cond ((null limit) (write-to-string object))
+          ((zerop limit) "")
+          (t (let ((stream (make-bounded-output-stream limit)))
+               (block printing
+                 (setf (%on-full stream) (lambda () (return-from printing)))
+                 (unwind-protect (write object :stream stream)
+                   (setf (%on-full stream) nil)))
+               (get-output-stream-string (%sink stream)))))))
 
 (defun %note-tail (stream string start end)
   "Append STRING[START,END) to STREAM's tail, keeping its last TAIL-LIMIT

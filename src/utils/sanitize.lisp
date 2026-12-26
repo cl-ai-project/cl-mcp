@@ -130,6 +130,9 @@ princ-to-string then sanitized."
                 (t (vector-push-extend char result) (incf i)))))
     (coerce result 'string)))
 
+(defconstant +message-limit+ 500
+  "How many characters SANITIZE-ERROR-MESSAGE returns at most.")
+
 (defconstant +report-object-limit+ 120
   "How many characters one object may take in an error report. It fits the names
 objects usually print (a method, an ASDF component), and leaves most of the 500
@@ -137,22 +140,22 @@ characters of a message to the cause.")
 
 (defun %print-report-object (stream object)
   "Print OBJECT as it prints itself, unless that takes more than
-+REPORT-OBJECT-LIMIT+ characters or signals: then print its type and identity.
++REPORT-OBJECT-LIMIT+ characters or fails: then print its type and identity.
 A class, generic function, package or file stream always keeps its name."
   (if (or (typep object '(or class generic-function package file-stream))
           ;; ~A of a condition is a report, bounded with the one it is part of.
           (and (typep object 'condition) (not *print-escape*)))
       (print-object object stream)
       (let ((text (handler-case
-                      ;; Its own printer, not this one. Without circle notation, or an
-                      ;; object inside one that is then summarized would be labelled
-                      ;; there, and be a bare #1# where the report names it. The limit
-                      ;; ends a circular object instead.
+                      ;; Its own printer, not this one. The report's circle notation
+                      ;; has already met OBJECT, and would print it as a label. The
+                      ;; limit ends a circular object instead, or, when its printer
+                      ;; recurses before it writes, the end of the stack does.
                       (let ((*print-pretty* nil)
                             (*print-circle* nil))
                         (prin1-string-prefix object (1+ +report-object-limit+)
                                              :escape *print-escape*))
-                    (error () nil))))
+                    ((or error storage-condition) () nil))))
         (if (and text (<= (length text) +report-object-limit+))
             (write-string text stream)
             (print-unreadable-object (object stream :type t :identity t))))))
@@ -167,14 +170,23 @@ A class, generic function, package or file stream always keeps its name."
 (defun %report-text (object &key omit-unnamed-stream)
   "Return OBJECT's report, with each object it prints at length summarized.
 This has to happen while the report prints: once it is text, an object's
-delimiters cannot be told from those in a name."
-  (let ((*print-pretty* t)
-        (*print-readably* nil)
-        (*print-pprint-dispatch* *report-dispatch*))
-    (let ((text (bounded-princ-to-string object)))
-      (if omit-unnamed-stream
-          (%without-unnamed-stream text object)
-          text))))
+delimiters cannot be told from those in a name.
+A report that ends within +MESSAGE-LIMIT+ characters is returned as written. Any
+other, one that prints a circular list among them, is printed again by
+BOUNDED-PRINC-TO-STRING, which labels whatever the report prints twice."
+  (let* ((*print-pretty* t)
+         (*print-readably* nil)
+         (*print-pprint-dispatch* *report-dispatch*)
+         (plain (let ((*print-circle* nil)
+                      (*print-level* nil)
+                      (*print-length* nil))
+                  (prin1-string-prefix object (1+ +message-limit+) :escape nil)))
+         (text (if (<= (length plain) +message-limit+)
+                   plain
+                   (bounded-princ-to-string object))))
+    (if omit-unnamed-stream
+        (%without-unnamed-stream text object)
+        text)))
 
 (defun sanitize-error-message (msg)
   "Return MSG as one line of at most 500 characters for an error response.
@@ -196,8 +208,8 @@ parsed as an object."
   ;; Trim whitespace
   (setf msg (string-trim '(#\Space #\Tab #\Newline #\Return) msg))
   ;; Truncate to reasonable length
-  (when (> (length msg) 500)
-    (setf msg (concatenate 'string (subseq msg 0 497) "...")))
+  (when (> (length msg) +message-limit+)
+    (setf msg (concatenate 'string (subseq msg 0 (- +message-limit+ 3)) "...")))
   msg)
 
 (defun %without-unnamed-stream (text condition)
@@ -224,7 +236,7 @@ string stream of the server's own. A subtype with a report of its own (cst's
 UNTERMINATED-SOURCE, which says what is still open) keeps that text, and
 anything else goes through SANITIZE-ERROR-MESSAGE, less the stream it was
 read from when that is not a file (see %WITHOUT-UNNAMED-STREAM).
-The report is printed by BOUNDED-PRINC-TO-STRING: a report can print an object
+The report is printed within bounds (see %REPORT-TEXT): it can print an object
 it was given, and one that is circular -- the reader's fixup node in the report
 of a #S it could not build, say -- would otherwise print forever."
   (if (eq (type-of condition) 'end-of-file)

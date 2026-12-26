@@ -102,8 +102,8 @@ without bounds, a circular one never ends."))
        (make-condition 'simple-error
                        :format-control "Cannot read ~S: no such option"
                        :format-arguments
-                       (list (make-condition 'simple-error
-                                             :format-control (make-string 700 :initial-element #\x))))
+                       (let ((long (make-string 700 :initial-element #\x)))
+                         (list (make-condition 'simple-error :format-control long))))
        (lambda ()
          (let ((s (log-of "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")))
            (ok (search "Cannot read" s))
