@@ -242,7 +242,12 @@
            (message (handler-case (sanitize-test-area account)
                       (error (e) (sanitize-error-message e)))))
       (ok (search "SANITIZE-TEST-AREA" message) message)
-      (ok (search (princ-to-string account) message) message))))
+      ;; The report prints its argument with ~S, so the package matters.
+      (ok (search (prin1-to-string account) message) message)))
+  (testing "a printed object counts toward the 500 characters and can be cut by them"
+    (let ((start (make-string 480 :initial-element #\a)))
+      (ok (string= (format nil "~A #<ACCOUNT {1001}..." start)
+                   (sanitize-error-message (format nil "~A #<ACCOUNT {1001}> end" start)))))))
 
 (deftest sanitize-for-json-strips-escape-sequence-cut-at-end
   (testing "a CSI sequence cut off by the end of the input leaves no fragment"
@@ -282,6 +287,36 @@
       (ok (stringp result) "answered")
       (ok (and (stringp result) (search "cannot use #1=(1 2 #1# . #1#)" result))
           (format nil "the report is kept, cut short: ~A" result)))))
+
+(deftest sanitize-condition-text-leaves-out-the-string-stream
+  (flet ((reader-text (source)
+           (handler-case (with-input-from-string (in source) (read in))
+             (error (e) (sanitize-condition-text e)))))
+    (testing "a reader error on a string says what was wrong, not which stream"
+      (ok (string= "unexpected end of input" (reader-text "(a")))
+      (ok (string= "unexpected end of file after reading a colon" (reader-text "foo::")))
+      (ok (string= "unexpected end of file after escape" (reader-text "#\\")))
+      (let ((text (reader-text "1/0")))
+        (ok (search "failed to build ratio" text) text)
+        (ok (null (search "STRING-INPUT-STREAM" text))))
+      ;; A stream still alive when the report is printed prints another way.
+      (let ((in (make-string-input-stream "foo::")))
+        (ok (string= "unexpected end of file after reading a colon"
+                     (handler-case (read in)
+                       (error (e) (sanitize-condition-text e))))))))
+  (testing "a stream on a file names the file, so it stays"
+    (uiop:with-temporary-file (:pathname path :stream out)
+      (write-string "foo::" out)
+      (finish-output out)
+      (let ((text (handler-case (with-open-file (in path) (read in))
+                    (error (e) (sanitize-condition-text e)))))
+        (ok (search (uiop:native-namestring path) text) text)
+        (ok (search "after reading a colon" text)))))
+  (testing "an object that is not a stream stays"
+    (let ((account (make-instance 'sanitize-test-account)))
+      (ok (search (prin1-to-string account)
+                  (handler-case (sanitize-test-area account)
+                    (error (e) (sanitize-condition-text e))))))))
 
 (defun %raw-controls ()
   "Every character below U+0020 but tab, newline and return, in order."

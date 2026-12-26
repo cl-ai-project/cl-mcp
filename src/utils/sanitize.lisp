@@ -149,19 +149,37 @@ often names the very function, class or file the error is about."
     (setf msg (concatenate 'string (subseq msg 0 497) "...")))
   msg)
 
+(defun %without-unnamed-stream (text condition)
+  "Return TEXT, CONDITION's report, without the \" on #<...>\" that names the
+stream CONDITION is about, unless that is a stream on a file, whose printed form
+names the file. Any other stream here is one the server made to read some text,
+and says nothing to a client. (The test is not for STRING-STREAM: once its extent
+has ended SBCL puts a stand-in of another type in a condition's stream slot.)"
+  (let ((stream (and (typep condition 'stream-error)
+                     (ignore-errors (stream-error-stream condition)))))
+    (if (and (streamp stream) (not (typep stream 'file-stream)))
+        (let* ((name (format nil " on ~S" stream))
+               (start (search name text)))
+          (if start
+              (concatenate 'string (subseq text 0 start) (subseq text (+ start (length name))))
+              text))
+        text)))
+
 (defun sanitize-condition-text (condition)
   "Return CONDITION's report text fit for a client. The implementation's own
 END-OF-FILE (its exact type, not a subtype) is described as \"unexpected end
 of input\": its report names only the stream object that was read, often a
 string stream of the server's own. A subtype with a report of its own (cst's
 UNTERMINATED-SOURCE, which says what is still open) keeps that text, and
-anything else goes through SANITIZE-ERROR-MESSAGE.
+anything else goes through SANITIZE-ERROR-MESSAGE, less the stream it was
+read from when that is not a file (see %WITHOUT-UNNAMED-STREAM).
 The report is printed by BOUNDED-PRINC-TO-STRING: a report can print an object
 it was given, and one that is circular -- the reader's fixup node in the report
 of a #S it could not build, say -- would otherwise print forever."
   (if (eq (type-of condition) 'end-of-file)
       "unexpected end of input"
-      (sanitize-error-message (bounded-princ-to-string condition))))
+      (sanitize-error-message
+       (%without-unnamed-stream (bounded-princ-to-string condition) condition))))
 
 (declaim (inline %unsendable-json-char-p))
 (defun %unsendable-json-char-p (char)

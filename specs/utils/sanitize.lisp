@@ -235,7 +235,9 @@ and the properties' do not."
 a #P\"...\", which would be unwrapped: *PRINTED-OBJECT-EXAMPLES* has that case.")
 
 (defparameter *printed-object-examples*
-  '(("The value #<ACCOUNT {1001}> is not of type NUMBER"
+  `((,(format nil "~480,,,'aA #<ACCOUNT {1001}> end" "a")
+     . ,(format nil "~480,,,'aA #<ACCOUNT {1001}..." "a"))
+    ("The value #<ACCOUNT {1001}> is not of type NUMBER"
      . "The value #<ACCOUNT {1001}> is not of type NUMBER")
     ("#<ACCOUNT {1001}> is not a subclass of #<STANDARD-CLASS ACCOUNT>"
      . "#<ACCOUNT {1001}> is not a subclass of #<STANDARD-CLASS ACCOUNT>")
@@ -249,7 +251,8 @@ a #P\"...\", which would be unwrapped: *PRINTED-OBJECT-EXAMPLES* has that case."
     ("Symbol \"a#<b>c\" not found in package \"X\"" . "Symbol \"a#<b>c\" not found in package \"X\"")
     ("file #P\"/tmp/a#<b>.lisp\" missing" . "file /tmp/a#<b>.lisp missing"))
   "Concrete messages with printed objects or #<...> in a name, and what comes
-back for them: the same text, apart from the unwrapped pathnames.")
+back for them: the same text, apart from the unwrapped pathnames and, in the
+first, the cut at 500 characters, which a printed object counts toward.")
 
 (defun draw-normalized-text (length)
   "Return a fresh single-spaced string of exactly LENGTH word characters and

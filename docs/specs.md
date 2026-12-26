@@ -139,8 +139,9 @@ printed objects, `#<...>` inside names, and a CSI
 sequence cut off at the end of the input
 (`tests/utils/sanitize-test.lisp`, `tests/utils/strings-test.lisp`).
 
-`sanitize-error-message` leaves printed objects alone. Removing them would
-take away the function, class or file an error is about:
+`sanitize-error-message` keeps printed objects; only a `#P"..."` inside one is
+unwrapped, as anywhere else. Removing them would take away the function, class
+or file an error is about:
 `The value #<ACCOUNT {1001}> is not of type NUMBER` would read
 `The value is not of type NUMBER`.
 

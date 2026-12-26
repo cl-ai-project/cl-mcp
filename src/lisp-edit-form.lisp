@@ -501,7 +501,7 @@ comments near a target form."
                 ;; Keep the reader's own error too: for an ambiguous [ or ]
                 ;; the scan may be a false positive, and the reader error
                 ;; (an unknown #? macro, say) is then the actionable part.
-                ;; Sanitized so no SBCL stream object reaches the client.
+                ;; Sanitized: the string stream it was read from is ours.
                 ;; When the reader stopped on something other than a
                 ;; delimiter (an unknown #?), the bracket may
                 ;; well be a symbol character: describe it, but do not
