@@ -337,6 +337,28 @@ of any type: a test puts in them what the printer is to write."
           (ok (search "owner=alice" text) text)
           (ok (search "NUMBER" text) text))))))
 
+(define-condition self-reporting-error (error) ()
+  (:documentation "An error whose report is its own report, and nothing else.")
+  (:report (lambda (condition stream)
+             (princ condition stream))))
+
+(deftest sanitize-error-message-ends-whatever-the-session-printer
+  (flet ((message (condition)
+           ;; A failure here is the end of the stack, or no end at all.
+           (handler-case (sb-ext:with-timeout 10 (sanitize-error-message condition))
+             ((or storage-condition sb-ext:timeout) (e) (string (type-of e))))))
+    (testing "a session's right margin does not decide whether a circular list ends"
+      (let ((list (list 1 2))
+            (*print-right-margin* most-positive-fixnum))
+        (setf (cddr list) list)
+        (let ((text (message (make-condition 'simple-error :format-control "bad ~S: cause"
+                                                           :format-arguments (list list)))))
+          (ok (search "#1=(1 2" text) text)
+          (ok (search ": cause" text) text))))
+    (testing "a report that prints only itself ends"
+      (let ((text (message (make-condition 'self-reporting-error))))
+        (ok (string= "#1=#1#" text) text)))))
+
 (deftest sanitize-condition-text-finds-the-stream-across-a-line-break
   (let ((text (let ((*print-right-margin* 70))
                 (sanitize-condition-text

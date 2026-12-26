@@ -177,11 +177,16 @@ BOUNDED-PRINC-TO-STRING, which labels whatever the report prints twice."
   (let* ((*print-pretty* t)
          (*print-readably* nil)
          (*print-pprint-dispatch* *report-dispatch*)
-         (plain (let ((*print-circle* nil)
-                      (*print-level* nil)
-                      (*print-length* nil))
-                  (prin1-string-prefix object (1+ +message-limit+) :escape nil)))
-         (text (if (<= (length plain) +message-limit+)
+         (plain (handler-case
+                    (let ((*print-circle* nil)
+                          (*print-level* nil)
+                          (*print-length* nil)
+                          ;; The pretty printer holds a line back until it is
+                          ;; full. One without end would never reach the limit.
+                          (*print-right-margin* 100))
+                      (prin1-string-prefix object (1+ +message-limit+) :escape nil))
+                  (storage-condition () nil)))
+         (text (if (and plain (<= (length plain) +message-limit+))
                    plain
                    (bounded-princ-to-string object))))
     (if omit-unnamed-stream
