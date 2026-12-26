@@ -13,6 +13,7 @@
   (:use #:cl)
   (:export #:bounded-output-stream
            #:make-bounded-output-stream
+           #:call-with-output-prefix
            #:prin1-string-prefix
            #:bounded-output-string
            #:bounded-output-dropped
@@ -79,23 +80,25 @@ however many were written in all; BOUNDED-OUTPUT-TAIL returns them."
                  :limit (max 0 limit)
                  :tail-limit (and tail (plusp tail) tail)))
 
-(defun prin1-string-prefix (object limit &key (escape t))
-  "Return up to LIMIT characters of OBJECT's PRIN1 representation, or of its
-PRINC representation when ESCAPE is NIL.
-A LIMIT of NIL means the entire representation. A caller testing for truncation
-requests one character beyond its display budget. Stop the writer once the prefix
-is full, even in the middle of a bulk write."
-  (let ((*print-escape* escape)
-        ;; As PRINC does.
-        (*print-readably* (and escape *print-readably*)))
-    (cond ((null limit) (write-to-string object))
-          ((zerop limit) "")
-          (t (let ((stream (make-bounded-output-stream limit)))
-               (block printing
-                 (setf (%on-full stream) (lambda () (return-from printing)))
-                 (unwind-protect (write object :stream stream)
-                   (setf (%on-full stream) nil)))
-               (get-output-stream-string (%sink stream)))))))
+(defun call-with-output-prefix (limit function)
+  "Call FUNCTION with a character output stream, and return up to LIMIT of the
+characters it writes. Stop FUNCTION once there are as many, even in the middle of a
+bulk write."
+  (let ((stream (make-bounded-output-stream limit)))
+    (block printing
+      (setf (%on-full stream) (lambda () (return-from printing)))
+      (unwind-protect (funcall function stream)
+        (setf (%on-full stream) nil)))
+    (get-output-stream-string (%sink stream))))
+
+(defun prin1-string-prefix (object limit)
+  "Return up to LIMIT characters of OBJECT's PRIN1 representation.
+NIL means the entire representation. A caller testing for truncation requests
+one character beyond its display budget. Stop the writer once the prefix is
+full, even in the middle of a bulk write."
+  (cond ((null limit) (prin1-to-string object))
+        ((zerop limit) "")
+        (t (call-with-output-prefix limit (lambda (stream) (prin1 object stream))))))
 
 (defun %note-tail (stream string start end)
   "Append STRING[START,END) to STREAM's tail, keeping its last TAIL-LIMIT

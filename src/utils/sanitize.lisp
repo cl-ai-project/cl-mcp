@@ -6,7 +6,7 @@
                 #:regex-replace-all)
   (:import-from #:yason)
   (:import-from #:cl-mcp/src/utils/bounded-stream
-                #:prin1-string-prefix)
+                #:call-with-output-prefix)
   (:import-from #:cl-mcp/src/utils/printing
                 #:bounded-princ-to-string)
   (:export #:sanitize-for-json
@@ -138,101 +138,217 @@ princ-to-string then sanitized."
 objects usually print (a method, an ASDF component), and leaves most of the 500
 characters of a message to the cause.")
 
-(defvar *count-print* nil
-  "NIL, or the function %WHOLE-TEXT has called for each list, array and object
-whose printing starts. It does not return once there were too many.")
+(defconstant +report-scan-limit+ 1000
+  "How many characters an object may write before its printer is stopped. More than
++REPORT-OBJECT-LIMIT+, to have what a label inside it stands for (*CUT-TEXTS*).")
 
-(defun %count-print ()
-  "Count one more list, array or object printed, when that is being counted."
-  (when *count-print*
-    (funcall *count-print*)))
+(defconstant +object-start+ (code-char #xFDD0)
+  "Marks where a printed object starts: a code point Unicode keeps for such use.")
+
+(defconstant +object-end+ (code-char #xFDD1)
+  "Marks where a printed object ends.")
+
+(defvar *mark-objects* nil
+  "True while a report is printed with its objects between the two marks.")
+
+(defvar *cut-texts* '()
+  "While objects are marked, what the objects shown by type and identity wrote. The
+report can label a value there and refer to it elsewhere.")
 
 (defparameter *standard-dispatch* (copy-pprint-dispatch nil)
-  "The printers %PRINT-COUNTED hands over to.")
+  "The printers %PRINT-MARKED hands over to.")
 
-(defun %print-counted (stream object)
-  "Count OBJECT, then print it as the standard pretty printer does."
-  (%count-print)
-  (funcall (pprint-dispatch object *standard-dispatch*) stream object))
+(defun %call-marked (stream function)
+  "Call FUNCTION, which prints one object, between the marks if they are wanted."
+  (when *mark-objects* (write-char +object-start+ stream))
+  (funcall function)
+  (when *mark-objects* (write-char +object-end+ stream)))
 
-(defparameter *counting-dispatch*
-  (let ((table (copy-pprint-dispatch nil)))
-    (set-pprint-dispatch '(or cons (and array (not string))
-                           standard-object structure-object condition)
-                         #'%print-counted 1 table)
-    table)
-  "Prints as the standard table does, and counts.")
+(defun %unmarked (text)
+  "Return TEXT without the marks."
+  (remove-if (lambda (char) (or (char= char +object-start+) (char= char +object-end+)))
+             text))
 
-(defun %whole-text (object limit &key (escape t))
-  "Return OBJECT's printed text, without circle notation, or NIL when it takes
-more than LIMIT characters or does not end.
-The limit on characters is not enough: a directive with padding, as in ~20S,
-writes nothing before its argument has been printed whole, and a circular one
-never is. So the printing also ends at a list, array or object too many for LIMIT
-characters to hold, and one list shows no more elements than would exceed them."
-  (let ((left limit))
-    (handler-case
-        (let ((*count-print* (lambda ()
-                               (when (minusp (decf left))
-                                 (return-from %whole-text nil))))
-              (*print-pretty* t)
-              (*print-circle* nil)
-              (*print-level* nil)
-              (*print-length* (1+ limit))
-              (*print-lines* nil)
-              ;; A line is held back until it is full, and the limit with it.
-              (*print-right-margin* (* 2 limit)))
-          (let ((text (prin1-string-prefix object (1+ limit) :escape escape)))
-            (and (<= (length text) limit) text)))
-      ;; A printer that calls itself before it prints anything is not counted.
-      (storage-condition () nil))))
+(defun %print-marked (stream object)
+  "Print OBJECT as the standard pretty printer does, marked."
+  (%call-marked stream (lambda ()
+                         (funcall (pprint-dispatch object *standard-dispatch*)
+                                  stream object))))
 
 (defun %print-report-object (stream object)
   "Print OBJECT as it prints itself, unless that takes more than
 +REPORT-OBJECT-LIMIT+ characters or fails: then print its type and identity.
 A class, generic function, package or file stream always keeps its name."
-  (%count-print)
-  (if (or (typep object '(or class generic-function package file-stream))
-          ;; ~A of a condition is a report, bounded with the one it is part of.
-          (and (typep object 'condition) (not *print-escape*)))
-      (print-object object stream)
-      ;; Its own printer, not this one. The report's circle notation has already
-      ;; met OBJECT, and would print it as a label.
-      (let ((text (handler-case
-                      (let ((*print-pprint-dispatch* *counting-dispatch*))
-                        (%whole-text object +report-object-limit+
-                                     :escape *print-escape*))
-                    (error () nil))))
-        (if text
-            (write-string text stream)
-            (print-unreadable-object (object stream :type t :identity t))))))
+  (%call-marked
+   stream
+   (lambda ()
+     (if (or (typep object '(or class generic-function package file-stream))
+             ;; ~A of a condition is a report, bounded with the one it is part of.
+             (and (typep object 'condition) (not *print-escape*)))
+         (print-object object stream)
+         (let* ((failed nil)
+                (text (call-with-output-prefix
+                       +report-scan-limit+
+                       (lambda (out)
+                         ;; PRINT-OBJECT, not WRITE: the report's circle notation
+                         ;; has already met OBJECT, and would print it as a label.
+                         (handler-case (print-object object out)
+                           ((or error storage-condition) () (setf failed t)))))))
+           (cond ((and (not failed)
+                       (<= (length (%unmarked text)) +report-object-limit+))
+                  (write-string text stream))
+                 (t
+                  (when *mark-objects* (push text *cut-texts*))
+                  (print-unreadable-object (object stream :type t :identity t)))))))))
 
 (defparameter *report-dispatch*
-  (let ((table (copy-pprint-dispatch *counting-dispatch*)))
+  (let ((table (copy-pprint-dispatch nil)))
+    ;; Whatever circle notation can label.
+    (set-pprint-dispatch '(not (or symbol number character)) #'%print-marked 1 table)
     (set-pprint-dispatch '(or standard-object structure-object condition)
                          #'%print-report-object 2 table)
+    ;; SBCL's structure for the comma of a backquoted form, which only the standard
+    ;; pretty printer shows as a comma.
+    (set-pprint-dispatch 'sb-impl::comma #'%print-marked 3 table)
     table)
   "The printer of error reports only: the session's own is left alone.")
+
+(defparameter *label-scanner*
+  (cl-ppcre:create-scanner (format nil "#(\\d+)(#|=~C?)" +object-start+))
+  "Matches #1#, and #1= with the mark of the object it labels, if that follows.")
+
+(defun %next-label (text start)
+  "Return the start and end of the next label in TEXT, its number, and whether it is
+the #1= that comes with the object rather than the #1# that stands for it. NIL when
+there is none. SBCL writes the #1= of a list inside the marks, and any other before
+them. One with no mark on either side was printed past the report's own printer, and
+where its object ends is not known: it is not returned."
+  (loop
+    (multiple-value-bind (from to registers register-ends)
+        (cl-ppcre:scan *label-scanner* text :start start)
+      (unless from (return nil))
+      (let ((labelled-p (char/= #\# (char text (1- to)))))
+        (when (or (not labelled-p)
+                  (char= +object-start+ (char text (1- to)))
+                  (and (plusp from) (char= +object-start+ (char text (1- from)))))
+          (return (values from to
+                          (parse-integer text :start (aref registers 0)
+                                              :end (aref register-ends 0))
+                          labelled-p))))
+      (setf start to))))
+
+(defun %note-labels (text labels)
+  "Record in LABELS, by number, the printed text of each object labelled in TEXT."
+  (loop with position = 0
+        do (multiple-value-bind (from to number labelled-p) (%next-label text position)
+             (unless from (return))
+             (when labelled-p
+               (let ((end (loop with depth = 1
+                                for index from to below (length text)
+                                for char = (char text index)
+                                do (cond ((char= char +object-start+) (incf depth))
+                                         ((char= char +object-end+) (decf depth)))
+                                when (zerop depth) return index
+                                finally (return (length text)))))
+                 (setf (gethash number labels) (subseq text to end))))
+             (setf position to))))
+
+(defun %write-out-labels (text labels)
+  "Return TEXT with the object itself wherever a label stands for it, or NIL if an
+object holds itself or the result is longer than +MESSAGE-LIMIT+ characters."
+  (let ((room +message-limit+)
+        (steps 0))
+    (with-output-to-string (out)
+      (labels ((put (text start end)
+                 (let ((part (%unmarked (subseq text start end))))
+                   (when (minusp (decf room (length part)))
+                     (return-from %write-out-labels nil))
+                   (write-string part out)))
+               (walk (text open)
+                 (loop with position = 0
+                       do (multiple-value-bind (from to number labelled-p)
+                              (%next-label text position)
+                            (unless from
+                              (put text position (length text))
+                              (return))
+                            (put text position from)
+                            (setf position to)
+                            (let ((object (gethash number labels)))
+                              (cond ((null object) (put text from to))
+                                    ((or (member number open)
+                                         (> (incf steps) +message-limit+))
+                                     (return-from %write-out-labels nil))
+                                    (t
+                                     (walk object (cons number open))
+                                     (when labelled-p
+                                       (incf position (length object))))))))))
+        (walk text '())))))
+
+(defun %keep-labels (text labels)
+  "Return TEXT with its labels, and with the start of the object for one whose object
+is not in TEXT, having been in an object shown by type and identity."
+  (let ((present (make-hash-table)))
+    (%note-labels text present)
+    (%unmarked
+     (cl-ppcre:regex-replace-all
+      "#(\\d+)#" text
+      (lambda (match digits)
+        (let* ((number (parse-integer digits))
+               (object (and (not (gethash number present)) (gethash number labels))))
+          (if object
+              (let ((shown (%unmarked object)))
+                (if (<= (length shown) +report-object-limit+)
+                    shown
+                    (concatenate 'string (subseq shown 0 +report-object-limit+) "...")))
+              match)))
+      :simple-calls t))))
+
+(defun %labelled-report (object)
+  "Print OBJECT's report, in which circle notation labelled something, once more, and
+return it with every label written out, or with the labels if that has no end or
+takes more than +MESSAGE-LIMIT+ characters."
+  (let ((*mark-objects* t)
+        (*cut-texts* '()))
+    (let ((text (bounded-princ-to-string object))
+          (labels (make-hash-table)))
+      (dolist (part (cons text *cut-texts*))
+        (%note-labels part labels))
+      (or (%write-out-labels text labels)
+          (%keep-labels text labels)))))
+
+(defun %without-stream-section (report)
+  "Return REPORT without the Stream: section SBCL appends to a reader error, and all
+after it. The section has a line of its own. An object that says \"Stream:\" about
+itself does not start one."
+  (loop for start = (search "Stream: #<" report)
+          then (search "Stream: #<" report :start2 (1+ start))
+        while start
+        do (let ((before (position-if-not (lambda (char) (find char '(#\Space #\Tab #\Return)))
+                                          report :end start :from-end t)))
+             (when (and before (char= #\Newline (char report before)))
+               (return (subseq report 0 before))))
+        finally (return report)))
 
 (defun %report-text (object &key omit-unnamed-stream)
   "Return OBJECT's report, with each object it prints at length summarized and
 without the Stream: section SBCL appends to a reader error.
 This has to happen while the report prints: once it is text, an object's
 delimiters cannot be told from those in a name.
-A report that ends within +MESSAGE-LIMIT+ characters is returned as written. Any
-other, one that prints a circular list among them, is printed again by
-BOUNDED-PRINC-TO-STRING, which labels whatever the report prints twice."
+Circle notation stays on throughout. Without it a circular object need not end,
+whatever else bounds the printing: a directive with padding writes nothing until it
+has printed its argument whole, and a report can lift every other bound (~@W does).
+What it labels only because the report prints it twice is written out afterwards."
   (let* ((*print-pretty* t)
          (*print-readably* nil)
          ;; The session's limit on lines would cut the report short.
          (*print-lines* nil)
          (*print-pprint-dispatch* *report-dispatch*)
-         (report (or (%whole-text object +message-limit+ :escape nil)
-                     (let ((*count-print* nil))
-                       (bounded-princ-to-string object))))
-         ;; SBCL gives the section a line of its own. An object that says
-         ;; "Stream:" about itself does not start one.
-         (text (cl-ppcre:regex-replace "(?s)\\s*\\n\\s*Stream: #<.*" report "")))
+         (*mark-objects* nil)
+         (report (bounded-princ-to-string object))
+         (text (%without-stream-section
+                (if (cl-ppcre:scan "#\\d+[=#]" report)
+                    (%labelled-report object)
+                    report))))
     (if omit-unnamed-stream
         (%without-unnamed-stream text object)
         text)))
@@ -256,8 +372,7 @@ nothing. Text already present in MSG, including #<...> inside a name, is not
 parsed as an object."
   (cond ((null msg) "")
         ;; In text the section may have lost its own line.
-        ((stringp msg)
-         (%message-line (cl-ppcre:regex-replace "(?s)\\s*Stream: #<.*" msg "")))
+        ((stringp msg) (%message-line (subseq msg 0 (search "Stream: #<" msg))))
         (t (%message-line (%report-text msg)))))
 
 (defun %without-unnamed-stream (text condition)
@@ -272,7 +387,7 @@ has ended SBCL puts a stand-in of another type in a condition's stream slot.)"
         ;; A filled report can break the line on either side of "on".
         (let ((name (let ((*print-readably* nil)) (prin1-to-string stream))))
           (cl-ppcre:regex-replace
-           (concatenate 'string "\\s+on\\s+" (cl-ppcre:quote-meta-chars name))
+           (concatenate 'string "(?<!\\s)\\s+on\\s+" (cl-ppcre:quote-meta-chars name))
            text ""))
         text)))
 

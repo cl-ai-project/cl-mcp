@@ -318,6 +318,8 @@ of any type: a test puts in them what the printer is to write."
       (ok (search "ROUTE-LENGTH" text) text))
     (let ((text (report-with "cannot compile ~S" (asdf:find-system "cl-mcp"))))
       (ok (search "\"cl-mcp\"" text) text)))
+  (testing "a comma in a backquoted form is not shown as SBCL's structure for it"
+    (ok (string= "bad form `(A ,B)" (report-with "bad form ~S" '`(a ,b)))))
   (testing "~A and ~S keep their difference"
     (ok (string= "$5 is over the limit"
                  (report-with "~A is over the limit" (make-price :amount 5))))
@@ -359,44 +361,111 @@ of any type: a test puts in them what the printer is to write."
       (let ((text (message (make-condition 'self-reporting-error))))
         (ok (string= "#1=#1#" text) text)))))
 
-(defclass padding-holder ()
-  ((value :initarg :value :reader padding-holder-value))
-  (:documentation "An object whose printer pads what it holds."))
+(defclass buffering-holder ()
+  ((value :initarg :value :reader holder-value
+          :documentation "What the holder prints.")
+   (render :initarg :render :reader holder-render
+           :documentation "A function of the value that returns its text."))
+  (:documentation "An object whose printer has the text of what it holds made first."))
 
-(defmethod print-object ((object padding-holder) stream)
+(defmethod print-object ((object buffering-holder) stream)
   (print-unreadable-object (object stream :type t)
-    (format stream "~20S" (padding-holder-value object))))
+    (write-string (funcall (holder-render object) (holder-value object)) stream)))
 
-(deftest sanitize-error-message-ends-inside-a-padded-directive
+(deftest sanitize-error-message-ends-however-a-report-buffers
   (let ((tail (list 1 2))
         (head (list nil))
         (vector (vector 1 nil))
-        (quoted (list 'quote nil)))
+        (quoted (list 'quote nil))
+        (bindings (list 'let (list (list 'a 1)) 'b)))
     (setf (cddr tail) tail
           (car head) head
           (cdr head) head
           (aref vector 1) vector
-          (second quoted) quoted)
-    (flet ((message (control argument)
-             (let ((condition (make-condition 'simple-error :format-control control
-                                                            :format-arguments (list argument))))
+          (second quoted) quoted
+          (cdr (second bindings)) (second bindings))
+    (flet ((message (render object)
+             (let ((condition (make-condition
+                               'simple-error
+                               :format-control (lambda (stream)
+                                                 (format stream "bad ~A: cause"
+                                                         (funcall render object))))))
                (handler-case (sb-ext:with-timeout 10 (sanitize-condition-text condition))
                  ((or storage-condition sb-ext:timeout) (e) (string (type-of e)))))))
-      (testing "padding buffers its argument, so no limit on the output can end it"
-        (dolist (control '("bad ~20S: cause" "bad ~20A: cause" "bad ~20<~S~>: cause"))
-          (dolist (object (list tail head vector quoted))
-            (let ((text (message control object)))
+      ;; Each makes the whole text before the report writes any of it, so no limit
+      ;; on the report's output can end it. The last two lift other bounds as well.
+      (dolist (render (list (lambda (object) (format nil "~20S" object))
+                            (lambda (object) (format nil "~20A" object))
+                            (lambda (object) (format nil "~20<~S~>" object))
+                            (lambda (object) (format nil "~@W" object))
+                            (lambda (object) (write-to-string object :pretty nil :length nil
+                                                                     :level nil))))
+        (testing "a circular object ends"
+          (dolist (object (list tail head vector quoted bindings))
+            (let ((text (message render object)))
               (ok (search "#1=" text) text)
-              (ok (search ": cause" text) text)))))
-      (testing "nor inside an object's own printer"
-        (dolist (object (list tail head vector quoted))
-          (let ((text (message "bad ~S: cause" (make-instance 'padding-holder :value object))))
-            (ok (search "PADDING-HOLDER" text) text)
-            (ok (search ": cause" text) text))))
-      (testing "a padded argument that ends is not labelled"
-        (let ((part (list 1 2)))
-          (ok (string= "bad ((1 2) (1 2)) : cause"
-                       (message "bad ~20S: cause" (list part part)))))))))
+              (ok (search ": cause" text) text))))
+        (testing "so does one in an object's own printer"
+          (dolist (object (list tail head vector quoted bindings))
+            (let ((text (message #'prin1-to-string
+                                 (make-instance 'buffering-holder :value object
+                                                                  :render render))))
+              (ok (search "BUFFERING-HOLDER" text) text)
+              (ok (search ": cause" text) text))))))))
+
+(deftest sanitize-error-message-writes-labels-out
+  (testing "in a list, a vector and a padded directive"
+    (let ((part (list 1 2)))
+      (ok (string= "bad ((1 2) (1 2)) : cause" (report-with "bad ~20S: cause" (list part part))))
+      (ok (string= "#((1 2) (1 2)) (1 2)" (report-with "~S ~S" (vector part part) part)))))
+  (testing "a labelled object within a labelled object"
+    (let* ((inner (list 1))
+           (outer (list inner inner)))
+      (ok (string= "((1) (1)) ((1) (1)) (1)" (report-with "~S ~S ~S" outer outer inner)))))
+  (testing "what a summarized object was first to print"
+    (let* ((name (copy-seq "enble"))
+           (long (make-route :from name :to (make-string 300 :initial-element #\x)))
+           (ring (list 1)))
+      (setf (cdr ring) ring)
+      (ok (search "unknown option \"enble\"" (report-with "In ~S: unknown option ~S" long name)))
+      (testing "also in a report that keeps its labels"
+        (let ((text (report-with "In ~S: unknown option ~S of ~S" long name ring)))
+          (ok (search "unknown option \"enble\" of #" text) text)))))
+  (testing "sharing that would double the text at every level ends soon"
+    (let ((object (list 1)))
+      (loop repeat 40 do (setf object (list object object)))
+      (let ((text (handler-case (sb-ext:with-timeout 5 (report-with "bad ~S: cause" object))
+                    (sb-ext:timeout () "timeout"))))
+        (ok (search "bad (" text) text))))
+  (testing "text that only looks like a label is left alone"
+    (ok (string= "see #1# and #1=x" (report-with "see ~A" "#1# and #1=x")))
+    (let ((name (copy-seq "a")))
+      (ok (string= "#7# a a" (report-with "#7# ~A ~A" name name)))))
+  (testing "a report that uses the text of what it prints gets that text"
+    (let ((condition (make-condition
+                      'simple-error
+                      :format-control (lambda (stream)
+                                        (format stream "~:[other~;same~]"
+                                                (string= "(1 \"a\")"
+                                                         (prin1-to-string (list 1 "a"))))))))
+      (ok (string= "same" (sanitize-error-message condition))))))
+
+(deftest sanitize-condition-text-takes-long-blank-text
+  (testing "looking for the Stream: section does not rescan blank text"
+    (flet ((message (condition)
+             (handler-case (sb-ext:with-timeout 5 (sanitize-condition-text condition))
+               (sb-ext:timeout () :timed-out))))
+      (dolist (character '(#\Newline #\Space))
+        (ok (equal "reader failure"
+                   (message (make-condition 'simple-error
+                                            :format-control "reader ~A failure"
+                                            :format-arguments
+                                            (list (make-string 20000
+                                                               :initial-element character)))))))
+      (ok (stringp (message (make-condition 'filled-stream-error
+                                            :stream (make-string-input-stream
+                                                     (make-string 20000
+                                                                  :initial-element #\Space)))))))))
 
 (deftest sanitize-error-message-ignores-the-line-limit
   (testing "the session's *PRINT-LINES* does not cut a report short"
@@ -476,7 +545,7 @@ of any type: a test puts in them what the printer is to write."
             (cdr cons) cons
             (node-next node) node)
       (loop for (object name) in `((,route "ROUTE") (,(make-route :from cons) "ROUTE")
-                                   (,node "SILENT-NODE") (,cons "#1="))
+                                   (,node "#1=#1#>") (,cons "#1="))
             for text = (report-with "Invalid ~S: unknown option" object)
             do (ok (search name text) text)
                (ok (search "unknown option" text) text)))))

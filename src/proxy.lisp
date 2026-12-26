@@ -131,6 +131,8 @@ null an inline call would never have sent."
 (defparameter %proxy-bindings%
   '(("CL-MCP/SRC/POOL" . "GET-OR-ASSIGN-WORKER")
     ("CL-MCP/SRC/POOL" . "FIND-SESSION-WORKER")
+    ("CL-MCP/SRC/POOL" . "POOL-WORKER-INIT-FAILED")
+    ("CL-MCP/SRC/POOL" . "INIT-FAILED-WORKER-ID")
     ("CL-MCP/SRC/WORKER-CLIENT" . "WORKER-RPC")
     ("CL-MCP/SRC/WORKER-CLIENT" . "WORKER-CRASHED")
     ("CL-MCP/SRC/WORKER-CLIENT" . "WORKER-CRASHED-REASON")
@@ -239,6 +241,11 @@ renders it here, the pool-kill-worker response included."
   "Cached fdefinition for POOL:GET-OR-ASSIGN-WORKER.")
 (defvar %cached-find-session-worker% nil
   "Cached fdefinition for POOL:FIND-SESSION-WORKER.")
+(defvar %cached-init-failed-sym% nil
+  "Cached symbol POOL:POOL-WORKER-INIT-FAILED.")
+
+(defvar %cached-init-failed-worker-id% nil
+  "Cached fdefinition for POOL:INIT-FAILED-WORKER-ID.")
 (defvar %cached-worker-rpc% nil
   "Cached fdefinition for WORKER-CLIENT:WORKER-RPC.")
 (defvar %cached-worker-crashed-sym% nil
@@ -271,6 +278,10 @@ per image after verify-proxy-bindings has validated the symbols."
           (fdefinition (%resolve "CL-MCP/SRC/POOL" "GET-OR-ASSIGN-WORKER"))
           %cached-find-session-worker%
           (fdefinition (%resolve "CL-MCP/SRC/POOL" "FIND-SESSION-WORKER"))
+          %cached-init-failed-sym%
+          (%resolve "CL-MCP/SRC/POOL" "POOL-WORKER-INIT-FAILED")
+          %cached-init-failed-worker-id%
+          (fdefinition (%resolve "CL-MCP/SRC/POOL" "INIT-FAILED-WORKER-ID"))
           %cached-worker-rpc%
           (fdefinition (%resolve "CL-MCP/SRC/WORKER-CLIENT" "WORKER-RPC"))
           %cached-worker-crashed-sym%
@@ -300,6 +311,8 @@ Called by initialize-pool to ensure stale bindings from a previous
 image or pool lifecycle are cleared before re-verification."
   (setf %cached-get-or-assign% nil
         %cached-find-session-worker% nil
+        %cached-init-failed-sym% nil
+        %cached-init-failed-worker-id% nil
         %cached-worker-rpc% nil
         %cached-worker-crashed-sym% nil
         %cached-worker-crashed-reason% nil
@@ -544,6 +557,21 @@ An explicit queue limit gets no RPC margin. Only those calls ask for timings."
           (setf (gethash "queue_wait_ms" result) wait-ms))
         result))))
 
+(defun %log-pool-error (session-id method condition)
+  "Log why the pool had no worker for a request. The pool's own errors are about the
+pool, and are logged as they read. A failed init hook's report can include the
+application's data: the log names the worker, and pool-status has the report."
+  (if (typep condition %cached-init-failed-sym%)
+      (log-event :warn "proxy.pool-error"
+                 "session" session-id
+                 "method" method
+                 "worker" (funcall %cached-init-failed-worker-id% condition)
+                 "error" (symbol-name (type-of condition)))
+      (log-event :warn "proxy.pool-error"
+                 "session" session-id
+                 "method" method
+                 "error" (sanitize-error-message condition))))
+
 (defun %run-proxied-request (record session-id method params preserve-json-types)
   "Run the registered request RECORD: find its worker, and send it -- unless
 it was cancelled first, which is checked at every boundary before the send
@@ -565,10 +593,7 @@ sent, because it was written against state the session no longer has."
                 (when (cancellation-requested-p record)
                   (return-from %run-proxied-request
                     (%cancelled-before-run-result events bound)))
-                (log-event :warn "proxy.pool-error"
-                           "session" session-id
-                           "method" method
-                           "error" (sanitize-error-message e))
+                (%log-pool-error session-id method e)
                 (return-from %run-proxied-request
                   (%proxy-error-result
                    (format nil "Pool error: ~A"

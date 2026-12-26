@@ -351,6 +351,27 @@ return it: a reset the session is owed and has not been told."
          (ok (equal "not-executed" (execution-status result))))
     (discard-session-resets "owner")))
 
+(deftest a-failed-init-hook-is-logged-by-worker-and-type
+  (let* ((cl-mcp/src/proxy::*current-session-id* "owner")
+         (cl-mcp/src/log:*log-level* :warn)
+         (cl-mcp/src/log:*log-context* nil)
+         (cl-mcp/src/log:*log-stream* (make-string-output-stream))
+         (cl-mcp/src/proxy::%cached-get-or-assign%
+           (progn (cl-mcp/src/proxy::%ensure-cached-bindings)
+                  (lambda (session)
+                    (declare (ignore session))
+                    (error 'cl-mcp/src/pool:pool-worker-init-failed
+                           :id 601 :reason "Invalid owner=fixture-601"))))
+         (text (result-text (cl-mcp/src/proxy:proxy-to-worker
+                             9 "worker/eval" (make-hash-table :test 'equal))))
+         (log (get-output-stream-string cl-mcp/src/log:*log-stream*)))
+    (declare (ignorable cl-mcp/src/proxy::%cached-get-or-assign%))
+    (ok (search "owner=fixture-601" text) "the client reads the whole reason")
+    (ok (search "proxy.pool-error" log) log)
+    (ok (search "\"worker\":601" log) log)
+    (ok (search "POOL-WORKER-INIT-FAILED" log) log)
+    (ok (null (search "fixture-601" log)) "the application's data stays out of the log")))
+
 (deftest pending-replacement-is-reported-with-owed-reset
   (%owe-owner-a-crash -452)
   (unwind-protect

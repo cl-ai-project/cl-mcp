@@ -13,7 +13,7 @@
                 #:bounded-output-string
                 #:bounded-output-dropped
                 #:bounded-output-tail
-                #:prin1-string-prefix))
+                #:call-with-output-prefix))
 
 (in-package #:cl-mcp/tests/utils-bounded-stream-test)
 
@@ -240,13 +240,8 @@ three!" s)
       (write-string "anything" s)
       (ok (null (bounded-output-tail s))))))
 
-(deftest prin1-string-prefix-prints-as-prin1-or-princ
-  (testing "it prints as PRIN1 unless told otherwise"
-    (ok (equal "\"abc\"" (prin1-string-prefix "abc" 10)))
-    (ok (equal "\"ab" (prin1-string-prefix "abc" 3)))
-    (ok (equal "\"abc\"" (prin1-string-prefix "abc" nil))))
-  (testing "with ESCAPE NIL it prints as PRINC, which turns *PRINT-READABLY* off"
-    (let ((*print-readably* t))
-      (ok (equal "abc" (prin1-string-prefix "abc" 10 :escape nil)))
-      (ok (equal "ab" (prin1-string-prefix "abc" 2 :escape nil)))
-      (ok (equal "abc" (prin1-string-prefix "abc" nil :escape nil))))))
+(deftest call-with-output-prefix-stops-the-writer
+  (testing "what fits is returned whole"
+    (ok (equal "abc" (call-with-output-prefix 10 (lambda (s) (write-string "abc" s))))))
+  (testing "a writer that goes on is stopped at the limit"
+    (ok (equal "ababa" (call-with-output-prefix 5 (lambda (s) (loop (write-string "ab" s))))))))

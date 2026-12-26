@@ -168,7 +168,8 @@ their error or reason field, so these logs do not repeat a request's data while 
 client still receives a diagnostic. An init failure's report is in
 `last_init_error`; the pool logs it as `pool.init.failed` when one worker owns the
 hook, because `pool-status` does not show it then. `proxy.pool-error` records the
-message: it is about the pool, and says why no worker was found.
+message, which is about the pool and says why no worker was found, except that a
+failed init hook is recorded by its worker and type.
 
 ## Read access
 
