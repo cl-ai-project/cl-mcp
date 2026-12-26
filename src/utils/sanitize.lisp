@@ -228,25 +228,38 @@ Only look inside a bare name. Reader punctuation and a new #< start other values
                      (#\" (return (%after-printed-prefix " FINISHED values:" message (1+ i))))))
           (%after-printed-prefix "FINISHED values:" message name)))))
 
+(defun %closing-quote-p (message start)
+  "True when the string opened by the double quote at START ends in MESSAGE."
+  (loop with end = (length message)
+        with i = (1+ start)
+        while (< i end)
+        do (case (char message i)
+             (#\\ (incf i 2))
+             (#\" (return t))
+             (t (incf i)))))
+
 (defun %strip-printed-objects (message)
-  "Remove complete #<...> representations, preserving the surrounding diagnostic."
+  "Remove complete #<...> representations, preserving the surrounding diagnostic.
+A #<...> inside a double-quoted string or a #P\"...\" pathname that is not itself part
+of a printed object belongs to the name shown there, and stays."
   (let ((first (search "#<" message)))
     (if (null first)
         message
         (let* ((end (length message))
-               (out (make-array end :element-type 'character :fill-pointer first))
+               ;; A string that opens before the first #< can contain it.
+               (begin (or (position #\" message :end first) first))
+               (out (make-array end :element-type 'character :fill-pointer begin))
                (addresses (cl-ppcre:all-matches " \\{[0-9A-Fa-f]+\\}>" message :start first))
                (openings nil)
                (quote-delimiter nil)
                (field-end nil))
-          (replace out message :end2 first)
+          (replace out message :end2 begin)
           ;; Keep unfinished objects in OUT. Closing a frame drops only its own text.
-          (loop for i from first below end
+          (loop for i from begin below end
                 for ch = (char message i)
                 for frame = (first openings)
-                for field-start-p = (and frame (or (eql i field-end)
-                                                   (%printed-field-separator-p
-                                                    (char message (1- i)))))
+                for field-start-p = (or (zerop i) (eql i field-end)
+                                        (%printed-field-separator-p (char message (1- i))))
                 do (vector-push ch out)
                    (loop while (and addresses (<= (second addresses) i))
                          do (setf addresses (cddr addresses)))
@@ -261,12 +274,14 @@ Only look inside a bare name. Reader punctuation and a new #< start other values
                       (setf field-end (%printed-character-end message (1+ i)))
                       (loop while (< (1+ i) field-end)
                             do (vector-push (char message (incf i)) out)))
-                     ((and frame (find ch "\"|")
+                     ((and (find ch (if frame "\"|" "\""))
                            (or field-start-p
                                ;; A printed pathname introduces its string with #P.
                                (and (char= ch #\") (>= i 2)
                                     (char-equal (char message (1- i)) #\P)
-                                    (char= (char message (- i 2)) #\#))))
+                                    (char= (char message (- i 2)) #\#)))
+                           ;; Outside an object, a stray quote must not hide the rest.
+                           (or frame (%closing-quote-p message i)))
                       (setf quote-delimiter ch))
                      ((and (char= ch #\#) (< (1+ i) end) (char= (char message (1+ i)) #\<)
                            (or (null frame) field-start-p))
