@@ -253,6 +253,22 @@
     (ok (string= "keep #<unfinished tail"
                  (sanitize-error-message "keep #<unfinished #<DONE> tail")))))
 
+(deftest sanitize-error-message-keeps-quoted-names
+  (testing "a #<...> in a quoted name or a pathname is part of that name"
+    (ok (string= "Symbol \"a#<b>c\" not found in package \"X\""
+                 (sanitize-error-message "Symbol \"a#<b>c\" not found in package \"X\"")))
+    (ok (string= "\"#<b>\" is unbound" (sanitize-error-message "\"#<b>\" is unbound")))
+    (ok (string= "name \"a\\\"#<b>\" here" (sanitize-error-message "name \"a\\\"#<b>\" here")))
+    (ok (string= "file /tmp/a#<b>.lisp missing"
+                 (sanitize-error-message "file #P\"/tmp/a#<b>.lisp\" missing"))))
+  (testing "objects around quoted names are still removed"
+    (ok (string= "left \"a#<b>\" mid /c#<d> right"
+                 (sanitize-error-message
+                  "left #<A \"x>y\" {1}> \"a#<b>\" mid #<B {2}> #P\"/c#<d>\" #<C {3}> right"))))
+  (testing "a quote that opens no string does not keep the objects after it"
+    (ok (string= "a \" b" (sanitize-error-message "a \" #<X {1}> b")))
+    (ok (string= "5\" x 6\" y" (sanitize-error-message "5\" x #<X {1}> 6\" y")))))
+
 (deftest sanitize-error-message-handles-long-runs-of-short-objects
   #+sbcl
   (testing "each header is inspected locally in a diagnostic containing many objects"

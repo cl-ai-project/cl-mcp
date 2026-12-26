@@ -251,8 +251,11 @@ and the properties' do not."
     ("left #<THREAD \"normal\" FINISHED values: (#<FUNCTION STRING>> STRING>) {2}> right"
      . "left right")
     ("left #<PAIR \"field\"#<READTABLE {2}> {1}> right" . "left right")
-    ("left #<FUNCTION CAR>,keep,#<READTABLE {1}> right" . "left ,keep, right"))
-  "Concrete messages and their visible text after removing a complete printed object.")
+    ("left #<FUNCTION CAR>,keep,#<READTABLE {1}> right" . "left ,keep, right")
+    ("Symbol \"a#<b>c\" not found in package \"X\"" . "Symbol \"a#<b>c\" not found in package \"X\"")
+    ("file #P\"/tmp/a#<b>.lisp\" missing" . "file /tmp/a#<b>.lisp missing"))
+  "Concrete messages and their visible text after removing a complete printed object.
+The last two show a #<...> that is part of a quoted name or a pathname, and stays.")
 
 (defun draw-normalized-text (length)
   "Return a fresh single-spaced string of exactly LENGTH word characters and
