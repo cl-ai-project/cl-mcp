@@ -413,42 +413,92 @@ of any type: a test puts in them what the printer is to write."
               (ok (search "BUFFERING-HOLDER" text) text)
               (ok (search ": cause" text) text))))))))
 
-(deftest sanitize-error-message-writes-labels-out
-  (testing "in a list, a vector and a padded directive"
-    (let ((part (list 1 2)))
-      (ok (string= "bad ((1 2) (1 2)) : cause" (report-with "bad ~20S: cause" (list part part))))
-      (ok (string= "#((1 2) (1 2)) (1 2)" (report-with "~S ~S" (vector part part) part)))))
-  (testing "a labelled object within a labelled object"
-    (let* ((inner (list 1))
-           (outer (list inner inner)))
-      (ok (string= "((1) (1)) ((1) (1)) (1)" (report-with "~S ~S ~S" outer outer inner)))))
-  (testing "what a summarized object was first to print"
+(defvar *links-printed* 0
+  "How many times the printer of LINK has been called.")
+
+(defclass link ()
+  ((next :initarg :next :reader link-next
+         :documentation "The next link, or NIL."))
+  (:documentation "A link of a chain that prints the whole rest of the chain."))
+
+(defmethod print-object ((object link) stream)
+  (incf *links-printed*)
+  (format stream "(link . ~S)" (link-next object)))
+
+(defclass block-writer () ()
+  (:documentation "An object whose printer goes on without end in a logical block."))
+
+(defmethod print-object ((object block-writer) stream)
+  (pprint-logical-block (stream nil)
+    (loop (write-string "more " stream))))
+
+(deftest sanitize-error-message-prints-each-argument-on-its-own
+  (testing "one printed with ~S and ~A reads right in both places"
+    (let* ((condition (make-condition 'type-error :datum 5 :expected-type 'string))
+           (text (report-with "Unexpected error ~S: ~A" condition condition))
+           (name (copy-seq "enble")))
+      (ok (search "TYPE-ERROR" text) text)
+      (ok (search ": The value 5 is not of type STRING" text) text)
+      (ok (string= "Unknown \"enble\"; did you mean enble?"
+                   (report-with "Unknown ~S; did you mean ~A?" name name)))))
+  (testing "circle notation labels only what one argument repeats"
+    (let* ((part (list 1 2))
+           (both (list part part)))
+      (ok (string= "(1 2) and (1 2)" (report-with "~S and ~S" part part)))
+      (ok (string= "(#1=(1 2) #1#), (1 2)" (report-with "~S, ~S" both part)))))
+  (testing "a value a summarized object was first to print is written out"
     (let* ((name (copy-seq "enble"))
            (long (make-route :from name :to (make-string 300 :initial-element #\x)))
            (ring (list 1)))
       (setf (cdr ring) ring)
-      (ok (search "unknown option \"enble\"" (report-with "In ~S: unknown option ~S" long name)))
-      (testing "also in a report that keeps its labels"
-        (let ((text (report-with "In ~S: unknown option ~S of ~S" long name ring)))
-          (ok (search "unknown option \"enble\" of #" text) text)))))
+      (let ((text (report-with "In ~S: unknown option ~S of ~S" long name ring)))
+        (ok (search "unknown option \"enble\" of #1=(1 . #1#)" text) text))))
   (testing "sharing that would double the text at every level ends soon"
     (let ((object (list 1)))
       (loop repeat 40 do (setf object (list object object)))
       (let ((text (handler-case (sb-ext:with-timeout 5 (report-with "bad ~S: cause" object))
                     (sb-ext:timeout () "timeout"))))
         (ok (search "bad (" text) text))))
-  (testing "text that only looks like a label is left alone"
-    (ok (string= "see #1# and #1=x" (report-with "see ~A" "#1# and #1=x")))
-    (let ((name (copy-seq "a")))
-      (ok (string= "#7# a a" (report-with "#7# ~A ~A" name name)))))
-  (testing "a report that uses the text of what it prints gets that text"
-    (let ((condition (make-condition
-                      'simple-error
-                      :format-control (lambda (stream)
-                                        (format stream "~:[other~;same~]"
-                                                (string= "(1 \"a\")"
-                                                         (prin1-to-string (list 1 "a"))))))))
-      (ok (string= "same" (sanitize-error-message condition))))))
+  (testing "text that looks like a label is left alone"
+    (let ((part (list 1 2)))
+      (ok (string= "see #1# and #1=x: (1 2) (1 2)"
+                   (report-with "see ~A: ~S ~S" "#1# and #1=x" part part))))))
+
+(deftest sanitize-error-message-survives-a-long-chain
+  (testing "objects that print one another by the thousand do not use up the stack"
+    (let ((chain nil))
+      (loop repeat 20000 do (setf chain (make-instance 'link :next chain)))
+      (dolist (render (list #'sanitize-error-message #'sanitize-condition-text))
+        (let ((text (progn
+                      (setf *links-printed* 0)
+                      (funcall render (make-condition 'simple-error
+                                                      :format-control "bad ~S: cause"
+                                                      :format-arguments (list chain))))))
+          ;; Running out of stack can end the process, so it must not come to that.
+          (ok (< *links-printed* 1000) (format nil "~D links printed" *links-printed*))
+          (ok (search "LINK {" text) text)
+          (ok (search ": cause" text) text)))))
+  (testing "a short chain prints whole"
+    (ok (string= "bad (link . (link . NIL)): cause"
+                 (report-with "bad ~S: cause"
+                              (make-instance 'link :next (make-instance 'link :next nil)))))))
+
+(deftest sanitize-error-message-ignores-the-right-margin
+  (testing "line breaks do not make a short object long"
+    (let* ((route (make-route :from (loop for i from 100 below 120 collect i) :to 1))
+           (texts (loop for margin in (list nil 20 200 most-positive-fixnum)
+                        collect (let ((*print-right-margin* margin))
+                                  (report-with "no way along ~S: cause" route)))))
+      (ok (search "118 119" (first texts)) (first texts))
+      (ok (every (lambda (text) (string= text (first texts))) texts))))
+  (testing "a printer that goes on in a logical block is stopped"
+    (let ((text (handler-case
+                    (sb-ext:with-timeout 10
+                      (let ((*print-right-margin* most-positive-fixnum))
+                        (report-with "bad ~S: cause" (make-instance 'block-writer))))
+                  (sb-ext:timeout () "timeout"))))
+      (ok (search "BLOCK-WRITER" text) text)
+      (ok (search ": cause" text) text))))
 
 (deftest sanitize-condition-text-takes-long-blank-text
   (testing "looking for the Stream: section does not rescan blank text"

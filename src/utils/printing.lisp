@@ -1,8 +1,7 @@
 (defpackage #:cl-mcp/src/utils/printing
   (:use #:cl)
   (:export #:safe-prin1
-           #:circular-p
-           #:bounded-princ-to-string))
+           #:circular-p))
 
 (in-package #:cl-mcp/src/utils/printing)
 
@@ -123,16 +122,3 @@ when NODE is on the path, which closes a cycle."
                        (remhash (car frame) on-path)
                        (setf (gethash (car frame) finished) t)))))
       nil)))
-
-(defun bounded-princ-to-string (object)
-  "Return OBJECT PRINCed for a message -- a condition's report, say -- with
-*PRINT-CIRCLE* on and *PRINT-LEVEL* 8 and *PRINT-LENGTH* 50.  What a report
-prints can be anything it was given, circular structure included, and only
-all three bound together guarantee the printing ends soon: circle notation
-stops a cycle, and the level and length stop a merely huge object (the bounds
-alone do not stop #1=(#1# . #1#), which holds 50^8 elements within them).
-The price: an object the report prints twice is labelled, #1=x and #1#."
-  (let ((*print-circle* t)
-        (*print-level* 8)
-        (*print-length* 50))
-    (princ-to-string object)))
