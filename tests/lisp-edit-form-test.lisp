@@ -6071,6 +6071,120 @@ Return the condition it signals, or NIL when it succeeds."
           (ok (eql 2 (gethash "forms" result)))
           (ok (string= +block-anchor-file+ (fs-read-file path))))))))
 
+(deftest lisp-edit-form-adds-helpers-before-a-rename
+  (with-temp-file "tests/tmp/edit-helpers-before-rename.lisp"
+      (format nil "(defun old () 0)~%")
+    (lambda (path)
+      (let* ((before (file-octets path))
+             (new "(defun fresh () (helper))")
+             (helpers (format nil "(defun helper () (other))~%(defun other () 1)"))
+             (both (format nil "~A~%~%~A" new helpers))
+             (state (cl-mcp/src/state:make-state))
+             (guard (format-edit-guard-token (%edit-guard-for path "defun" "old"))))
+        (setf (cl-mcp/src/state:protocol-version state) "2025-11-25")
+        (flet ((edit (op content &key dry-run token)
+                 (let ((args (make-ht "file_path" path "form_type" "defun" "form_name" "old"
+                                      "operation" op "content" content)))
+                   (when dry-run (setf (gethash "dry_run" args) t))
+                   (when token (setf (gethash "guard_token" args) token))
+                   (gethash "result"
+                            (cl-mcp/src/lisp-edit-form::lisp-edit-form-handler state 1 args)))))
+          (dolist (dry-run '(nil t))
+            (let* ((reply (edit "replace" both :dry-run dry-run))
+                   (data (gethash "remediation" reply))
+                   (message (gethash "text" (aref (gethash "content" reply) 0))))
+              (ok (gethash "isError" reply))
+              (ok (equal "multiple_forms_not_supported" (gethash "code" data)))
+              (ok (equalp #("insert_after" "replace") (gethash "rename_operation_sequence" data)))
+              (ok (search "insert_before" message))
+              (ok (search "insert_after" message))
+              (ok (search "original" message))
+              (ok (search "guard" message))
+              (ok (equalp before (file-octets path)))))
+          (let ((preview (edit "insert_after" helpers :dry-run t :token guard)))
+            (ok (eql 2 (gethash "forms" preview)))
+            (ok (equalp before (file-octets path))))
+          (ok (eql 2 (gethash "forms" (edit "insert_after" helpers :token guard))))
+          (let ((inserted (file-octets path)))
+            (ok (gethash "conflict" (edit "replace" new :token guard)))
+            (ok (equalp inserted (file-octets path))))
+          (let ((token (format-edit-guard-token (%edit-guard-for path "defun" "old"))))
+            (ok (gethash "would_change" (edit "replace" new :token token))))
+          (ok (equal (format nil "~A~%" both) (fs-read-file path))))))))
+
+(defun %replace-for-next-edit (path content &key dry-run)
+  "Replace defun old in PATH through the tool and return its result and text."
+  (let ((state (cl-mcp/src/state:make-state))
+        (args (make-ht "file_path" path "form_type" "defun" "form_name" "old"
+                       "operation" "replace" "content" content)))
+    (when dry-run (setf (gethash "dry_run" args) t))
+    (let* ((reply (cl-mcp/src/lisp-edit-form::lisp-edit-form-handler state 1 args))
+           (result (gethash "result" reply)))
+      (ok (and result (not (gethash "isError" result))))
+      (values result (gethash "text" (aref (gethash "content" result) 0))))))
+
+(deftest lisp-edit-form-replacement-identifies-the-next-target
+  (with-temp-file "tests/tmp/edit-next-target.lisp"
+      (format nil "(defun old () 0)~%~%(defun last-one () 3)~%")
+    (lambda (path)
+      (let ((before (file-octets path))
+            (new "(defmacro fresh () 1)")
+            (helper "(defun helper () 2)"))
+        (let ((preview (%replace-for-next-edit path new :dry-run t)))
+          (ng (gethash "next_target" preview))
+          (ok (equal "old" (gethash "form_name" (gethash "target" preview))))
+          (ok (equalp before (file-octets path))))
+        (multiple-value-bind (result text) (%replace-for-next-edit path new)
+          (let ((next (gethash "next_target" result)))
+            (ok (equal "defun" (gethash "form_type" result)))
+            (ok (equal "old" (gethash "form_name" result)))
+            (ok (search "defmacro" text))
+            (ok (search "fresh" text))
+            (ok (hash-table-p next))
+            (when next
+              (ok (equal path (gethash "file_path" next)))
+              (ok (equal "defmacro" (gethash "form_type" next)))
+              (ok (equal "fresh" (gethash "form_name" next)))
+              (setf (gethash "operation" next) "insert_after"
+                    (gethash "content" next) helper)
+              (let ((state (cl-mcp/src/state:make-state)))
+                (ok (gethash "result"
+                             (cl-mcp/src/lisp-edit-form::lisp-edit-form-handler state 2 next))))
+              (ok (equal (format nil "~A~%~%~A~%~%(defun last-one () 3)~%" new helper)
+                         (fs-read-file path))))))))))
+
+(deftest lisp-edit-form-replacement-needs-a-unique-target
+  (dolist (content '("(defun taken () 1)" ";; removed" "(progn (defun inner () 1))"))
+    (with-temp-file "tests/tmp/edit-ambiguous-target.lisp"
+        (format nil "(defun old () 0)~%(defun taken () 2)~%")
+      (lambda (path)
+        (multiple-value-bind (result text) (%replace-for-next-edit path content)
+          (ok (gethash "would_change" result))
+          (ng (gethash "next_target" result))
+          (ok (search "lisp-read-file" text))
+          (ok (equal (format nil "~A~%(defun taken () 2)~%" content)
+                     (fs-read-file path))))))))
+
+(deftest lisp-edit-form-replacement-rejects-an-ambiguous-index-hint
+  ;; The spelling is both the new top-level name and an index into a wrapper.
+  (with-temp-file "tests/tmp/edit-indexed-target.lisp"
+      (format nil "(defun old () 0)~%(progn (defun fresh () 2))~%")
+    (lambda (path)
+      (multiple-value-bind (result text)
+          (%replace-for-next-edit path "(defun fresh[0] () 1)")
+        (ok (gethash "would_change" result))
+        (ng (gethash "next_target" result))
+        (ok (search "lisp-read-file" text))))))
+
+(deftest lisp-edit-form-replacement-respects-method-specializers
+  (with-temp-file "tests/tmp/edit-next-method.lisp"
+      (format nil "(defun old () 0)~%(defmethod render ((x string)) x)~%")
+    (lambda (path)
+      (let* ((result (%replace-for-next-edit path "(defmethod render ((x integer)) x)"))
+             (next (gethash "next_target" result)))
+        (ok (and next (equal "defmethod" (gethash "form_type" next))))
+        (ok (and next (equal "render ((x integer))" (gethash "form_name" next))))))))
+
 (deftest lisp-edit-form-single-form-paths-are-unchanged
   (testing "a single-form dry run carries no forms count"
     (with-temp-file "tests/tmp/multi-insert-single.lisp" +block-anchor-file+
