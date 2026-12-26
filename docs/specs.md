@@ -149,6 +149,9 @@ Class, generic function, package and file stream names are kept at any length.
 A condition printed with `~A` is a report of its own and is not summarized. A value
 the report prints twice is written out twice, unless the report is longer than the
 message limit: then circle notation labels it, which also ends a circular list.
+The session's `*print-lines*` and right margin do not change the result. The
+`Stream: #<...>` section SBCL appends to reader errors is dropped; the word
+`Stream:` elsewhere stays.
 The property `…-summarizes-report-arguments` constructs a condition with a
 structure holding 501–1500 characters of generated text, and checks that the type
 and the cause survive and the text does not. Reader errors omit the server's own
@@ -159,11 +162,13 @@ plain text, a file path or a REPL value can hold as well. Strings that already c
 `#<...>` keep that text, including inside a file or symbol name (#419). The usual
 pathname, whitespace, `Stream:` and length rules still apply.
 
-The `worker.handler.error`, `proxy.worker-rpc-error`, `json-encode-retry` and
-`json-encode-failed` events record the condition type in their error or reason
-field, so these logs do not repeat a request's data while the client still receives
-a diagnostic. `proxy.pool-error` records the message: it is about the pool, and says
-why no worker was found.
+The `worker.handler.error`, `worker.init.failed`, `proxy.worker-rpc-error`,
+`json-encode-retry` and `json-encode-failed` events record the condition type in
+their error or reason field, so these logs do not repeat a request's data while the
+client still receives a diagnostic. An init failure's report is in
+`last_init_error`; the pool logs it as `pool.init.failed` when one worker owns the
+hook, because `pool-status` does not show it then. `proxy.pool-error` records the
+message: it is about the pool, and says why no worker was found.
 
 ## Read access
 
@@ -2452,8 +2457,6 @@ These are recorded here, not fixed in this change:
   `*runtime-owner*` forgets a dead worker and is cleared on release and
   shutdown (see *Reset events*).
 
-- `sanitize-error-message` removes `Stream:` wherever it appears, so
-  `"UpStream: closed"` gives `"Up"`.
 - The display sanitizer passes lone surrogates (U+D800–U+DFFF) through. They
   are outside this contract's generated inputs. The transport encoder replaces
   a lone surrogate with U+FFFD before the UTF-8 write. The worker tests cover

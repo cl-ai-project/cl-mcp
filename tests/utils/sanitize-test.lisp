@@ -359,6 +359,79 @@ of any type: a test puts in them what the printer is to write."
       (let ((text (message (make-condition 'self-reporting-error))))
         (ok (string= "#1=#1#" text) text)))))
 
+(defclass padding-holder ()
+  ((value :initarg :value :reader padding-holder-value))
+  (:documentation "An object whose printer pads what it holds."))
+
+(defmethod print-object ((object padding-holder) stream)
+  (print-unreadable-object (object stream :type t)
+    (format stream "~20S" (padding-holder-value object))))
+
+(deftest sanitize-error-message-ends-inside-a-padded-directive
+  (let ((tail (list 1 2))
+        (head (list nil))
+        (vector (vector 1 nil))
+        (quoted (list 'quote nil)))
+    (setf (cddr tail) tail
+          (car head) head
+          (cdr head) head
+          (aref vector 1) vector
+          (second quoted) quoted)
+    (flet ((message (control argument)
+             (let ((condition (make-condition 'simple-error :format-control control
+                                                            :format-arguments (list argument))))
+               (handler-case (sb-ext:with-timeout 10 (sanitize-condition-text condition))
+                 ((or storage-condition sb-ext:timeout) (e) (string (type-of e)))))))
+      (testing "padding buffers its argument, so no limit on the output can end it"
+        (dolist (control '("bad ~20S: cause" "bad ~20A: cause" "bad ~20<~S~>: cause"))
+          (dolist (object (list tail head vector quoted))
+            (let ((text (message control object)))
+              (ok (search "#1=" text) text)
+              (ok (search ": cause" text) text)))))
+      (testing "nor inside an object's own printer"
+        (dolist (object (list tail head vector quoted))
+          (let ((text (message "bad ~S: cause" (make-instance 'padding-holder :value object))))
+            (ok (search "PADDING-HOLDER" text) text)
+            (ok (search ": cause" text) text))))
+      (testing "a padded argument that ends is not labelled"
+        (let ((part (list 1 2)))
+          (ok (string= "bad ((1 2) (1 2)) : cause"
+                       (message "bad ~20S: cause" (list part part)))))))))
+
+(deftest sanitize-error-message-ignores-the-line-limit
+  (testing "the session's *PRINT-LINES* does not cut a report short"
+    (let ((condition (make-condition 'type-error :datum 1 :expected-type 'string))
+          (*print-lines* 1))
+      (dolist (pretty '(nil t))
+        (let ((*print-pretty* pretty))
+          (ok (string= "The value 1 is not of type STRING"
+                       (sanitize-error-message condition)))))
+      (let ((text (report-with "~S: ~A" (make-string 600 :initial-element #\x) "cause")))
+        (ok (= 500 (length text)) text)))))
+
+(deftest sanitize-error-message-drops-only-the-reader-stream-section
+  (testing "an object that says Stream: about itself keeps it, and the cause"
+    (dolist (value '("Stream:results" "Stream: #<OUT {1}>"))
+      (let ((text (report-with "Invalid ~S: unknown option"
+                               (make-instance 'config :value value))))
+        (ok (search (concatenate 'string "owner=" value) text) text)
+        (ok (search "unknown option" text) text))))
+  (testing "so does text"
+    (ok (string= "UpStream: closed" (sanitize-error-message "UpStream: closed"))))
+  (testing "SBCL's own section goes, for a string and for a file alike"
+    (dolist (render (list #'sanitize-error-message #'sanitize-condition-text))
+      (let ((text (handler-case (read-from-string "nopkg-601::x")
+                    (error (e) (funcall render e)))))
+        (ok (string= "Package NOPKG-601 does not exist." text) text)))
+    (uiop:with-temporary-file (:stream out :pathname path :direction :output)
+      (write-string "(a #<b>" out)
+      :close-stream
+      (let ((text (with-open-file (in path)
+                    (handler-case (read in)
+                      (error (e) (sanitize-condition-text e))))))
+        (ok (search "illegal sharp macro character" text) text)
+        (ok (null (search "Stream:" text)) text)))))
+
 (deftest sanitize-condition-text-finds-the-stream-across-a-line-break
   (let ((text (let ((*print-right-margin* 70))
                 (sanitize-condition-text

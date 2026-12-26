@@ -285,6 +285,22 @@
         (ok (null (search "RESTARTS" (string-upcase err)))
             "no raw error-context plist leaked")))))
 
+(deftest init-failure-logs-the-type-and-records-the-report
+  (cl-mcp/src/worker/init-hook::%reset-init-state)
+  (let ((params (make-hash-table :test 'equal))
+        (cl-mcp/src/log:*log-level* :warn)
+        (cl-mcp/src/log:*log-context* nil)
+        (cl-mcp/src/log:*log-stream* (make-string-output-stream)))
+    (setf (gethash "eval" params) "(error \"owner=fixture-601\")")
+    (cl-mcp/src/worker/init-hook::%run-init params)
+    (let ((log (get-output-stream-string cl-mcp/src/log:*log-stream*)))
+      (ok (search "worker.init.failed" log) log)
+      (ok (search "ERROR" log) log)
+      (ok (null (search "fixture-601" log)) "the application's data stays out of the log"))
+    (ok (search "owner=fixture-601"
+                (gethash "last_init_error" (cl-mcp/src/worker/init-hook::init-state-snapshot)))
+        "and the init state has the whole report")))
+
 (deftest run-init-fails-on-bad-system
   (testing "%run-init records :failed (not :running) when the system fails to load"
     (cl-mcp/src/worker/init-hook::%reset-init-state)

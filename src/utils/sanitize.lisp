@@ -138,37 +138,85 @@ princ-to-string then sanitized."
 objects usually print (a method, an ASDF component), and leaves most of the 500
 characters of a message to the cause.")
 
+(defvar *count-print* nil
+  "NIL, or the function %WHOLE-TEXT has called for each list, array and object
+whose printing starts. It does not return once there were too many.")
+
+(defun %count-print ()
+  "Count one more list, array or object printed, when that is being counted."
+  (when *count-print*
+    (funcall *count-print*)))
+
+(defparameter *standard-dispatch* (copy-pprint-dispatch nil)
+  "The printers %PRINT-COUNTED hands over to.")
+
+(defun %print-counted (stream object)
+  "Count OBJECT, then print it as the standard pretty printer does."
+  (%count-print)
+  (funcall (pprint-dispatch object *standard-dispatch*) stream object))
+
+(defparameter *counting-dispatch*
+  (let ((table (copy-pprint-dispatch nil)))
+    (set-pprint-dispatch '(or cons (and array (not string))
+                           standard-object structure-object condition)
+                         #'%print-counted 1 table)
+    table)
+  "Prints as the standard table does, and counts.")
+
+(defun %whole-text (object limit &key (escape t))
+  "Return OBJECT's printed text, without circle notation, or NIL when it takes
+more than LIMIT characters or does not end.
+The limit on characters is not enough: a directive with padding, as in ~20S,
+writes nothing before its argument has been printed whole, and a circular one
+never is. So the printing also ends at a list, array or object too many for LIMIT
+characters to hold, and one list shows no more elements than would exceed them."
+  (let ((left limit))
+    (handler-case
+        (let ((*count-print* (lambda ()
+                               (when (minusp (decf left))
+                                 (return-from %whole-text nil))))
+              (*print-pretty* t)
+              (*print-circle* nil)
+              (*print-level* nil)
+              (*print-length* (1+ limit))
+              (*print-lines* nil)
+              ;; A line is held back until it is full, and the limit with it.
+              (*print-right-margin* (* 2 limit)))
+          (let ((text (prin1-string-prefix object (1+ limit) :escape escape)))
+            (and (<= (length text) limit) text)))
+      ;; A printer that calls itself before it prints anything is not counted.
+      (storage-condition () nil))))
+
 (defun %print-report-object (stream object)
   "Print OBJECT as it prints itself, unless that takes more than
 +REPORT-OBJECT-LIMIT+ characters or fails: then print its type and identity.
 A class, generic function, package or file stream always keeps its name."
+  (%count-print)
   (if (or (typep object '(or class generic-function package file-stream))
           ;; ~A of a condition is a report, bounded with the one it is part of.
           (and (typep object 'condition) (not *print-escape*)))
       (print-object object stream)
+      ;; Its own printer, not this one. The report's circle notation has already
+      ;; met OBJECT, and would print it as a label.
       (let ((text (handler-case
-                      ;; Its own printer, not this one. The report's circle notation
-                      ;; has already met OBJECT, and would print it as a label. The
-                      ;; limit ends a circular object instead, or, when its printer
-                      ;; recurses before it writes, the end of the stack does.
-                      (let ((*print-pretty* nil)
-                            (*print-circle* nil))
-                        (prin1-string-prefix object (1+ +report-object-limit+)
-                                             :escape *print-escape*))
-                    ((or error storage-condition) () nil))))
-        (if (and text (<= (length text) +report-object-limit+))
+                      (let ((*print-pprint-dispatch* *counting-dispatch*))
+                        (%whole-text object +report-object-limit+
+                                     :escape *print-escape*))
+                    (error () nil))))
+        (if text
             (write-string text stream)
             (print-unreadable-object (object stream :type t :identity t))))))
 
 (defparameter *report-dispatch*
-  (let ((table (copy-pprint-dispatch nil)))
+  (let ((table (copy-pprint-dispatch *counting-dispatch*)))
     (set-pprint-dispatch '(or standard-object structure-object condition)
-                         #'%print-report-object 1 table)
+                         #'%print-report-object 2 table)
     table)
   "The printer of error reports only: the session's own is left alone.")
 
 (defun %report-text (object &key omit-unnamed-stream)
-  "Return OBJECT's report, with each object it prints at length summarized.
+  "Return OBJECT's report, with each object it prints at length summarized and
+without the Stream: section SBCL appends to a reader error.
 This has to happen while the report prints: once it is text, an object's
 delimiters cannot be told from those in a name.
 A report that ends within +MESSAGE-LIMIT+ characters is returned as written. Any
@@ -176,22 +224,27 @@ other, one that prints a circular list among them, is printed again by
 BOUNDED-PRINC-TO-STRING, which labels whatever the report prints twice."
   (let* ((*print-pretty* t)
          (*print-readably* nil)
+         ;; The session's limit on lines would cut the report short.
+         (*print-lines* nil)
          (*print-pprint-dispatch* *report-dispatch*)
-         (plain (handler-case
-                    (let ((*print-circle* nil)
-                          (*print-level* nil)
-                          (*print-length* nil)
-                          ;; The pretty printer holds a line back until it is
-                          ;; full. One without end would never reach the limit.
-                          (*print-right-margin* 100))
-                      (prin1-string-prefix object (1+ +message-limit+) :escape nil))
-                  (storage-condition () nil)))
-         (text (if (and plain (<= (length plain) +message-limit+))
-                   plain
-                   (bounded-princ-to-string object))))
+         (report (or (%whole-text object +message-limit+ :escape nil)
+                     (let ((*count-print* nil))
+                       (bounded-princ-to-string object))))
+         ;; SBCL gives the section a line of its own. An object that says
+         ;; "Stream:" about itself does not start one.
+         (text (cl-ppcre:regex-replace "(?s)\\s*\\n\\s*Stream: #<.*" report "")))
     (if omit-unnamed-stream
         (%without-unnamed-stream text object)
         text)))
+
+(defun %message-line (text)
+  "Return TEXT as one line of at most +MESSAGE-LIMIT+ characters, with each
+#P\"...\" pathname unwrapped to the path itself."
+  (let* ((paths (cl-ppcre:regex-replace-all "#P\"([^\"]*)\"" text "\\1"))
+         (line (string-trim " " (cl-ppcre:regex-replace-all "\\s+" paths " "))))
+    (if (> (length line) +message-limit+)
+        (concatenate 'string (subseq line 0 (- +message-limit+ 3)) "...")
+        line)))
 
 (defun sanitize-error-message (msg)
   "Return MSG as one line of at most 500 characters for an error response.
@@ -201,21 +254,11 @@ object that prints at length is reported by type and identity, so that it does
 not use up the 500 characters before the cause. This is for legibility and hides
 nothing. Text already present in MSG, including #<...> inside a name, is not
 parsed as an object."
-  (when (null msg) (return-from sanitize-error-message ""))
-  (unless (stringp msg)
-    (setf msg (%report-text msg)))
-  ;; Unwrap #P"..." pathname literals (SBCL file error messages) to show the actual path
-  (setf msg (cl-ppcre:regex-replace-all "#P\"([^\"]*)\"" msg "\\1"))
-  ;; Remove multi-line "Stream:" sections that SBCL appends
-  (setf msg (cl-ppcre:regex-replace-all "(?s)\\s*Stream:.*" msg ""))
-  ;; Collapse multiple spaces into one
-  (setf msg (cl-ppcre:regex-replace-all "\\s+" msg " "))
-  ;; Trim whitespace
-  (setf msg (string-trim '(#\Space #\Tab #\Newline #\Return) msg))
-  ;; Truncate to reasonable length
-  (when (> (length msg) +message-limit+)
-    (setf msg (concatenate 'string (subseq msg 0 (- +message-limit+ 3)) "...")))
-  msg)
+  (cond ((null msg) "")
+        ;; In text the section may have lost its own line.
+        ((stringp msg)
+         (%message-line (cl-ppcre:regex-replace "(?s)\\s*Stream: #<.*" msg "")))
+        (t (%message-line (%report-text msg)))))
 
 (defun %without-unnamed-stream (text condition)
   "Return TEXT, CONDITION's report, without the \" on #<...>\" that names the
@@ -239,14 +282,14 @@ END-OF-FILE (its exact type, not a subtype) is described as \"unexpected end
 of input\": its report names only the stream object that was read, often a
 string stream of the server's own. A subtype with a report of its own (cst's
 UNTERMINATED-SOURCE, which says what is still open) keeps that text, and
-anything else goes through SANITIZE-ERROR-MESSAGE, less the stream it was
+anything else reads as SANITIZE-ERROR-MESSAGE gives it, less the stream it was
 read from when that is not a file (see %WITHOUT-UNNAMED-STREAM).
 The report is printed within bounds (see %REPORT-TEXT): it can print an object
 it was given, and one that is circular -- the reader's fixup node in the report
 of a #S it could not build, say -- would otherwise print forever."
   (if (eq (type-of condition) 'end-of-file)
       "unexpected end of input"
-      (sanitize-error-message (%report-text condition :omit-unnamed-stream t))))
+      (%message-line (%report-text condition :omit-unnamed-stream t))))
 
 (declaim (inline %unsendable-json-char-p))
 (defun %unsendable-json-char-p (char)

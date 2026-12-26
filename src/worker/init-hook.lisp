@@ -234,8 +234,11 @@ a :failed init and leaves the worker fully usable."
       (serious-condition (e)
         (let ((msg (or (ignore-errors (sanitize-error-message e)) "init failed")))
           (%set-init-state :failed :error msg)
+          ;; The report belongs in the init state. It can include the
+          ;; application's data.
           (ignore-errors
-            (log-event :warn "worker.init.failed" "error" msg)))))))
+            (log-event :warn "worker.init.failed"
+                       "error" (symbol-name (type-of e)))))))))
 
 (defun handle-init-start (params)
   "worker/init-start handler.  Spawns the init runner on a background
