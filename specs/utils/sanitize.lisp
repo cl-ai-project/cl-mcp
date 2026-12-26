@@ -31,7 +31,6 @@
 
 (defpackage #:cl-mcp/specs/sanitize
   (:use #:cl)
-  (:import-from #:cl-ppcre #:regex-replace-all)
   (:import-from #:cl-spec/main
                 #:defspec
                 #:defspec-function
@@ -230,29 +229,27 @@ and the properties' do not."
 (defparameter *object-details*
   (list nil ":TEST EQUAL :COUNT 0" "for \"file /tmp/x.lisp\"" "RUNNING"
         "#<INNER {1}>" "#<MIDDLE #<INNER {2}> {1}>" "\"name>with>delimiters\""
-        "\"escaped\\\"#<text>\\\\\"" "|A\\|B>C|" "#P\"a>b\"" "#<WAITQUEUE A|B {3}>"
-        "#<FUNCTION >>" "#<THREAD \"normal\" FINISHED values: #<FUNCTION STRING>> {4}>"
-        "#<FUNCTION #:NUMBER->TEXT {5}>" "\"field\"#<READTABLE {6}>" "|field|\"a>b\""
-        "#\\Newline#<X {7}>" "#<FUNCTION (LAMBDA (X->Y) X->Y) {8}>")
-  "Text a drawn #<...> representation shows after its type, or none.")
+        "\"escaped\\\"#<text>\\\\\"" "|A\\|B>C|" "#<FUNCTION >>"
+        "\"normal\" FINISHED values: (#<FUNCTION STRING>> STRING>)")
+  "Text a drawn #<...> representation shows after its type, or none.  None holds
+a #P\"...\", which would be unwrapped: *PRINTED-OBJECT-EXAMPLES* has that case.")
 
 (defparameter *printed-object-examples*
-  '(("x #<A #<B {1}> {2}> y" . "x y")
-    ("x #<THREAD \"a>b\" {1}> y" . "x y")
-    ("left #<WAITQUEUE A|B {1}> keep| > right" . "left keep| > right")
-    ("left #<THREAD \"normal\" FINISHED values: #<FUNCTION >> {2}> right" . "left right")
-    ("left #<THREAD \"normal\" FINISHED values: #<FUNCTION STRING>>, 12 {2}> right" . "left right")
-    ("left #<WAITQUEUE A>B#<C {1}> keep| > right" . "left keep| > right")
-    ("left #<SB-THREAD:WAITQUEUE A>B#<C {1}> keep| > right" . "left keep| > right")
-    ("left #<SB-THREAD:THREAD \"normal\" FINISHED values: #<FUNCTION STRING>>, 12 {2}> right"
-     . "left right")
-    ("left #<A|B {1}> keep| > right" . "left keep| > right")
-    ("left #<ARG->RESULT {1}> right" . "left right")
-    ("left #<THREAD \"normal\" FINISHED values: (#<FUNCTION STRING>> STRING>) {2}> right"
-     . "left right")
-    ("left #<PAIR \"field\"#<READTABLE {2}> {1}> right" . "left right")
-    ("left #<FUNCTION CAR>,keep,#<READTABLE {1}> right" . "left ,keep, right"))
-  "Concrete messages and their visible text after removing a complete printed object.")
+  '(("The value #<ACCOUNT {1001}> is not of type NUMBER"
+     . "The value #<ACCOUNT {1001}> is not of type NUMBER")
+    ("#<ACCOUNT {1001}> is not a subclass of #<STANDARD-CLASS ACCOUNT>"
+     . "#<ACCOUNT {1001}> is not a subclass of #<STANDARD-CLASS ACCOUNT>")
+    ("no method for #<STANDARD-GENERIC-FUNCTION AREA (1)> with (#<ACCOUNT {1001}>)."
+     . "no method for #<STANDARD-GENERIC-FUNCTION AREA (1)> with (#<ACCOUNT {1001}>).")
+    ("end of file on #<FORM-TRACKING-STREAM for \"file /tmp/x.lisp\" {1001}> (line: 2)"
+     . "end of file on #<FORM-TRACKING-STREAM for \"file /tmp/x.lisp\" {1001}> (line: 2)")
+    ("x #<A #<B {1}> {2}> y" . "x #<A #<B {1}> {2}> y")
+    ("keep #<unfinished tail" . "keep #<unfinished tail")
+    ("x #<RESOURCE #P\"a>b\" {1}> y" . "x #<RESOURCE a>b {1}> y")
+    ("Symbol \"a#<b>c\" not found in package \"X\"" . "Symbol \"a#<b>c\" not found in package \"X\"")
+    ("file #P\"/tmp/a#<b>.lisp\" missing" . "file /tmp/a#<b>.lisp missing"))
+  "Concrete messages with printed objects or #<...> in a name, and what comes
+back for them: the same text, apart from the unwrapped pathnames.")
 
 (defun draw-normalized-text (length)
   "Return a fresh single-spaced string of exactly LENGTH word characters and
@@ -267,29 +264,13 @@ spaces, with no space at either end and no two in a row."
                 (pick *message-word-characters*))))))
 
 (defun %printed-example-visible-text (message)
-  "Return the known visible text for an example, allowing SBCL's identities to vary."
-  (when (and (stringp message) (search "#<" message))
-    (flet ((mask-identities (text)
-             (regex-replace-all " \\{[0-9A-Fa-f]+\\}>" text " {}>")))
-      (cdr (assoc (mask-identities message) *printed-object-examples*
-                  :key #'mask-identities :test #'string=)))))
+  "Return the known result for MESSAGE when it is one of the examples, or NIL."
+  (and (stringp message)
+       (cdr (assoc message *printed-object-examples* :test #'string=))))
 
 (defun %draw-object-token ()
-  "Draw a printed object as a message token so its removal is visible to the oracle."
-  (let ((type (pick *object-types*)))
-    (list :object type
-          (cond ((string= type "WAITQUEUE")
-                 (pick '("A|B" "A\"B" "A#<B" "|unfinished" "a name > here"
-                         "A>B#<C" "A>private #<B")))
-                ((string= type "THREAD")
-                 (pick '("\"normal\" FINISHED values: #<FUNCTION >>"
-                         "\"normal\" FINISHED values: #<FUNCTION STRING>>, 12"
-                         "\"normal\" FINISHED values: (#<FUNCTION STRING>>)"
-                         "\"normal\" FINISHED values: :ARG->RESULT, 12"
-                         "\"normal\" FINISHED values: (#<FUNCTION STRING>> STRING>)")))
-                ((string= type "ARG->RESULT") nil)
-                (t (pick *object-details*)))
-          (random #x100000))))
+  "Draw a printed object as a message token."
+  (list :object (pick *object-types*) (pick *object-details*) (random #x100000)))
 
 (defun draw-message ()
   "Return a message descriptor
@@ -343,14 +324,19 @@ the last, and a trailing run."
         (write-string stream-section out)))))
 
 (defun visible-text (message)
-  "Return what a reader should see of MESSAGE: its words and the paths of its
-pathnames, in order, one space apart, with object representations and the
-Stream: section gone.  An independent statement of the policy, built from the
-descriptor rather than from the rendered string."
-  (format nil "~{~A~^ ~}"
-          (loop for (kind value) in (getf message :tokens)
-                unless (eq kind :object)
-                  collect value)))
+  "Return what a reader should see of MESSAGE: its words, the paths of its
+pathnames and its printed objects, in order, one space apart, with the Stream:
+section gone and anything past 500 characters cut to 497 and \"...\".  An
+independent statement of the policy, built from the descriptor rather than
+from the rendered string."
+  (let ((text (format nil "~{~A~^ ~}"
+                      (loop for token in (getf message :tokens)
+                            collect (if (eq :pathname (first token))
+                                        (second token)
+                                        (%render-token token))))))
+    (if (<= (length text) 500)
+        text
+        (format nil "~A..." (subseq text 0 497)))))
 
 (defparameter *message-fragments*
   (list " " "  " (string #\Tab) (string #\Newline) (string #\Return) (string #\Page)
@@ -573,13 +559,13 @@ Whether the result is the argument itself or a copy is not specified."
   (defspec error-message list
     (:generator error-message-generator))
   (defgenerator sanitize-error-message-arguments ()
-    "Draw a message, including the framed objects with known visible text."
+    "Draw a message, including the printed-object examples with known results."
     (:shrink (arguments) (%shrink-argument-list arguments))
     (list (draw-error-message-argument)))
   (defspec-function sanitize-error-message
     "Whatever it is given, the result is a string of at most 500 characters on
-one line, with no run of whitespace and none at either end. The framed
-printed-object examples retain exactly their surrounding text for any hexadecimal identity.
+one line, with no run of whitespace and none at either end. The printed-object
+examples keep every #<...> in them.
 Checked over NIL, strings and integers drawn by SANITIZE-ERROR-MESSAGE-ARGUMENTS."
     (:args (message (or null string integer)))
     (:args-generator sanitize-error-message-arguments)
@@ -615,9 +601,9 @@ its first 497 characters as they were before the call, then \"...\"."
       ((message error-message))
     "A message of words, #P\"...\" pathnames and #<...> representations, joined
 by any whitespace and perhaps followed by a Stream: section, comes back as its
-words and paths one space apart. Complete representations, including nested
-objects and names with quoted delimiters, and the Stream: section disappear.
-Pathnames lose their #P\"\" wrapper, and whitespace collapses."
+words, paths and representations one space apart, cut at 500 characters. The
+Stream: section disappears, pathnames lose their #P\"\" wrapper, whitespace
+collapses, and every representation stays as it was printed."
     (:about sanitize-error-message)
     (:kind :composition)
     (:trials (:smoke 25 :normal 200))
