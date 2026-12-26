@@ -44,6 +44,7 @@
   (:import-from #:cl-mcp/src/utils/sanitize
                 #:sanitize-for-json
                 #:sanitize-error-message
+                #:condition-type-name
                 #:decode-json-text
                 #:encode-json-text
                 #:transport-safe-json
@@ -165,7 +166,7 @@ On second failure, return a hardcoded valid JSON-RPC error response."
       ;; Both reports can print the payload that failed to encode.
       (ignore-errors
         (log-event :warn "json-encode-retry"
-                   "reason" (symbol-name (type-of e1))))
+                   "reason" (condition-type-name e1)))
       (handler-case
           (let ((id-preserved (and (hash-table-p obj) (gethash "id" obj)))
                  (clean (%sanitize-for-encoding obj)))
@@ -178,7 +179,7 @@ On second failure, return a hardcoded valid JSON-RPC error response."
         (error (e2)
           (ignore-errors
             (log-event :error "json-encode-failed"
-                       "reason" (symbol-name (type-of e2))))
+                       "reason" (condition-type-name e2)))
           (let* ((id (and (hash-table-p obj) (gethash "id" obj)))
                  (id-json (cond
                             ((numberp id)

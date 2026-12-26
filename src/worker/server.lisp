@@ -9,7 +9,8 @@
   (:use #:cl)
   (:import-from #:cl-mcp/src/log #:log-event)
   (:import-from #:cl-mcp/src/utils/sanitize
-                #:sanitize-error-message #:decode-json-text #:encode-json-line)
+                #:sanitize-error-message #:condition-type-name
+                #:decode-json-text #:encode-json-line)
   (:import-from #:cl-mcp/src/utils/nesting #:json-too-deep-p)
   (:import-from #:cl-mcp/src/utils/deadline
                 #:leaked-threads
@@ -281,7 +282,7 @@ the shared secret."
             ;; The report belongs in the reply. It can include the caller's data.
             (log-event :warn "worker.handler.error"
                        "method" method
-                       "error" (symbol-name (type-of e)))
+                       "error" (condition-type-name e))
             (%encode-response
              (%make-error id -32603
                           (format nil "Internal error: ~A"

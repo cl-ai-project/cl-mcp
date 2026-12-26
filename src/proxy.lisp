@@ -21,7 +21,7 @@
   (:import-from #:cl-mcp/src/utils/deadline
                 #:coerce-timeout-seconds #:elapsed-milliseconds)
   (:import-from #:cl-mcp/src/utils/sanitize
-                #:sanitize-error-message)
+                #:sanitize-error-message #:condition-type-name)
   (:import-from #:cl-mcp/src/request-lifecycle
                 #:register-request
                 #:unregister-request
@@ -508,7 +508,7 @@ told here, once."
         (t
          (log-event :debug "proxy.worker-rpc-error"
                     "session" session-id "method" method
-                    "error" (symbol-name (type-of condition)))
+                    "error" (condition-type-name condition))
          ;; The worker answered, with an error: the request ran.
          (fail (format nil "Worker error: ~A"
                        (sanitize-error-message condition))
@@ -555,7 +555,7 @@ application's data: the log names the worker, and pool-status has the report."
                  "session" session-id
                  "method" method
                  "worker" (funcall (%resolve "CL-MCP/SRC/POOL" "INIT-FAILED-WORKER-ID") condition)
-                 "error" (symbol-name (type-of condition)))
+                 "error" (condition-type-name condition))
       (log-event :warn "proxy.pool-error"
                  "session" session-id
                  "method" method

@@ -359,7 +359,7 @@ of any type: a test puts in them what the printer is to write."
           (ok (search ": cause" text) text))))
     (testing "a report that prints only itself ends"
       (let ((text (message (make-condition 'self-reporting-error))))
-        (ok (string= "#1=#1#" text) text)))))
+        (ok (search "SELF-REPORTING-ERROR" text) text)))))
 
 (defclass buffering-holder ()
   ((value :initarg :value :reader holder-value
@@ -377,7 +377,14 @@ of any type: a test puts in them what the printer is to write."
         (head (list nil))
         (vector (vector 1 nil))
         (quoted (list 'quote nil))
-        (bindings (list 'let (list (list 'a 1)) 'b)))
+        (bindings (list 'let (list (list 'a 1)) 'b))
+        ;; Each makes the whole text before the report writes any of it, so no limit
+        ;; on the report's output can end it.
+        (renders (list (lambda (object) (format nil "~20S" object))
+                       (lambda (object) (format nil "~20A" object))
+                       (lambda (object) (format nil "~20<~S~>" object))
+                       ;; This lifts the bounds on level and length as well.
+                       (lambda (object) (format nil "~@W" object)))))
     (setf (cddr tail) tail
           (car head) head
           (cdr head) head
@@ -392,26 +399,96 @@ of any type: a test puts in them what the printer is to write."
                                                          (funcall render object))))))
                (handler-case (sb-ext:with-timeout 10 (sanitize-condition-text condition))
                  ((or storage-condition sb-ext:timeout) (e) (string (type-of e)))))))
-      ;; Each makes the whole text before the report writes any of it, so no limit
-      ;; on the report's output can end it. The last two lift other bounds as well.
-      (dolist (render (list (lambda (object) (format nil "~20S" object))
-                            (lambda (object) (format nil "~20A" object))
-                            (lambda (object) (format nil "~20<~S~>" object))
-                            (lambda (object) (format nil "~@W" object))
-                            (lambda (object) (write-to-string object :pretty nil :length nil
-                                                                     :level nil))))
-        (testing "a circular object ends"
+      (testing "a circular object ends"
+        (dolist (render renders)
           (dolist (object (list tail head vector quoted bindings))
             (let ((text (message render object)))
               (ok (search "#1=" text) text)
-              (ok (search ": cause" text) text))))
-        (testing "so does one in an object's own printer"
+              (ok (search ": cause" text) text)))))
+      (testing "so does one in an object's own printer, even without the pretty printer"
+        (dolist (render (cons (lambda (object)
+                                (write-to-string object :pretty nil :length nil :level nil))
+                              renders))
           (dolist (object (list tail head vector quoted bindings))
             (let ((text (message #'prin1-to-string
                                  (make-instance 'buffering-holder :value object
                                                                   :render render))))
               (ok (search "BUFFERING-HOLDER" text) text)
               (ok (search ": cause" text) text))))))))
+
+(deftest sanitize-condition-text-prints-a-logical-block-as-any-report
+  (flet ((message (control &rest arguments)
+           (handler-case
+               (sb-ext:with-timeout 10
+                 (sanitize-condition-text (make-condition 'simple-error
+                                                          :format-control control
+                                                          :format-arguments arguments)))
+             ((or storage-condition sb-ext:timeout) (e) (string (type-of e))))))
+    (testing "a circular argument ends wherever the block has it"
+      (let ((knot (list nil))
+            (ring (loop for i below 60 collect i))
+            (nested (list 'top)))
+        (setf (car knot) knot
+              (cdr knot) knot
+              (cdr (last ring)) ring
+              (cdr nested) (list (let ((deep nested))
+                                   (loop repeat 10 do (setf deep (list 'in deep)))
+                                   deep)))
+        (let ((text (message "~@<Invalid options: ~{~S~^, ~}~:@>"
+                             (append (loop for i below 55 collect i) (list knot)))))
+          (ok (search "54, #1=(#1# . #1#)" text) text))
+        (dolist (object (list knot ring nested))
+          (dolist (control '("~@<bad ~@W: cause~:>" "~@<bad ~S: cause~:@>"
+                             "~@<bad ~20S: cause~:@>"))
+            (let ((text (message control object)))
+              ;; The bounds on level and length can end it before a label does.
+              (ok (eql 0 (search "bad " text)) text)
+              (ok (search "cause" text) text))))
+        (testing "or if the block does not have it"
+          (let ((text (message (lambda (stream)
+                                 (pprint-logical-block (stream (list "x"))
+                                   (format stream "bad ~S: ~S" (pprint-pop) knot))))))
+            (ok (string= "bad \"x\": #1=(#1# . #1#)" text) text)))
+        (testing "or if the report turns the pretty printer off"
+          (let ((text (message (lambda (stream)
+                                 (let ((*print-pretty* nil))
+                                   (format stream "bad ~S" knot))))))
+            (ok (search "bad ((((" text) text)))))
+    (testing "each argument is printed on its own"
+      (let ((condition (make-condition 'type-error :datum 5 :expected-type 'string))
+            (name (copy-seq "enble")))
+        (dolist (control '("~@<Unexpected error ~S: ~A~:@>" "Unexpected error ~S: ~A"))
+          (dolist (text (list (message control condition condition)
+                              (message "Pool error: ~A"
+                                       (make-condition 'simple-error
+                                                       :format-control control
+                                                       :format-arguments
+                                                       (list condition condition)))))
+            (ok (search ": The value 5 is not of type STRING" text) text)
+            (ok (null (search "#1" text)) text)))
+        (ok (string= "Unknown \"enble\"; did you mean enble?"
+                     (message "~@<Unknown ~S; did you mean ~A?~:@>" name name)))
+        (let ((text (message "~@<In ~S: unknown option ~S~:@>"
+                             (make-route :from name
+                                         :to (make-string 300 :initial-element #\x))
+                             name)))
+          (ok (search "unknown option \"enble\"" text) text))))
+    (testing "conditions that report one another end"
+      (let* ((arguments (list nil))
+             (inner (make-condition 'simple-error :format-control "inner ~A"
+                                                  :format-arguments arguments)))
+        (setf (first arguments) (make-condition 'simple-error
+                                                :format-control "outer ~A"
+                                                :format-arguments (list inner)))
+        (let ((text (message "~A" inner)))
+          (ok (search "inner outer #<" text) text)))
+      (let ((condition (make-condition 'simple-error :format-control "the cause")))
+        (loop repeat 20000
+              do (setf condition (make-condition 'simple-error
+                                                 :format-control "x ~A"
+                                                 :format-arguments (list condition))))
+        (let ((text (message "~A" condition)))
+          (ok (search "x x #<" text) text))))))
 
 (defvar *links-printed* 0
   "How many times the printer of LINK has been called.")

@@ -145,7 +145,8 @@ shown by type and identity. `Invalid #<CONFIG {1001}>: unknown option 'enble'` t
 keeps the cause even when the configuration's own printer would write hundreds of
 settings. A shorter one prints as it does anywhere else, since it often names what
 the error is about: `#<CL-SOURCE-FILE "my-app" "parser">`, `#S(POINT :X 1 :Y 2)`.
-Class, generic function, package and file stream names are kept at any length.
+Class, generic function, method, package and file stream names are kept at any
+length.
 A condition printed with `~A` is a report of its own and is not summarized. Each
 argument is printed on its own, so one the report prints twice is written out twice.
 Circle notation (`#1=`, `#1#`) labels only what repeats within one argument, which

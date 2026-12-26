@@ -10,6 +10,7 @@
   (:export #:sanitize-for-json
            #:sanitize-error-message
            #:sanitize-condition-text
+           #:condition-type-name
            #:transport-safe-json
            #:write-json-control-escape
            #:decode-json-text
@@ -145,8 +146,15 @@ characters of a message to the cause.")
 *PRINT-LEVEL* does not count these when an object's printer calls FORMAT, and a chain
 of thousands would use up the stack.")
 
+(defconstant +report-limit+ 100000
+  "How many characters a report may write before it is stopped. Far more than the 500
+that are kept, since blank text and a Stream: section are taken out first.")
+
 (defvar *report-object-depth* 0
   "How many objects are printing around the current one, in an error report.")
+
+(defvar *open-reports* '()
+  "The conditions whose reports are printing, the innermost first.")
 
 (defparameter *standard-dispatch* (copy-pprint-dispatch nil)
   "The printers of the standard pretty printer.")
@@ -159,13 +167,13 @@ of thousands would use up the stack.")
   "Print OBJECT as it prints itself, unless that takes more than
 +REPORT-OBJECT-LIMIT+ characters or fails: then print its type and identity.
 What OBJECT prints within itself counts as part of it. A class, generic function,
-package or file stream always keeps its name."
+method, package or file stream always keeps its name."
   (cond ((> *report-object-depth* +report-object-depth+)
          (error "Objects nested too deep for an error report"))
         ((plusp *report-object-depth*)
          (let ((*report-object-depth* (1+ *report-object-depth*)))
            (print-object object stream)))
-        ((or (typep object '(or class generic-function package file-stream))
+        ((or (typep object '(or class generic-function method package file-stream))
              ;; ~A of a condition is a report, bounded with the one it is part of.
              (and (typep object 'condition) (not *print-escape*)))
          (print-object object stream))
@@ -186,10 +194,29 @@ package or file stream always keeps its name."
                (print-unreadable-object (object stream :type t :identity t))
                (write-string text stream))))))
 
+(defun %print-report-argument (stream object)
+  "Print OBJECT, a list, array or object, in an error report. Circle notation is off
+in the text of the report, and on from here for all that OBJECT holds, so that it
+looks at each argument by itself. A condition printed with ~A is a report as well."
+  (cond (*print-circle*
+         (if (typep object '(or cons array))
+             (%print-standard stream object)
+             (%print-report-object stream object)))
+        ((and (typep object 'condition) (not *print-escape*))
+         (if (or (member object *open-reports*)
+                 (> (length *open-reports*) +report-object-depth+))
+             (print-unreadable-object (object stream :type t :identity t))
+             (let ((*open-reports* (cons object *open-reports*)))
+               (print-object object stream))))
+        (t
+         (let ((*print-circle* t))
+           (write object :stream stream)))))
+
 (defparameter *report-dispatch*
   (let ((table (copy-pprint-dispatch nil)))
-    (set-pprint-dispatch '(or standard-object structure-object condition)
-                         #'%print-report-object 1 table)
+    (set-pprint-dispatch '(or cons (and array (not string))
+                           standard-object structure-object condition)
+                         #'%print-report-argument 1 table)
     ;; SBCL's structure for the comma of a backquoted form, which only the standard
     ;; pretty printer shows as a comma.
     (set-pprint-dispatch 'sb-impl::comma #'%print-standard 2 table)
@@ -218,14 +245,15 @@ What a report prints can be anything it was given, and only circle notation, lev
 and length together make the printing end soon: the first stops a cycle, the others
 a merely huge object (alone they do not stop #1=(#1# . #1#), which holds 50^8
 elements within them).
-A condition's reporter is run by PRINT-OBJECT rather than PRINC. PRINC would look
-for circularity in the report as a whole, and label an argument the report prints
-twice. This way each argument is looked at on its own, and one printed with both ~S
-and ~A reads right in both."
+Circle notation is turned on for each argument (%PRINT-REPORT-ARGUMENT), not for the
+report. For a report it would label an argument printed twice, and lose one printed
+with both ~S and ~A. In a logical block it would look only at the block's list, and
+miss the rest. That relies on the pretty printer: a reporter that turns it off is
+stopped by +REPORT-LIMIT+, unless it makes the text of a circular object first."
   (let ((*print-escape* nil)
         (*print-readably* nil)
         (*print-pretty* t)
-        (*print-circle* t)
+        (*print-circle* nil)
         (*print-level* 8)
         (*print-length* 50)
         ;; The session's limits on lines would cut the report short, or let a
@@ -233,12 +261,15 @@ and ~A reads right in both."
         (*print-lines* nil)
         (*print-right-margin* nil)
         (*print-pprint-dispatch* *report-dispatch*)
-        (*report-object-depth* 0))
+        (*report-object-depth* 0)
+        (*open-reports* (list object)))
     (let ((text (%without-stream-section
-                 (with-output-to-string (out)
-                   (if (typep object 'condition)
-                       (print-object object out)
-                       (princ object out))))))
+                 (call-with-output-prefix
+                  +report-limit+
+                  (lambda (out)
+                    (if (typep object 'condition)
+                        (print-object object out)
+                        (princ object out)))))))
       (if omit-unnamed-stream
           (%without-unnamed-stream text object)
           text))))
@@ -295,6 +326,13 @@ of a #S it could not build, say -- would otherwise print forever."
   (if (eq (type-of condition) 'end-of-file)
       "unexpected end of input"
       (%message-line (%report-text condition :omit-unnamed-stream t))))
+
+(defun condition-type-name (condition)
+  "Return the name of CONDITION's type, without its package, for a log entry that
+leaves the report out. TYPE-OF returns the class itself once the class is no longer
+found under its name, as after (setf (find-class 'name) nil) in a session."
+  (let ((type (type-of condition)))
+    (string (if (symbolp type) type (class-name type)))))
 
 (declaim (inline %unsendable-json-char-p))
 (defun %unsendable-json-char-p (char)
@@ -465,7 +503,7 @@ its text while the stream still exists."
                             (error 'json-encoding-error
                                    :message (or (ignore-errors
                                                  (sanitize-condition-text condition))
-                                                (string (type-of condition))))))))
+                                                (condition-type-name condition)))))))
     (let ((*print-base* 10)
           (*print-radix* nil)
           ;; PRINC consults the pprint dispatch table when this is true, and
