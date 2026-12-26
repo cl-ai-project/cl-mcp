@@ -303,9 +303,11 @@ of any type: a test puts in them what the printer is to write."
                      (stream-error-stream condition)))))
 
 (defun report-with (control &rest arguments)
-  "Return what SANITIZE-ERROR-MESSAGE makes of an error reporting ARGUMENTS."
-  (sanitize-error-message (make-condition 'simple-error :format-control control
-                                                        :format-arguments arguments)))
+  "Return what SANITIZE-ERROR-MESSAGE makes of an error reporting ARGUMENTS, with the
+symbols of this file unqualified whatever package the test is run from."
+  (let ((*package* (find-package '#:cl-mcp/tests/utils/sanitize-test)))
+    (sanitize-error-message (make-condition 'simple-error :format-control control
+                                                          :format-arguments arguments))))
 
 (deftest sanitize-error-message-keeps-short-objects
   (testing "an object that prints briefly keeps what it says about itself"

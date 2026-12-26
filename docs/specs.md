@@ -148,11 +148,13 @@ the error is about: `#<CL-SOURCE-FILE "my-app" "parser">`, `#S(POINT :X 1 :Y 2)`
 Class, generic function, method, package and file stream names are kept at any
 length.
 A condition printed with `~A` is a report of its own and is not summarized. Each
-argument is printed on its own, so one the report prints twice is written out twice.
-Circle notation (`#1=`, `#1#`) labels only what repeats within one argument, which
-also ends a circular list. The session's `*print-lines*` and right margin do not
-change the result. The `Stream: #<...>` section SBCL appends to reader errors is
-dropped; the word `Stream:` elsewhere stays.
+argument is printed on its own, so one the report prints twice is written out
+twice. Circle notation (`#1=`, `#1#`) labels only what repeats within one
+argument, which also ends a circular list. If the label's first use is inside an
+object that is summarized, a `#1#` later in the same argument refers to nothing
+shown. The session's `*print-lines*` and right margin do not change the result.
+The `Stream: #<...>` section SBCL appends to reader errors is dropped; the word
+`Stream:` elsewhere stays.
 The property `…-summarizes-report-arguments` constructs a condition with a
 structure holding 501–1500 characters of generated text, and checks that the type
 and the cause survive and the text does not. Reader errors omit the server's own
