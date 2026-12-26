@@ -147,7 +147,7 @@ edit tools."
   "Extract CONDITION's message for the client: the trailing \"Stream:\" section
 is removed (SANITIZE-ERROR-MESSAGE), then the text is truncated to 200
 characters."
-  (let ((msg (sanitize-error-message (princ-to-string condition))))
+  (let ((msg (sanitize-error-message condition)))
     (if (> (length msg) 200)
         (concatenate 'string (subseq msg 0 197) "...")
         msg)))

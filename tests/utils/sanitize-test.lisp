@@ -249,6 +249,38 @@
       (ok (string= (format nil "~A #<ACCOUNT {1001}..." start)
                    (sanitize-error-message (format nil "~A #<ACCOUNT {1001}> end" start)))))))
 
+(defclass private-config ()
+  ((value :initarg :value :reader config-value))
+  (:documentation "An application object whose printer includes private data."))
+
+(defmethod print-object ((object private-config) stream)
+  (print-unreadable-object (object stream :type t :identity t)
+    (format stream "owner=~A" (config-value object))))
+
+(deftest sanitize-error-message-summarizes-application-objects
+  (let* ((config (make-instance 'private-config :value "private-owner"))
+         (condition (make-condition 'type-error :datum config :expected-type 'number)))
+    (testing "a real type error names the class without running the application printer"
+      (ok (search "private-owner" (prin1-to-string config)))
+      (dolist (render (list #'sanitize-error-message #'sanitize-condition-text))
+        (let ((text (let ((*print-pretty* nil)) (funcall render condition))))
+          (ok (search "PRIVATE-CONFIG" text) text)
+          (ok (search "NUMBER" text) text)
+          (ok (not (search "private-owner" text)) text))))
+    (testing "nested data and a long printer cannot push out the cause"
+      (let* ((long (make-instance 'private-config
+                                  :value (make-string 700 :initial-element #\x)))
+             (report (make-condition 'simple-error
+                                     :format-control "Invalid ~A in ~S: unknown option 'enble'"
+                                     :format-arguments (list long (list config))))
+             (text (sanitize-error-message report)))
+        (ok (search "PRIVATE-CONFIG" text) text)
+        (ok (not (search "owner=" text)) text)
+        (ok (search "unknown option 'enble'" text) text)
+        (ok (<= (length text) 500))))
+    (testing "the session printer outside the report is unchanged"
+      (ok (search "private-owner" (prin1-to-string config))))))
+
 (deftest sanitize-for-json-strips-escape-sequence-cut-at-end
   (testing "a CSI sequence cut off by the end of the input leaves no fragment"
     (let ((esc (code-char 27)))

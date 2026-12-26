@@ -630,6 +630,16 @@ then delete the file."
         (ok (stringp msg) "message should be a string")
         (ok (<= (length msg) 200) "message should be at most 200 chars")))))
 
+(deftest validation-preserves-the-cause-after-a-report-argument
+  (let* ((value (make-condition 'simple-error :format-control "private-value"))
+         (condition (make-condition 'simple-error
+                                    :format-control "Invalid ~S after a colon"
+                                    :format-arguments (list value)))
+         (text (cl-mcp/src/validate::%truncate-message condition)))
+    (ok (search "SIMPLE-ERROR" text))
+    (ok (search "after a colon" text))
+    (ng (search "private-value" text))))
+
 (deftest lisp-check-parens-extra-close-summary-line-col
   (testing "extra-close summary text has correct line and column (not garbled)"
     (let* ((res      (lisp-check-parens :code "(+ 1 2))"))

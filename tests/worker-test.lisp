@@ -79,6 +79,29 @@
                      (ok (search type-name (gethash "message" error)))))))
           (stop-server server))))))
 
+(deftest dispatch-keeps-handler-details-out-of-logs
+  (let ((server (cl-mcp/src/worker/server::%make-worker-server :authenticated-p t))
+        (cl-mcp/src/log:*log-level* :warn)
+        (cl-mcp/src/log:*log-stream* (make-string-output-stream))
+        (cl-mcp/src/log:*log-context* nil))
+    (register-method server "test/check"
+                     (lambda (params)
+                       (declare (ignore params))
+                       (error "Cannot read ~S"
+                              (make-condition 'simple-error :format-control "private-value"))))
+    (let* ((line (cl-mcp/src/worker/server::%dispatch-request server 12 "test/check" nil))
+           (error (gethash "error" (yason:parse line)))
+           (log (get-output-stream-string cl-mcp/src/log:*log-stream*))
+           (record (yason:parse log)))
+      (ok (= -32603 (gethash "code" error)))
+      (ok (search "Cannot read" (gethash "message" error)))
+      (ok (search "SIMPLE-ERROR" (gethash "message" error)))
+      (ok (not (search "private-value" line)))
+      (ok (equal "worker.handler.error" (gethash "event" record)))
+      (ok (equal "test/check" (gethash "method" record)))
+      (ok (equal "SIMPLE-ERROR" (gethash "error" record)))
+      (ok (not (search "private-value" log))))))
+
 (deftest dispatch-debugger-escape-uses-existing-internal-error
   (let ((server (make-worker-server :port 0)))
     (unwind-protect

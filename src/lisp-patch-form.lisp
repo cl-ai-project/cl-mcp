@@ -33,7 +33,6 @@
                 #:sanitize-condition-text
                 #:sanitize-for-json)
   (:import-from #:cl-mcp/src/utils/printing
-                #:bounded-princ-to-string
                 #:circular-p)
   (:import-from #:cl-mcp/src/source-reader
                 #:*read-with-cl-reader*
@@ -664,7 +663,7 @@ returned instead: would_change, preview (the whole file), file_path, operation
                      (file-unparseable-error (e) (error e))
                      (patch-operation-error (e) (fail (patch-operation-reason e)))
                      (error (e)
-                       (fail (sanitize-error-message (bounded-princ-to-string e))))))))
+                       (fail (sanitize-error-message e)))))))
       (let ((would-change (not (string= original text)))
             (warnings (nreverse warnings)))
         (log-event :debug "lisp.patch.form"
@@ -928,7 +927,7 @@ The patch replaces text in place, so comments are kept."))
         (error e))
       (error (e)
         (let ((msg (sanitize-for-json
-                    (sanitize-error-message (bounded-princ-to-string e)))))
+                    (sanitize-error-message e))))
           (if (and (protocol-version state)
                    (string>= (protocol-version state) "2025-11-25"))
               (result id (make-ht "content" (text-content msg) "isError" t))

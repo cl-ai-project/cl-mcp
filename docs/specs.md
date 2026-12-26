@@ -39,7 +39,7 @@ behavior's checks cover.
 |---|---|---|
 | `cl-mcp/src/utils/strings:ensure-trailing-newline` | ends in a newline, starts with the whole argument as it was before the call, at most one character longer, and leaves the argument as it was | `ensure-trailing-newline-keeps-terminated-text` |
 | `cl-mcp/src/utils/sanitize:sanitize-for-json` | `NIL` gives `NIL`. A string gives a string no longer than the argument and free of DEL and C0 controls other than tab/LF/CR. An integer gives its printed form. The preservation property includes supplementary Unicode characters. | `…-keeps-allowed-text`, `…-is-idempotent`, `…-removes-complete-escape-sequences`, `…-removes-truncated-escape-sequence`, `…-leaves-its-argument-unmodified` |
-| `cl-mcp/src/utils/sanitize:sanitize-error-message` | a single line of at most 500 characters with normalized whitespace. The printed-object examples keep every `#<...>` in them. | `…-keeps-normalized-text`, `…-truncates-long-text`, `…-keeps-only-visible-words` |
+| `cl-mcp/src/utils/sanitize:sanitize-error-message` | a single line of at most 500 characters with normalized whitespace. The string examples keep their `#<...>` text. | `…-keeps-normalized-text`, `…-truncates-long-text`, `…-keeps-only-visible-words`, `…-summarizes-report-arguments` |
 | `cl-mcp/src/utils/paths:allowed-read-path` | none (see *Read access*) | `read-allows-project-files-as-themselves`, `read-follows-dependency-registration`, `read-denies-unlisted-regions`, `read-judges-symlinks-by-their-target` |
 | `cl-mcp/src/utils/paths:resolve-readable-path` | none | the same four |
 | `cl-mcp/src/utils/paths:ensure-write-path` | none (see *Write access*) | `write-resolves-project-targets-without-creating`, `write-refuses-outside-and-absolute`, `write-follows-existing-links`, `writer-changes-only-the-expected-entries`, `write-preserves-safe-spellings` |
@@ -139,11 +139,25 @@ printed objects, `#<...>` inside names, and a CSI
 sequence cut off at the end of the input
 (`tests/utils/sanitize-test.lisp`, `tests/utils/strings-test.lisp`).
 
-`sanitize-error-message` keeps printed objects; only a `#P"..."` inside one is
-unwrapped, as anywhere else. Removing them would take away the function, class
-or file an error is about:
-`The value #<ACCOUNT {1001}> is not of type NUMBER` would read
-`The value is not of type NUMBER`.
+Pass a condition to `sanitize-error-message` before printing it. During a report,
+the printer shows application instances and structures by type and identity.
+For example, `Invalid #<CONFIG {1001}>: unknown option 'enble'` keeps the cause
+even when the configuration's own printer would write hundreds of settings.
+The property `…-summarizes-report-arguments` constructs a condition with a
+structure holding 501–1500 characters of generated text and a private marker.
+It checks that the type and the cause survive and the marker stays out.
+Class, generic function, package and file stream names remain useful diagnostics.
+Reader errors omit the server's own input stream.
+
+This is a printing policy. Strings that already contain `#<...>` keep that text,
+including inside a file or symbol name (#419). The usual pathname, whitespace,
+`Stream:` and length rules still apply. Plain text, file paths, explicit writes
+by a condition reporter and REPL values can contain private data.
+
+The `worker.handler.error`, `proxy.worker-rpc-error`, `proxy.pool-error`,
+`json-encode-retry` and `json-encode-failed` events record the condition type
+in their error or reason field. This keeps the report and its arguments out
+of these logs while the client still receives a diagnostic.
 
 ## Read access
 

@@ -53,8 +53,6 @@
                 #:make-bounded-output-stream
                 #:bounded-output-string
                 #:prin1-string-prefix)
-  (:import-from #:cl-mcp/src/utils/printing
-                #:bounded-princ-to-string)
   (:import-from #:cl-mcp/src/utils/nesting
                 #:check-lisp-nesting)
   (:import-from #:cl-mcp/src/package-context
@@ -2320,7 +2318,7 @@ without a guard."))
                     :protocol-version (protocol-version state)))
       (error (e)
         (let ((msg (sanitize-for-json
-                    (sanitize-error-message (bounded-princ-to-string e)))))
+                    (sanitize-error-message e))))
           (if (and (protocol-version state)
                    (string>= (protocol-version state) "2025-11-25"))
               (result id (make-ht "content" (text-content msg) "isError" t))

@@ -128,14 +128,41 @@ princ-to-string then sanitized."
                 (t (vector-push-extend char result) (incf i)))))
     (coerce result 'string)))
 
+(defun %print-report-object (stream object)
+  "Keep the names that identify an error, without dumping application state."
+  (if (or (typep object '(or class generic-function package file-stream))
+          ;; ~A reports a condition. ~S shows it as data, possibly with its arguments.
+          (and (typep object 'condition) (not *print-escape*)))
+      (print-object object stream)
+      (print-unreadable-object (object stream :type t :identity t))))
+
+(defparameter *report-dispatch*
+  (let ((table (copy-pprint-dispatch nil)))
+    (set-pprint-dispatch '(or standard-object structure-object condition)
+                         #'%print-report-object 1 table)
+    table)
+  "Printer for error reports only. Leave the session's printer alone.")
+
+(defun %report-text (object &key omit-unnamed-stream)
+  "Bound what the report prints before a long or private object becomes text.
+Once printed, an object's delimiters cannot be told from those in a name."
+  (let ((*print-pretty* t)
+        (*print-readably* nil)
+        (*print-pprint-dispatch* *report-dispatch*))
+    (let ((text (bounded-princ-to-string object)))
+      (if omit-unnamed-stream
+          (%without-unnamed-stream text object)
+          text))))
+
 (defun sanitize-error-message (msg)
   "Return MSG as one line of at most 500 characters for an error response.
 Unwraps #P\"...\" pathnames, drops the Stream: section SBCL appends to reader
-errors and collapses whitespace. A printed object (#<...>) stays as it is: it
-often names the very function, class or file the error is about."
+errors and collapses whitespace. Report application objects by type and
+identity, keeping function, class and file names. Text already present in
+MSG, including #<...> inside a name, is not parsed as an object."
   (when (null msg) (return-from sanitize-error-message ""))
   (unless (stringp msg)
-    (setf msg (princ-to-string msg)))
+    (setf msg (%report-text msg)))
   ;; Unwrap #P"..." pathname literals (SBCL file error messages) to show the actual path
   (setf msg (cl-ppcre:regex-replace-all "#P\"([^\"]*)\"" msg "\\1"))
   ;; Remove multi-line "Stream:" sections that SBCL appends
@@ -178,8 +205,7 @@ it was given, and one that is circular -- the reader's fixup node in the report
 of a #S it could not build, say -- would otherwise print forever."
   (if (eq (type-of condition) 'end-of-file)
       "unexpected end of input"
-      (sanitize-error-message
-       (%without-unnamed-stream (bounded-princ-to-string condition) condition))))
+      (sanitize-error-message (%report-text condition :omit-unnamed-stream t))))
 
 (declaim (inline %unsendable-json-char-p))
 (defun %unsendable-json-char-p (char)

@@ -1315,7 +1315,7 @@ is used instead of Eclector, which means comments are NOT preserved."))
                   :protocol-version (protocol-version state)))
     (error (e)
       (let ((msg (sanitize-for-json
-                  (sanitize-error-message (format nil "~A" e)))))
+                  (sanitize-error-message e))))
         (if (and (protocol-version state)
                  (string>= (protocol-version state) "2025-11-25"))
             (result id (make-ht "content" (text-content msg) "isError" t))
