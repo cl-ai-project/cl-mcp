@@ -5,6 +5,8 @@
   (:import-from #:cl-ppcre
                 #:regex-replace-all)
   (:import-from #:yason)
+  (:import-from #:cl-mcp/src/utils/bounded-stream
+                #:prin1-string-prefix)
   (:import-from #:cl-mcp/src/utils/printing
                 #:bounded-princ-to-string)
   (:export #:sanitize-for-json
@@ -128,24 +130,44 @@ princ-to-string then sanitized."
                 (t (vector-push-extend char result) (incf i)))))
     (coerce result 'string)))
 
+(defconstant +report-object-limit+ 120
+  "How many characters one object may take in an error report. It fits the names
+objects usually print (a method, an ASDF component), and leaves most of the 500
+characters of a message to the cause.")
+
 (defun %print-report-object (stream object)
-  "Keep the names that identify an error, without dumping application state."
+  "Print OBJECT as it prints itself, unless that takes more than
++REPORT-OBJECT-LIMIT+ characters or signals: then print its type and identity.
+A class, generic function, package or file stream always keeps its name."
   (if (or (typep object '(or class generic-function package file-stream))
-          ;; ~A reports a condition. ~S shows it as data, possibly with its arguments.
+          ;; ~A of a condition is a report, bounded with the one it is part of.
           (and (typep object 'condition) (not *print-escape*)))
       (print-object object stream)
-      (print-unreadable-object (object stream :type t :identity t))))
+      (let ((text (handler-case
+                      ;; Its own printer, not this one. Without circle notation, or an
+                      ;; object inside one that is then summarized would be labelled
+                      ;; there, and be a bare #1# where the report names it. The limit
+                      ;; ends a circular object instead.
+                      (let ((*print-pretty* nil)
+                            (*print-circle* nil))
+                        (prin1-string-prefix object (1+ +report-object-limit+)
+                                             :escape *print-escape*))
+                    (error () nil))))
+        (if (and text (<= (length text) +report-object-limit+))
+            (write-string text stream)
+            (print-unreadable-object (object stream :type t :identity t))))))
 
 (defparameter *report-dispatch*
   (let ((table (copy-pprint-dispatch nil)))
     (set-pprint-dispatch '(or standard-object structure-object condition)
                          #'%print-report-object 1 table)
     table)
-  "Printer for error reports only. Leave the session's printer alone.")
+  "The printer of error reports only: the session's own is left alone.")
 
 (defun %report-text (object &key omit-unnamed-stream)
-  "Bound what the report prints before a long or private object becomes text.
-Once printed, an object's delimiters cannot be told from those in a name."
+  "Return OBJECT's report, with each object it prints at length summarized.
+This has to happen while the report prints: once it is text, an object's
+delimiters cannot be told from those in a name."
   (let ((*print-pretty* t)
         (*print-readably* nil)
         (*print-pprint-dispatch* *report-dispatch*))
@@ -157,9 +179,11 @@ Once printed, an object's delimiters cannot be told from those in a name."
 (defun sanitize-error-message (msg)
   "Return MSG as one line of at most 500 characters for an error response.
 Unwraps #P\"...\" pathnames, drops the Stream: section SBCL appends to reader
-errors and collapses whitespace. Report application objects by type and
-identity, keeping function, class and file names. Text already present in
-MSG, including #<...> inside a name, is not parsed as an object."
+errors and collapses whitespace. Given a condition rather than its text, an
+object that prints at length is reported by type and identity, so that it does
+not use up the 500 characters before the cause. This is for legibility and hides
+nothing. Text already present in MSG, including #<...> inside a name, is not
+parsed as an object."
   (when (null msg) (return-from sanitize-error-message ""))
   (unless (stringp msg)
     (setf msg (%report-text msg)))
@@ -185,11 +209,11 @@ has ended SBCL puts a stand-in of another type in a condition's stream slot.)"
   (let ((stream (and (typep condition 'stream-error)
                      (ignore-errors (stream-error-stream condition)))))
     (if (and (streamp stream) (not (typep stream 'file-stream)))
-        (let* ((name (let ((*print-readably* nil)) (format nil " on ~S" stream)))
-               (start (search name text)))
-          (if start
-              (concatenate 'string (subseq text 0 start) (subseq text (+ start (length name))))
-              text))
+        ;; A filled report can break the line on either side of "on".
+        (let ((name (let ((*print-readably* nil)) (prin1-to-string stream))))
+          (cl-ppcre:regex-replace
+           (concatenate 'string "\\s+on\\s+" (cl-ppcre:quote-meta-chars name))
+           text ""))
         text)))
 
 (defun sanitize-condition-text (condition)

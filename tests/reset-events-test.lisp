@@ -329,6 +329,9 @@ return it: a reset the session is owed and has not been told."
   (%owe-owner-a-crash -32)
   (unwind-protect
        (let* ((cl-mcp/src/proxy::*current-session-id* "owner")
+              (cl-mcp/src/log:*log-level* :warn)
+              (cl-mcp/src/log:*log-context* nil)
+              (cl-mcp/src/log:*log-stream* (make-string-output-stream))
               (cl-mcp/src/proxy::%cached-get-or-assign%
                 (progn (cl-mcp/src/proxy::%ensure-cached-bindings)
                        (lambda (session)
@@ -339,6 +342,9 @@ return it: a reset the session is owed and has not been told."
               (text (result-text result)))
          (declare (ignorable cl-mcp/src/proxy::%cached-get-or-assign%))
          (ok (search "Pool error" text))
+         (let ((log (get-output-stream-string cl-mcp/src/log:*log-stream*)))
+           (ok (search "proxy.pool-error" log))
+           (ok (search "Pool size limit reached." log) "the log says why"))
          (ok (equal '((-32 . :crashed)) (told-in text)))
          (ok (not (search "now using" text)) "no worker was found, so none is claimed")
          (ok (not (search "new worker" text)))

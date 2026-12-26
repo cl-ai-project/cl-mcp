@@ -140,24 +140,27 @@ sequence cut off at the end of the input
 (`tests/utils/sanitize-test.lisp`, `tests/utils/strings-test.lisp`).
 
 Pass a condition to `sanitize-error-message` before printing it. During a report,
-the printer shows application instances and structures by type and identity.
-For example, `Invalid #<CONFIG {1001}>: unknown option 'enble'` keeps the cause
-even when the configuration's own printer would write hundreds of settings.
+an instance, structure or condition that takes more than 120 characters to print is
+shown by type and identity. `Invalid #<CONFIG {1001}>: unknown option 'enble'` then
+keeps the cause even when the configuration's own printer would write hundreds of
+settings. A shorter one prints as it does anywhere else, since it often names what
+the error is about: `#<CL-SOURCE-FILE "my-app" "parser">`, `#S(POINT :X 1 :Y 2)`.
+Class, generic function, package and file stream names are kept at any length.
 The property `…-summarizes-report-arguments` constructs a condition with a
-structure holding 501–1500 characters of generated text and a private marker.
-It checks that the type and the cause survive and the marker stays out.
-Class, generic function, package and file stream names remain useful diagnostics.
-Reader errors omit the server's own input stream.
+structure holding 501–1500 characters of generated text, and checks that the type
+and the cause survive and the text does not. Reader errors omit the server's own
+input stream.
 
-This is a printing policy. Strings that already contain `#<...>` keep that text,
-including inside a file or symbol name (#419). The usual pathname, whitespace,
-`Stream:` and length rules still apply. Plain text, file paths, explicit writes
-by a condition reporter and REPL values can contain private data.
+This is for legibility. It is no protection for private data, which a short object,
+plain text, a file path or a REPL value can hold as well. Strings that already contain
+`#<...>` keep that text, including inside a file or symbol name (#419). The usual
+pathname, whitespace, `Stream:` and length rules still apply.
 
-The `worker.handler.error`, `proxy.worker-rpc-error`, `proxy.pool-error`,
-`json-encode-retry` and `json-encode-failed` events record the condition type
-in their error or reason field. This keeps the report and its arguments out
-of these logs while the client still receives a diagnostic.
+The `worker.handler.error`, `proxy.worker-rpc-error`, `json-encode-retry` and
+`json-encode-failed` events record the condition type in their error or reason
+field, so these logs do not repeat a request's data while the client still receives
+a diagnostic. `proxy.pool-error` records the message: it is about the pool, and says
+why no worker was found.
 
 ## Read access
 

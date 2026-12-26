@@ -568,7 +568,7 @@ sent, because it was written against state the session no longer has."
                 (log-event :warn "proxy.pool-error"
                            "session" session-id
                            "method" method
-                           "error" (symbol-name (type-of e)))
+                           "error" (sanitize-error-message e))
                 (return-from %run-proxied-request
                   (%proxy-error-result
                    (format nil "Pool error: ~A"

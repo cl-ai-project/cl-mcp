@@ -96,7 +96,7 @@
       (ok (= -32603 (gethash "code" error)))
       (ok (search "Cannot read" (gethash "message" error)))
       (ok (search "SIMPLE-ERROR" (gethash "message" error)))
-      (ok (not (search "private-value" line)))
+      (ok (search "private-value" (gethash "message" error)) "the client is told")
       (ok (equal "worker.handler.error" (gethash "event" record)))
       (ok (equal "test/check" (gethash "method" record)))
       (ok (equal "SIMPLE-ERROR" (gethash "error" record)))

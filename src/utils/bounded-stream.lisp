@@ -79,17 +79,18 @@ however many were written in all; BOUNDED-OUTPUT-TAIL returns them."
                  :limit (max 0 limit)
                  :tail-limit (and tail (plusp tail) tail)))
 
-(defun prin1-string-prefix (object limit)
-  "Return up to LIMIT characters of OBJECT's PRIN1 representation.
-NIL means the entire representation. A caller testing for truncation requests
-one character beyond its display budget. Stop the writer once the prefix is
-full, even in the middle of a bulk write."
-  (cond ((null limit) (prin1-to-string object))
+(defun prin1-string-prefix (object limit &key (escape t))
+  "Return up to LIMIT characters of OBJECT's PRIN1 representation, or of its
+PRINC representation when ESCAPE is NIL.
+A LIMIT of NIL means the entire representation. A caller testing for truncation
+requests one character beyond its display budget. Stop the writer once the prefix
+is full, even in the middle of a bulk write."
+  (cond ((null limit) (write-to-string object :escape escape))
         ((zerop limit) "")
         (t (let ((stream (make-bounded-output-stream limit)))
              (block printing
                (setf (%on-full stream) (lambda () (return-from printing)))
-               (unwind-protect (prin1 object stream)
+               (unwind-protect (write object :stream stream :escape escape)
                  (setf (%on-full stream) nil)))
              (get-output-stream-string (%sink stream))))))
 

@@ -97,17 +97,18 @@ without bounds, a circular one never ends."))
          (let ((s (log-of "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")))
            (ok (search "\"event\":\"rpc.internal\"" s) "rpc.internal is written")
            (ok (search "the handler broke" s) "with the condition's message")))))
-    (testing "a notification failure keeps its report without dumping argument details"
+    (testing "a notification failure keeps its cause after an argument that prints at length"
       (call-with-failing-handler
        (make-condition 'simple-error
-                       :format-control "Cannot read ~S"
+                       :format-control "Cannot read ~S: no such option"
                        :format-arguments
-                       (list (make-condition 'simple-error :format-control "private-value")))
+                       (list (make-condition 'simple-error
+                                             :format-control (make-string 700 :initial-element #\x))))
        (lambda ()
          (let ((s (log-of "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")))
            (ok (search "Cannot read" s))
            (ok (search "SIMPLE-ERROR" s))
-           (ok (not (search "private-value" s)))))))
+           (ok (search "no such option" s))))))
     (testing "a failure whose condition cannot be printed is still logged"
       (call-with-failing-handler
        (make-condition 'simple-error)

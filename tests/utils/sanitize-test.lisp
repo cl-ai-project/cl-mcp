@@ -249,37 +249,113 @@
       (ok (string= (format nil "~A #<ACCOUNT {1001}..." start)
                    (sanitize-error-message (format nil "~A #<ACCOUNT {1001}> end" start)))))))
 
-(defclass private-config ()
+(defclass config ()
   ((value :initarg :value :reader config-value))
-  (:documentation "An application object whose printer includes private data."))
+  (:documentation "An application object whose printer writes all it holds."))
 
-(defmethod print-object ((object private-config) stream)
+(defmethod print-object ((object config) stream)
   (print-unreadable-object (object stream :type t :identity t)
     (format stream "owner=~A" (config-value object))))
 
-(deftest sanitize-error-message-summarizes-application-objects
-  (let* ((config (make-instance 'private-config :value "private-owner"))
-         (condition (make-condition 'type-error :datum config :expected-type 'number)))
-    (testing "a real type error names the class without running the application printer"
-      (ok (search "private-owner" (prin1-to-string config)))
+(defstruct route
+  "A structure with SBCL's own printer."
+  from to)
+
+(defstruct price
+  "A structure that prints as text for people under ~A."
+  amount)
+
+(defmethod print-object ((object price) stream)
+  (if *print-escape*
+      (print-unreadable-object (object stream :type t)
+        (prin1 (price-amount object) stream))
+      (format stream "$~D" (price-amount object))))
+
+(defclass endless () ()
+  (:documentation "An object whose printer never returns by itself."))
+
+(defmethod print-object ((object endless) stream)
+  (loop (write-string "more " stream)))
+
+(defgeneric route-length (route)
+  (:documentation "A generic function whose method an error can name.")
+  (:method ((route route)) 1))
+
+(define-condition filled-stream-error (stream-error) ()
+  (:documentation "A stream error with a filled report: a line can break before the stream.")
+  (:report (lambda (condition stream)
+             (format stream "~@<~A ended on ~S too early~:@>"
+                     (make-string 60 :initial-element #\w)
+                     (stream-error-stream condition)))))
+
+(defun report-with (control &rest arguments)
+  "Return what SANITIZE-ERROR-MESSAGE makes of an error reporting ARGUMENTS."
+  (sanitize-error-message (make-condition 'simple-error :format-control control
+                                                        :format-arguments arguments)))
+
+(deftest sanitize-error-message-keeps-short-objects
+  (testing "an object that prints briefly keeps what it says about itself"
+    (let ((text (report-with "bad ~S" (make-instance 'config :value "alice"))))
+      (ok (search "owner=alice" text) text))
+    (let ((text (report-with "no way along ~S" (make-route :from 1 :to 2))))
+      (ok (search ":FROM 1 :TO 2" text) text))
+    (let ((text (report-with "bad method ~S"
+                             (find-method #'route-length nil (list (find-class 'route))))))
+      (ok (search "ROUTE-LENGTH" text) text))
+    (let ((text (report-with "cannot compile ~S" (asdf:find-system "cl-mcp"))))
+      (ok (search "\"cl-mcp\"" text) text)))
+  (testing "~A and ~S keep their difference"
+    (ok (string= "$5 is over the limit"
+                 (report-with "~A is over the limit" (make-price :amount 5))))
+    (let ((text (report-with "~S is over the limit" (make-price :amount 5))))
+      (ok (search "PRICE 5>" text) text)))
+  (testing "a type error names the value it is about"
+    (let ((condition (make-condition 'type-error :datum (make-instance 'config :value "alice")
+                                                 :expected-type 'number)))
       (dolist (render (list #'sanitize-error-message #'sanitize-condition-text))
         (let ((text (let ((*print-pretty* nil)) (funcall render condition))))
-          (ok (search "PRIVATE-CONFIG" text) text)
-          (ok (search "NUMBER" text) text)
-          (ok (not (search "private-owner" text)) text))))
-    (testing "nested data and a long printer cannot push out the cause"
-      (let* ((long (make-instance 'private-config
-                                  :value (make-string 700 :initial-element #\x)))
-             (report (make-condition 'simple-error
-                                     :format-control "Invalid ~A in ~S: unknown option 'enble'"
-                                     :format-arguments (list long (list config))))
-             (text (sanitize-error-message report)))
-        (ok (search "PRIVATE-CONFIG" text) text)
-        (ok (not (search "owner=" text)) text)
+          (ok (search "owner=alice" text) text)
+          (ok (search "NUMBER" text) text))))))
+
+(deftest sanitize-condition-text-finds-the-stream-across-a-line-break
+  (let ((text (let ((*print-right-margin* 70))
+                (sanitize-condition-text
+                 (make-condition 'filled-stream-error
+                                 :stream (make-string-input-stream "x"))))))
+    (ok (null (search "STRING-INPUT-STREAM" text)) text)
+    (ok (search "ended too early" text) text)))
+
+(deftest sanitize-error-message-summarizes-long-objects
+  (let ((long (make-instance 'config :value (make-string 700 :initial-element #\x))))
+    (testing "a long object gives way to the cause, nested in a list as well"
+      (let ((text (report-with "Invalid ~A in ~S: unknown option 'enble'" long (list long))))
+        (ok (search "CONFIG" text) text)
+        (ok (null (search "owner=" text)) text)
         (ok (search "unknown option 'enble'" text) text)
         (ok (<= (length text) 500))))
+    (testing "a short object beside it is kept"
+      (let ((text (report-with "~S: ~S" long (make-route :from 1 :to 2))))
+        (ok (search ":FROM 1 :TO 2" text) text)))
+    (testing "a value the long object holds is written out where the report repeats it"
+      (let* ((option (copy-seq "enble"))
+             (route (make-route :from (make-string 200 :initial-element #\x) :to option))
+             (text (report-with "Invalid ~S: unknown option ~S" route option)))
+        (ok (search "unknown option \"enble\"" text) text)))
     (testing "the session printer outside the report is unchanged"
-      (ok (search "private-owner" (prin1-to-string config))))))
+      (ok (search "owner=" (prin1-to-string long)))))
+  (testing "a printer that never ends, or signals, leaves the type and the cause"
+    (let ((text (report-with "Invalid ~S: unknown option" (make-instance 'endless))))
+      (ok (search "ENDLESS" text) text)
+      (ok (search "unknown option" text) text))
+    (let ((text (report-with "Invalid ~S: unknown option" (make-instance 'config))))
+      (ok (search "CONFIG" text) text)
+      (ok (search "unknown option" text) text)))
+  (testing "a structure that holds itself ends"
+    (let ((route (make-route :from 1)))
+      (setf (route-to route) route)
+      (let ((text (report-with "Invalid ~S: unknown option" route)))
+        (ok (search "ROUTE" text) text)
+        (ok (search "unknown option" text) text)))))
 
 (deftest sanitize-for-json-strips-escape-sequence-cut-at-end
   (testing "a CSI sequence cut off by the end of the input leaves no fragment"

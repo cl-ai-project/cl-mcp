@@ -272,7 +272,7 @@ spaces, with no space at either end and no two in a row."
        (cdr (assoc message *printed-object-examples* :test #'string=))))
 
 (defstruct report-argument
-  "A structure whose default printer would put its payload in a condition report."
+  "A structure whose default printer puts its payload in a condition report."
   payload)
 
 (defun %draw-object-token ()
@@ -619,12 +619,12 @@ collapses, and every representation stays as it was printed."
              (sanitize-error-message (render-message message))))
   (defproperty sanitize-error-message-summarizes-report-arguments
       ((detail long-normalized-text))
-    "A structure in a condition report contributes its type, without its
-payload. Even a payload longer than the message limit leaves the cause visible."
+    "A structure that prints at length contributes its type to a condition
+report, so even one longer than the message limit leaves the cause visible."
     (:about sanitize-error-message)
     (:kind :preservation)
     (:trials (:smoke 25 :normal 200))
-    (let* ((argument (make-report-argument :payload (concatenate 'string "private-" detail)))
+    (let* ((argument (make-report-argument :payload (concatenate 'string "payload-" detail)))
            (condition (make-condition 'simple-error
                                       :format-control "Invalid ~S: unknown option"
                                       :format-arguments (list argument)))
@@ -632,6 +632,6 @@ payload. Even a payload longer than the message limit leaves the cause visible."
       (and (<= (length text) 500)
            (single-line-normalized-p text)
            (search "REPORT-ARGUMENT" text :test #'char-equal)
-           (not (search "private-" text))
+           (not (search "payload-" text))
            (search "unknown option" text))))
   (values))
