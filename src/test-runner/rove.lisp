@@ -186,19 +186,25 @@ ERROR, and a value nested past the stack ended the run without a report:
 - each argument of the assertion (CAPTURE-VALUE): one that deep is printed by
   %PRINTED instead;
 - both sides of a comparison, for a diff (MAYBE-VALUE-DIFF): where a side does not
-  print, no diff is made, and the failure stays the assertion's own;
+  print, no diff is made, and the failure stays the assertion's own.  Rove bounds
+  their depth by *PRINT-LEVEL*, which SBCL ignores while *PRINT-READABLY* is true,
+  as it is on every thread bordeaux-threads' second API makes;
 - the calls on the stack of an error (CAPTURE-STACK): their arguments are cut, and
-  there are none when one still exhausts the stack.  They are printed in KEYWORD,
-  so that each name has its package whatever package the test made current
-  (%RESOLVE-PRINTED-SYMBOL).
+  there are none when one still exhausts the stack.  They are printed in KEYWORD
+  and by the standard readtable, so that each name has its package and its case
+  whatever the test made current (%RESOLVE-PRINTED-SYMBOL).
 
 The text of a value is otherwise Rove's own, since a test may read it.  The report
 uses only the calls' names, and prints the values itself.  Rove also records the
 assertions of a thread a test starts, through the function THREAD-CONTEXT-FUNCTION
 makes for it; that function takes this run along, so they are bounded too, and
 those of any other thread are not.  All four are Rove's internals: a Rove without
-them is run as it is."
-  (let ((run (list :run)))
+them is run as it is.
+
+Catching an exhausted stack is a last resort on a thread a test starts: SBCL can
+end the process when a later thread reuses that stack and exhausts it again."
+  (let ((run (list :run))
+        (readtable (copy-readtable nil)))
     (flet ((hook (name package function thunk)
              (%call-with-framework-hook (uiop:find-symbol* name package nil) function thunk
                                         :applies-p (lambda () (eq run *bounded-rove-run*))))
@@ -208,11 +214,13 @@ them is run as it is."
                  (handler-case (funcall next value)
                    (storage-condition () (%printed value)))))
            (diff (next form values)
-             (handler-case (funcall next form values)
-               (error () nil)
-               (storage-condition () nil)))
+             (let ((*print-readably* nil))
+               (handler-case (funcall next form values)
+                 (error () nil)
+                 (storage-condition () nil))))
            (stack (next)
              (let ((*package* (find-package '#:keyword))
+                   (*readtable* readtable)
                    (*print-level* 8)
                    (*print-length* 50))
                (handler-case (funcall next)

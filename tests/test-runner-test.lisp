@@ -3573,6 +3573,11 @@ in ASDF and as left by a root change --, their packages and the directory."
 (declaim (optimize (debug 2)))
 (defun runs-a-program () (list (sb-ext:run-program \"/nonexistent/program\" nil)))
 (defun reset (x) (list (error \"reset ~A\" x)))
+(defun |mixedFn| (x) (list (error \"mixed ~A\" x)))
+(deftest binds-the-readtable
+  (let ((*readtable* (copy-readtable nil)))
+    (setf (readtable-case *readtable*) :invert)
+    (|mixedFn| 1)))
 (deftest binds-the-package
   (let ((*package* (find-package '#:cl-user))) (runs-a-program)))
 (deftest :clmcp-keyword-test
@@ -3589,12 +3594,17 @@ in ASDF and as left by a root change --, their packages and the directory."
        (let ((frame (frame-of
                      :test "clmcp-frame-package/tests/a::binds-the-package")))
          (ok (eql 0 (search "RUNS-A-PROGRAM" frame)) (format nil "in ~A" frame)))
+       (let ((frame (frame-of
+                     :test "clmcp-frame-package/tests/a::binds-the-readtable")))
+         (ok (eql 0 (search "|mixedFn|" frame)) (format nil "in ~A" frame)))
        (let ((frame (frame-of :test ":clmcp-keyword-test")))
          (ok (search "CLMCP-FRAME-PACKAGE/TESTS/A::RESET" frame) (format nil "in ~A" frame)))))))
 
 (deftest run-tests-reports-an-error-whose-frames-cannot-be-printed
   ;; An argument whose PRINT-OBJECT prints the next one with FORMAT ~S adds no
-  ;; level, so no *PRINT-LEVEL* bounds it while Rove prints the frames.
+  ;; level, so no *PRINT-LEVEL* bounds it while Rove prints the frames.  Run as the
+  ;; worker runs it: on a plain thread, SBCL would keep the exhausted stack for a
+  ;; later thread of this suite to die on.
   (%call-with-inferred-test-fixture
    "clmcp-frame-chain" "rove"
    "(defpackage #:clmcp-frame-chain/tests/a (:use #:cl #:rove))
@@ -3611,8 +3621,8 @@ in ASDF and as left by a root change --, their packages and the directory."
 "
    (lambda (dir)
      (declare (ignore dir))
-     (let ((result (%within-seconds
-                    60 (lambda () (run-tests "clmcp-frame-chain/tests/a")))))
+     (let ((result (cl-mcp/src/test-runner-core:call-with-test-run-deadline
+                    (lambda () (run-tests "clmcp-frame-chain/tests/a")) 60)))
        (ok (hash-table-p result) (format nil "the run reports: ~A" result))
        (when (hash-table-p result)
          (ok (eql 1 (gethash "passed" result)))
@@ -3657,6 +3667,21 @@ in ASDF and as left by a root change --, their packages and the directory."
                            (some (lambda (value) (search text value))
                                  (gethash "values" failure)))
                       (format nil "~A keeps its comparison and values" test))))))))
+
+(deftest a-run-diffs-deep-values-while-printing-readably
+  ;; bordeaux-threads' second API binds *PRINT-READABLY* to T on each thread it
+  ;; makes.  *PRINT-LEVEL* counts for nothing then, and Rove's diff of two deep
+  ;; values exhausted the stack; the second such thread ended the process.
+  (let ((diff (uiop:find-symbol* '#:maybe-value-diff '#:rove/core/diff nil))
+        (deep (let ((value :bottom))
+                (dotimes (i 100000 value) (setf value (list value))))))
+    (if (null diff)
+        (rove:skip "this Rove makes no diff")
+        (let ((text (cl-mcp/src/test-runner/rove::%call-with-bounded-rove-captures
+                     (lambda ()
+                       (let ((*print-readably* t))
+                         (funcall diff '(equal a b) (list deep :flat)))))))
+          (ok (stringp text) "a diff is made, so the stack was not exhausted")))))
 
 (deftest rove-file-keys-move-from-the-worker-cache-to-the-source
   ;; Rove keys a test file's package by the FASL that was loading, turned back
