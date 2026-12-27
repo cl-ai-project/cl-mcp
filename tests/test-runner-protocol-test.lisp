@@ -42,6 +42,22 @@
     (ok (eq original (symbol-function '%hook-target)))
     (ok (eq :after (%hook-target :after)))))
 
+(defvar *hooked* nil
+  "True on a thread whose calls the test below wants hooked.")
+
+(deftest framework-hook-can-follow-a-run-to-other-threads
+  (flet ((on-a-thread (hooked)
+           (sb-thread:join-thread
+            (sb-thread:make-thread
+             (lambda () (let ((*hooked* hooked)) (%hook-target :there)))))))
+    (ok (equal '(:here (:wrapped :there) :there)
+               (%call-with-framework-hook
+                '%hook-target
+                (lambda (next value) (list :wrapped (funcall next value)))
+                (lambda () (list (%hook-target :here) (on-a-thread t) (on-a-thread nil)))
+                :applies-p (lambda () *hooked*)))
+        "APPLIES-P decides on the calling thread, the run's own included")))
+
 (deftest backends-are-listed-in-reload-order
   (ok (equal '(:rove :fiveam :prove :asdf) *test-backends*)
       "the reload calls the backends' hooks in this order"))

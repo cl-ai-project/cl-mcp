@@ -65,14 +65,21 @@ is not Rove's."
                      (string= entry name)))
                names))))
 
-(defun %resolve-printed-symbol (token home)
-  "Return the symbol TOKEN, the text of one, names, or an uninterned symbol of that
-name when this image has none: nothing is interned.  Rove prints a frame in the
-package of the suite it runs, HOME, so a TOKEN without a package prefix is HOME's,
-and a prefix may be a local nickname of HOME's."
+(defstruct %printed-token
+  "Part of a printed frame that names no symbol of this image.  Prints as it was."
+  ;; TEXT: the characters it was printed as, a string.
+  (text "" :type string))
+
+(defmethod print-object ((token %printed-token) stream)
+  (write-string (%printed-token-text token) stream))
+
+(defun %resolve-printed-symbol (token)
+  "Return the symbol TOKEN names, or a %PRINTED-TOKEN when it names none this image
+has: nothing is interned.  A run has Rove print its frames in KEYWORD
+(%CALL-WITH-BOUNDED-ROVE-CAPTURES), so a symbol's TOKEN has its package's own name
+as a prefix, and one without a prefix is a number, a character or the like."
   (let ((out (make-string-output-stream))
-        (*package* home)
-        (package home)
+        (package nil)
         (prefixed nil)
         (quoted nil)
         (index 0))
@@ -84,7 +91,8 @@ and a prefix may be a local nickname of HOME's."
                      ((char= char #\|) (setf quoted (not quoted)))
                      (quoted (write-char char out))
                      ((char= char #\:)
-                      (let ((prefix (get-output-stream-string out)))
+                      (let ((prefix (get-output-stream-string out))
+                            (*package* (find-package '#:keyword)))
                         (unless prefixed
                           (setf prefixed t
                                 package (find-package (if (string= prefix "")
@@ -92,20 +100,18 @@ and a prefix may be a local nickname of HOME's."
                                                           prefix))))))
                      (t (write-char (char-upcase char) out))))
              (incf index))
-    (let ((name (get-output-stream-string out)))
-      (multiple-value-bind (symbol status) (and package (find-symbol name package))
-        (if status symbol (make-symbol name))))))
+    (multiple-value-bind (symbol status)
+        (and package (find-symbol (get-output-stream-string out) package))
+      (if status symbol (make-%printed-token :text token)))))
 
-(defun %parse-printed-frame (text home)
+(defun %parse-printed-frame (text)
   "Read the function name out of TEXT, a backtrace frame as SBCL prints one: \"2:
 (NAME ARGUMENT ...) [tag]\".  Return the name as dissect's CALL gives it, a symbol
-or a list such as (:METHOD NAME (CLASS)), and the text it was read from; NIL when
-TEXT is no such frame.  Symbols are resolved by %RESOLVE-PRINTED-SYMBOL, with HOME
-passed on.  Not read by READ, which would intern what it met and signal at the
-#<...> of an argument."
+or a list such as (:METHOD NAME (CLASS)); NIL when TEXT is no such frame.  Symbols
+are resolved by %RESOLVE-PRINTED-SYMBOL.  Not read by READ, which would intern what
+it met and signal at the #<...> of an argument."
   (let* ((colon (search ": (" text))
-         (start (if colon (+ colon 3) (length text)))
-         (index start))
+         (index (if colon (+ colon 3) (length text))))
     (labels ((fail () (return-from %parse-printed-frame nil))
              (peek () (if (< index (length text)) (char text index) (fail)))
              (next () (prog1 (peek) (incf index)))
@@ -137,16 +143,8 @@ passed on.  Not read by READ, which would intern what it met and signal at the
                           (case char
                             (#\\ (next))
                             (#\| (setf quoted (not quoted)))))
-                 (%resolve-printed-symbol (subseq text from index) home))))
-      (let ((name (datum)))
-        (values name (string-trim '(#\Space #\Newline) (subseq text start index)))))))
-
-(defun %all-interned-p (name)
-  "True when every symbol in NAME, a frame's function name, has a package."
-  (typecase name
-    (cons (every #'%all-interned-p name))
-    (symbol (or (null name) (symbol-package name)))
-    (t t)))
+                 (%resolve-printed-symbol (subseq text from index)))))
+      (datum))))
 
 (defun %rove-frame-description (frame home)
   "Return what FRAME, one of a Rove assertion's stacks, runs: its function's name
@@ -157,8 +155,8 @@ line, NIL when unknown.  Rove keeps dissect's frame objects, or, on SBCL since
            (ignore-errors
             (let ((*package* home) (*print-pretty* nil)) (%printed call)))))
     (if (stringp frame)
-        (multiple-value-bind (call text) (%parse-printed-frame frame home)
-          (values call (if (%all-interned-p call) (name-text call) text) nil nil))
+        (let ((call (%parse-printed-frame frame)))
+          (values call (name-text call) nil nil))
         (flet ((ask (name)
                  (let ((function (%dissect-function (find-package :dissect) name)))
                    (and function (ignore-errors (funcall function frame))))))

@@ -29,16 +29,20 @@
 (defvar *framework-hook-lock* (sb-thread:make-mutex :name "test framework hooks")
   "Serializes changes to SBCL's encapsulations. Never held while running a test.")
 
-(defun %call-with-framework-hook (name hook thunk)
+(defun %call-with-framework-hook (name hook thunk &key applies-p)
   "Call THUNK with HOOK around calls to NAME on this thread. HOOK receives
 the original function and its arguments. An optional backend may lack NAME.
 SBCL installs wrappers process-wide, so each run gets a distinct tag and
-passes other threads' calls through unchanged, even during overlapping runs."
+passes other threads' calls through unchanged, even during overlapping runs.
+APPLIES-P, a function of no arguments called on the thread that calls NAME,
+decides instead whose calls HOOK is around, for a run that spans threads."
   (if (and name (fboundp name))
-      (let ((thread sb-thread:*current-thread*)
-            (tag (gensym)))
+      (let* ((thread sb-thread:*current-thread*)
+             (applies-p (or applies-p
+                            (lambda () (eq thread sb-thread:*current-thread*))))
+             (tag (gensym)))
         (flet ((dispatch (next &rest args)
-                 (if (eq thread sb-thread:*current-thread*)
+                 (if (funcall applies-p)
                      (apply hook next args)
                      (apply next args))))
           (unwind-protect
