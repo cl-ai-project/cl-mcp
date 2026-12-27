@@ -34,7 +34,12 @@ jobs:
         env:
           LISP: sbcl-bin/2.5.0
         run: |
-          curl -L https://raw.githubusercontent.com/roswell/roswell/master/scripts/install-for-ci.sh | sh
+          # Not `curl | sh`: an error page from GitHub went to sh as the script.  The
+          # script retries its own downloads.
+          curl -fsSL --retry 6 --retry-all-errors --connect-timeout 30 \
+            -o "$RUNNER_TEMP/install-roswell.sh" \
+            https://raw.githubusercontent.com/roswell/roswell/master/scripts/install-for-ci.sh
+          sh "$RUNNER_TEMP/install-roswell.sh"
           echo "$HOME/.roswell/bin" >> "$GITHUB_PATH"
 
       - name: Install Roswell (macOS)
@@ -124,7 +129,10 @@ jobs:
 
       - name: Install Roswell
         run: |
-          curl -L https://raw.githubusercontent.com/roswell/roswell/master/scripts/install-for-ci.sh | sh
+          curl -fsSL --retry 6 --retry-all-errors --connect-timeout 30 \
+            -o "$RUNNER_TEMP/install-roswell.sh" \
+            https://raw.githubusercontent.com/roswell/roswell/master/scripts/install-for-ci.sh
+          sh "$RUNNER_TEMP/install-roswell.sh"
           echo "$HOME/.roswell/bin" >> "$GITHUB_PATH"
 
       - name: Fetch cl-spec at the pinned revision
