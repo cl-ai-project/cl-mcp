@@ -152,6 +152,63 @@ In the full tier, CL_MCP_TEST_COALTON=1 adds the optional Coalton process suites
   (let ((value (uiop:getenv "CL_MCP_TEST_TIER")))
     (if (and value (string-equal value "full")) :full :quick)))
 
+(defparameter *pool-part-suites*
+  '("cl-mcp/tests/pool-test"
+    "cl-mcp/tests/worker-leaked-thread-test"
+    "cl-mcp/tests/pool-ownership-test"
+    "cl-mcp/tests/pool-kill-worker-test"
+    "cl-mcp/tests/pool-startup-latency-test"
+    "cl-mcp/tests/concurrency-test"
+    "cl-mcp/tests/pool-init-config-test")
+  "The suites of a full run's `pool' part, about half of its time (measured
+2026-12-27).  Only the balance between CI's two jobs depends on this list: a
+suite it does not name runs in the `rest' part.")
+
+(defun test-part ()
+  "Return the part of the full tier CL_MCP_TEST_PART asks for.
+
+  :ALL      unset, empty or \"all\": every suite.
+  :POOL     \"pool\": *POOL-PART-SUITES*.
+  :REST     \"rest\": every other suite.
+  :COALTON  \"coalton\": the suites with tests that need Coalton.
+
+Any other value is an error, so that a misspelt part cannot pass for a run."
+  (let ((value (uiop:getenv "CL_MCP_TEST_PART")))
+    (cond ((or (null value) (string= value "") (string-equal value "all")) :all)
+          ((string-equal value "pool") :pool)
+          ((string-equal value "rest") :rest)
+          ((string-equal value "coalton") :coalton)
+          (t (error "CL_MCP_TEST_PART must be pool, rest, coalton or all, not ~S." value)))))
+
+(defun suites-of-part (part suites)
+  "Return the members of SUITES that PART, a value of TEST-PART, runs.
+:POOL and :REST divide SUITES between them, whatever it holds."
+  ;; A suite renamed without its name here would leave its part unnoticed.
+  (let ((unknown (set-difference (cons "cl-mcp/tests/project-scaffold-test" *pool-part-suites*)
+                                 suites :test #'string=)))
+    (when unknown
+      (error "The parts of the full tier name suites it does not have: ~{~A~^, ~}" unknown)))
+  (flet ((poolp (suite)
+           (member suite *pool-part-suites* :test #'string=))
+         ;; PROJECT-SCAFFOLD-TEST builds and runs the Coalton projects it
+         ;; generates only while CL_MCP_TEST_COALTON is 1.
+         (coaltonp (suite)
+           (or (uiop:string-prefix-p "cl-mcp/tests/coalton-" suite)
+               (string= suite "cl-mcp/tests/project-scaffold-test"))))
+    (ecase part
+      (:all suites)
+      (:pool (remove-if-not #'poolp suites))
+      (:rest (remove-if #'poolp suites))
+      (:coalton (remove-if-not #'coaltonp suites)))))
+
+(defun check-test-part (tier part)
+  "Signal an error when PART cannot be run in TIER, or without Coalton."
+  (when (and (not (eq part :all)) (not (eq tier :full)))
+    (error "CL_MCP_TEST_PART divides the full tier: set CL_MCP_TEST_TIER=full too."))
+  (when (and (eq part :coalton)
+             (not (equal (uiop:getenv "CL_MCP_TEST_COALTON") "1")))
+    (error "CL_MCP_TEST_PART=coalton needs CL_MCP_TEST_COALTON=1.")))
+
 (defmethod asdf:perform :after ((op asdf:test-op) (system (eql (asdf:find-system :cl-mcp/tests))))
   (let ((quick (remove-if-not
                 (lambda (dep)
@@ -159,7 +216,10 @@ In the full tier, CL_MCP_TEST_COALTON=1 adds the optional Coalton process suites
                        (uiop:string-prefix-p "cl-mcp/tests/" dep)))
                 (asdf:system-depends-on system)))
         (missing (remove-if (lambda (suite) (asdf:find-system suite nil))
-                            *process-tier-suites*)))
+                            *process-tier-suites*))
+        (tier (test-tier))
+        (part (test-part)))
+    (check-test-part tier part)
     ;; A renamed or removed suite would otherwise drop out of the full tier
     ;; without a word.
     (when missing
@@ -168,10 +228,14 @@ In the full tier, CL_MCP_TEST_COALTON=1 adds the optional Coalton process suites
     ;; is caught by a quick run too.
     (dolist (suite *process-tier-suites*)
       (asdf:load-system suite))
-    (let* ((tier (test-tier))
-           (passed
+    (let ((passed
              (if (eq tier :full)
-                 (rove:run (append quick (%full-process-tier-suites)))
+                 (let* ((all (append quick (%full-process-tier-suites)))
+                        (suites (suites-of-part part all)))
+                   ;; Not on *STANDARD-OUTPUT*, for the reason given below.
+                   (format *error-output* "~&;; Full tier, part ~(~A~): ~D of ~D suites.~%"
+                           part (length suites) (length all))
+                   (rove:run suites))
                  ;; Keep both notices on *ERROR-OUTPUT*: the rove command
                  ;; discards *STANDARD-OUTPUT* while tests run.
                  (flet ((notice ()

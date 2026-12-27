@@ -14,13 +14,20 @@ jobs:
       matrix:
         include:
           # macOS temporarily disabled due to SBCL memory corruption on GH runner images
-          - { job: 'test (ubuntu-latest)', os: ubuntu-latest, coalton: '0' }
-          - { job: 'coalton (ubuntu-latest)', os: ubuntu-latest, coalton: '1' }
-          # The other jobs take the newest Quicklisp dist.  This one holds an older
+          #
+          # A full run takes about 13 minutes, so two jobs share it: `pool` runs the
+          # suites tests.lisp names for it and `rest` every other one.
+          - { job: 'test (ubuntu-latest, pool)', os: ubuntu-latest, coalton: '0', part: pool }
+          - { job: 'test (ubuntu-latest, rest)', os: ubuntu-latest, coalton: '0', part: rest }
+          # On a pull request, only the suites with tests that need Coalton.  On main,
+          # every suite, with Coalton present.
+          - { job: 'coalton (ubuntu-latest)', os: ubuntu-latest, coalton: '1', part: coalton }
+          # The jobs above take the newest Quicklisp dist.  These two hold an older
           # one, whose Rove and yason differ in what cl-mcp reads of them: Rove kept
           # an error's frames as dissect's objects, and yason wrote a lone surrogate
           # as itself.
-          - { job: 'test (older libraries)', os: ubuntu-latest, coalton: '0', dist: '2024-10-12' }
+          - { job: 'test (older libraries, pool)', os: ubuntu-latest, coalton: '0', part: pool, dist: '2024-10-12' }
+          - { job: 'test (older libraries, rest)', os: ubuntu-latest, coalton: '0', part: rest, dist: '2024-10-12' }
     runs-on: ${{ matrix.os }}
     env:
       CL_MCP_TEST_COALTON: ${{ matrix.coalton }}
@@ -101,11 +108,12 @@ jobs:
         # (*process-tier-suites* in tests.lisp).
         env:
           CL_MCP_TEST_TIER: full
+          CL_MCP_TEST_PART: ${{ matrix.part == 'coalton' && github.event_name == 'push' && 'all' || matrix.part }}
         run: |
           rove cl-mcp.asd
 
       - name: Check coverage counters from an empty cache
-        if: matrix.coalton == '0' && !matrix.dist
+        if: matrix.part == 'pool' && !matrix.dist
         env:
           XDG_CACHE_HOME: ${{ runner.temp }}/cl-mcp-coverage-cache
         run: timeout 480 ./scripts/coverage.ros --smoke
