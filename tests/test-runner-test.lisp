@@ -438,6 +438,41 @@
                         '("LENGTH" "RUN-SYSTEM" "LOAD" "ROVE" "ASDF")))
             frame)))))
 
+(deftest rove-frames-kept-as-text-name-the-tests-own-code
+  ;; Since 2026-12 Rove keeps an error's frames on SBCL as printed calls, not as
+  ;; dissect's objects.  Given as text here, so this runs on every Rove.
+  (let ((here (find-package '#:cl-mcp/tests/test-runner-test)))
+    (flet ((frame-of (&rest stacks)
+             (cl-mcp/src/test-runner/rove-report::%rove-first-user-frame stacks here)))
+      (testing "the first frame of the test's code is named, without its arguments"
+        (ok (equal "ALEXANDRIA:FLATTEN"
+                   (frame-of "0: (ERROR \"boom\")"
+                             "1: (SB-KERNEL:INTERNAL-ERROR #<unknown> 3)"
+                             "2: (ALEXANDRIA:FLATTEN \"a (b) c\" #<FUNCTION (LAMBDA (X)) {10}>)"
+                             "3: (ALEXANDRIA:CURRY 1)"))))
+      (testing "a method and a local function are told by the name they belong to"
+        (ok (equal "(:METHOD ALEXANDRIA:FLATTEN (INTEGER))"
+                   (frame-of "0: ((:METHOD ALEXANDRIA:FLATTEN (INTEGER)) 3) [fast-method]")))
+        (ok (equal "ALEXANDRIA:CURRY"
+                   (frame-of "0: ((LABELS SB-IMPL::WALK :IN SB-IMPL::%MAP) 1)"
+                             "1: (ALEXANDRIA:CURRY 1)"))))
+      (testing "a name without a prefix is read in the package it was printed in"
+        (let ((*package* (find-package '#:alexandria)))
+          (ok (equal "ALEXANDRIA:FLATTEN" (frame-of "0: (LENGTH 3)" "1: (FLATTEN 3)")))))
+      (testing "Rove's own frame ends the walk"
+        (ok (null (frame-of "0: (LENGTH 3)" "1: (ROVE:RUN :X)" "2: (ALEXANDRIA:CURRY 1)"))))
+      (testing "a name this image cannot resolve is shown as printed, and not interned"
+        (ok (equal "ZZQQ-NO-SUCH-NAME" (frame-of "0: (ZZQQ-NO-SUCH-NAME 1)")))
+        (ok (null (find-symbol "ZZQQ-NO-SUCH-NAME" here)))
+        (ok (equal "(LAMBDA (ZZQQ-X &OPTIONAL (ZZQQ-Y #\\()) :IN \"/tmp/a (b.lisp\")"
+                   (frame-of
+                    "0: ((LAMBDA (ZZQQ-X &OPTIONAL (ZZQQ-Y #\\()) :IN \"/tmp/a (b.lisp\") 3)"))))
+      (testing "text that is no printed call is passed over"
+        (ok (equal "ALEXANDRIA:CURRY"
+                   (frame-of "" "garbage" "0: (" "1: ((LAMBDA (X" "2: (#<broken> 1)"
+                             "3: (\"foreign function: call_into_c\")" "4: ()"
+                             "5: (ALEXANDRIA:CURRY 1)")))))))
+
 (deftest run-tests-handles-undefined-function
   (testing "run-tests captures undefined function errors"
     (let ((result (run-tests "cl-mcp/tests/test-runner-test-undefined")))

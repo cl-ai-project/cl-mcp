@@ -17,7 +17,8 @@
   (:import-from #:cl-mcp/src/utils/bounded-stream
                 #:bounded-output-string)
   (:import-from #:cl-mcp/src/test-runner/printing
-                #:%internal-function)
+                #:%internal-function
+                #:%printed)
   (:import-from #:cl-mcp/src/test-runner/detection
                 #:%transitive-dependency-names)
   (:import-from #:cl-mcp/src/test-runner/result
@@ -30,6 +31,7 @@
                 #:make-test-result
                 #:test-resolution-error)
   (:import-from #:cl-mcp/src/test-runner/protocol
+                #:%call-with-framework-hook
                 #:%selected-test-symbols
                 #:backend-forget-after-asd-reload
                 #:backend-discover-tests
@@ -171,6 +173,22 @@ package, deleted afterwards, rather than into CL-USER."
     (uiop:symbol-call :rove/reporter/registry :add-reporter :none
                       (find-symbol "NONE-REPORTER" "ROVE/REPORTER/NONE"))))
 
+(defun %call-with-bounded-rove-captures (thunk)
+  "Call THUNK, a Rove run, with the text Rove makes of a failing value bounded.
+Since 2026-12 Rove prints each argument of a failing assertion at once
+(CAPTURE-VALUE), with no level and catching only ERROR: a value nested past the
+stack ended the run without a report.  A two-argument comparison is printed once
+more for a diff (MAYBE-VALUE-DIFF), where a PRINT-OBJECT method that signals took
+the place of the failure.  The report uses neither text -- it prints the values
+itself -- so the first is printed by %PRINTED and the second is left out.  Both
+are Rove's internals: a Rove without them is run as it is."
+  (flet ((hook (name package function thunk)
+           (%call-with-framework-hook (uiop:find-symbol* name package nil) function thunk)))
+    (hook '#:capture-value '#:rove/core/stats
+          (lambda (next value) (declare (ignore next)) (%printed value))
+          (lambda ()
+            (hook '#:maybe-value-diff '#:rove/core/diff (constantly nil) thunk)))))
+
 (defmacro %with-rove-output ((report-stream-symbol stdout stderr debug) &body body)
   "Capture test output and suppress the Rove reporter while running BODY.
 Run Rove with :STYLE :NONE inside it as well: a reporter writing to a broadcast
@@ -178,7 +196,8 @@ stream still builds its whole failure summary, printing every failing value
 under the worker's printer settings, and that discarded text alone ran a run out
 of stack on a deeply nested value and lost the whole report to a value whose
 PRINT-OBJECT signalled (#418).  The none reporter's SUMMARIZE prints nothing; the
-report is built from the results by %PRINTED."
+report is built from the results by %PRINTED.  %CALL-WITH-BOUNDED-ROVE-CAPTURES
+keeps Rove from printing a failing value itself as the assertion fails."
   `(let ((*standard-output* ,stdout)
          (*error-output* ,stderr)
          (*test-debug-output* ,debug))
@@ -190,7 +209,7 @@ report is built from the results by %PRINTED."
                               (find-symbol "*ROVE-ERROR-OUTPUT*" :rove/core/suite)))
          (list (make-broadcast-stream) nil nil)
        (%ensure-rove-none-reporter)
-       ,@body)))
+       (%call-with-bounded-rove-captures (lambda () ,@body)))))
 
 (defun run-rove-selected-tests (test-symbols &optional packages)
   "Run Rove TEST-SYMBOLS from PACKAGES and return structured results.
