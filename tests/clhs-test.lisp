@@ -433,6 +433,39 @@ installed (e.g. minimal CI Quicklisp dists)."
   (with-local-hyperspec
     (ok (search "22.3" (%lookup-error "~Q")))))
 
+(deftest clhs-lookup-format-page-opens-with-the-directive-table
+  (with-local-hyperspec
+    (let* ((text (%text (clhs-lookup "format")))
+           (page (search "Function FORMAT" text)))
+      (dolist (row '("~{ 22.3.7.4 Iteration" "~^ 22.3.9.2 Escape Upward"
+                     "~A 22.3.4.1 Aesthetic" "~Newline 22.3.9.3 Ignored Newline"
+                     "~:> 22.3.5.2 Logical Block"))
+        (let ((at (search row text)))
+          (ok (and at page (< at page)) row)))
+      (ok page "the page itself follows"))))
+
+(deftest clhs-lookup-format-table-rows-can-be-looked-up
+  ;; Each row's directive, used as a query, must give the section the row names.
+  (with-local-hyperspec
+    (let ((rows 0))
+      (cl-ppcre:do-register-groups (directive section)
+          ("(?m)^(~\\S+) (22\\.3\\.\\d+\\.\\d+) \\S" (%text (clhs-lookup "format")))
+        (incf rows)
+        (unless (member directive '("~Newline" "~:>") :test #'string=)
+          (ok (equal section (gethash "section" (clhs-lookup directive
+                                                             :include-content nil)))
+              directive)))
+      (ok (= rows (1+ (length cl-mcp/src/clhs::*format-directive-sections*)))
+          "every directive has a row, and ~:> has its own"))))
+
+(deftest clhs-lookup-directive-table-is-only-on-the-format-page
+  (with-local-hyperspec
+    (ok (search "~{ 22.3.7.4" (%text (clhs-lookup "cl:format" :brief t)))
+        "a brief lookup has it too")
+    (ok (not (search "~{ 22.3.7.4" (%text (clhs-lookup "format" :offset 100))))
+        "reading on does not repeat it")
+    (ok (not (search "~{ 22.3.7.4" (%text (clhs-lookup "formatter")))))))
+
 ;;; ---------------------------------------------------------------------------
 ;;; Suggestions
 ;;; ---------------------------------------------------------------------------

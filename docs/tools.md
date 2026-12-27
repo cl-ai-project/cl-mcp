@@ -2190,6 +2190,10 @@ Output:
   the offsets of later parts, such as `Examples`
 - `next_offset`: that offset, present only when text is left
 
+The text for `format` opens with a table of the FORMAT directives, one row each with the section
+that describes it (`~{ 22.3.7.4 Iteration`), because the page itself names only section 22.3. A
+lookup with `offset` leaves the table out.
+
 Errors: a query that names nothing is `No HyperSpec entry found for '…'`, followed by similar
 names and by sections whose titles hold the same words; a section missing from the local
 HyperSpec is `Section X not found in local HyperSpec index`, followed by the nearest existing

@@ -437,6 +437,22 @@ Keywords that also name a standard symbol with a page (COUNT, WHEN) find that pa
         "22.3.5.2"                      ; ~:> makes it a logical block
         (cdr (assoc (char name 0) *format-directive-sections* :test #'char-equal)))))
 
+(defun %format-directive-table ()
+  "Return the table of FORMAT directives that opens FORMAT's own page.
+That page refers to section 22.3 as a whole and names no directive's section."
+  (flet ((row (directive section)
+           ;; A title reads 'Tilde Left-Brace: Iteration'; the directive says the first half.
+           (format nil "~A ~A~@[ ~A~]" directive section
+                   (let ((title (cdr (assoc section (%section-titles) :test #'string=))))
+                     (and title (cl-ppcre:regex-replace "^Tilde [^:]+: " title ""))))))
+    (format nil "[FORMAT directives and the sections that describe them. ~
+                 Look one up with query='~~{' or query='22.3.7.4'.~{~%~A~}]"
+            (loop for (name . section) in *format-directive-sections*
+                  collect (row (if (char= name #\Newline) "~Newline" (format nil "~~~C" name))
+                               section)
+                  when (char= name #\>)
+                    collect (row "~:>" "22.3.5.2")))))
+
 (defun %edit-distance (a b)
   "Return the number of single-character edits that turn A into B."
   (let ((row (loop for j from 0 to (length b) collect j)))
@@ -509,7 +525,7 @@ Keywords that also name a standard symbol with a page (COUNT, WHEN) find that pa
 (defun %lookup-name (name kind &key include-content brief offset)
   "Return the HyperSpec fields of NAME, a symbol map name.
 KIND selects one of several entries; without it the preferred one is shown,
-with a note naming the others."
+with a note naming the others.  FORMAT's page opens with a table of directives."
   (let* ((entries (%name-entries name))
          (entry (if kind (assoc kind entries :test #'string=) (first entries)))
          (relative (if entry (cdr entry) (%symbol-relative-path name)))
@@ -530,10 +546,13 @@ with a note naming the others."
                       :start (if (equal (car entry) "Glossary Entry")
                                  (%glossary-term-start path name)
                                  0)
-                      :note (when (and entry (null kind) (null offset))
-                              (format nil "[~A has several entries. This is the ~A; ~
-                                           for the others use ~{query='~A'~^, ~}.]"
-                                      name (car entry) others))))
+                      :note (cond
+                              (offset nil)
+                              ((and entry (null kind))
+                               (format nil "[~A has several entries. This is the ~A; ~
+                                            for the others use ~{query='~A'~^, ~}.]"
+                                       name (car entry) others))
+                              ((string= name "FORMAT") (%format-directive-table)))))
     result))
 
 (defun %glossary-term-start (path name)
@@ -590,7 +609,8 @@ Use this tool when you need:
 - Following cross-references like 'See Section 22.3'
 
 A name with several entries (LIST, SETF, ERROR) returns the operator's page and
-names the queries for the others.  A query that is not found is answered with
+names the queries for the others.  'format' opens with a table of its directives
+and their sections.  A query that is not found is answered with
 similar names and sections.
 
 The page text comes from the local HyperSpec, at most 8000 characters a call.
