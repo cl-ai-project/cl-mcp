@@ -5,6 +5,7 @@
 (defpackage #:cl-mcp/src/test-runner/printing
   (:use #:cl)
   (:export #:%internal-function
+           #:%nested-past-limit-p
            #:%printed
            #:%render-framework-report
            #:%source-text))
@@ -254,6 +255,13 @@ towards *FAILURE-PRINT-WALK-LIMIT*, an array's included."
                             (dolist (child children)
                               (push (list :enter child (1+ depth)) stack))))))))
     (values deepest cyclic unsure)))
+
+(defun %nested-past-limit-p (object)
+  "True when OBJECT nests to *FAILURE-PRINT-MAX-DEPTH* or deeper, where %PRINTED
+cuts it.  False too when the walk stopped before it could tell (%NESTING)."
+  (>= (handler-case (values (%nesting object))
+        (error () 0))
+      *failure-print-max-depth*))
 
 (defun %printed (object &key (escape t))
   "Return OBJECT printed for a failure report, with ESCAPE as PRIN1 (true) or

@@ -67,10 +67,12 @@ is not Rove's."
 
 (defun %resolve-printed-symbol (token home)
   "Return the symbol TOKEN, the text of one, names, or an uninterned symbol of that
-name when this image has none: nothing is interned.  A TOKEN without a package
-prefix is looked up in *PACKAGE*, where Rove printed it, and then in HOME."
+name when this image has none: nothing is interned.  Rove prints a frame in the
+package of the suite it runs, HOME, so a TOKEN without a package prefix is HOME's,
+and a prefix may be a local nickname of HOME's."
   (let ((out (make-string-output-stream))
-        (package nil)
+        (*package* home)
+        (package home)
         (prefixed nil)
         (quoted nil)
         (index 0))
@@ -91,11 +93,8 @@ prefix is looked up in *PACKAGE*, where Rove printed it, and then in HOME."
                      (t (write-char (char-upcase char) out))))
              (incf index))
     (let ((name (get-output-stream-string out)))
-      (dolist (candidate (if prefixed (list package) (list *package* home))
-                         (make-symbol name))
-        (when candidate
-          (multiple-value-bind (symbol status) (find-symbol name candidate)
-            (when status (return symbol))))))))
+      (multiple-value-bind (symbol status) (and package (find-symbol name package))
+        (if status symbol (make-symbol name))))))
 
 (defun %parse-printed-frame (text home)
   "Read the function name out of TEXT, a backtrace frame as SBCL prints one: \"2:

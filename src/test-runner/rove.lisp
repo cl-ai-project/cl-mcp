@@ -18,6 +18,7 @@
                 #:bounded-output-string)
   (:import-from #:cl-mcp/src/test-runner/printing
                 #:%internal-function
+                #:%nested-past-limit-p
                 #:%printed)
   (:import-from #:cl-mcp/src/test-runner/detection
                 #:%transitive-dependency-names)
@@ -174,20 +175,39 @@ package, deleted afterwards, rather than into CL-USER."
                       (find-symbol "NONE-REPORTER" "ROVE/REPORTER/NONE"))))
 
 (defun %call-with-bounded-rove-captures (thunk)
-  "Call THUNK, a Rove run, with the text Rove makes of a failing value bounded.
-Since 2026-12 Rove prints each argument of a failing assertion at once
-(CAPTURE-VALUE), with no level and catching only ERROR: a value nested past the
-stack ended the run without a report.  A two-argument comparison is printed once
-more for a diff (MAYBE-VALUE-DIFF), where a PRINT-OBJECT method that signals took
-the place of the failure.  The report uses neither text -- it prints the values
-itself -- so the first is printed by %PRINTED and the second is left out.  Both
-are Rove's internals: a Rove without them is run as it is."
+  "Call THUNK, a Rove run, with the text Rove makes as an assertion fails bounded.
+Since 2026-12 Rove prints three things at once, with no level or catching only
+ERROR, and a value nested past the stack ended the run without a report:
+
+- each argument of the assertion (CAPTURE-VALUE): one that deep is printed by
+  %PRINTED instead;
+- both sides of a comparison, for a diff (MAYBE-VALUE-DIFF): where a side does not
+  print, no diff is made, and the failure stays the assertion's own;
+- the calls on the stack of an error (CAPTURE-STACK): their arguments are cut.
+
+Any other text is Rove's own, since a test may read it.  The report uses only the
+calls' names, and prints the values itself.  All three are Rove's internals: a
+Rove without them is run as it is.  Only this thread's calls are bounded, not
+those of an assertion on a thread the test starts."
   (flet ((hook (name package function thunk)
-           (%call-with-framework-hook (uiop:find-symbol* name package nil) function thunk)))
-    (hook '#:capture-value '#:rove/core/stats
-          (lambda (next value) (declare (ignore next)) (%printed value))
+           (%call-with-framework-hook (uiop:find-symbol* name package nil) function thunk))
+         (capture (next value)
+           (if (%nested-past-limit-p value)
+               (%printed value)
+               (handler-case (funcall next value)
+                 (storage-condition () (%printed value)))))
+         (diff (next form values)
+           (handler-case (funcall next form values)
+             (error () nil)
+             (storage-condition () nil)))
+         (stack (next)
+           (let ((*print-level* 8) (*print-length* 50))
+             (funcall next))))
+    (hook '#:capture-value '#:rove/core/stats #'capture
           (lambda ()
-            (hook '#:maybe-value-diff '#:rove/core/diff (constantly nil) thunk)))))
+            (hook '#:maybe-value-diff '#:rove/core/diff #'diff
+                  (lambda ()
+                    (hook '#:capture-stack '#:rove/core/backtrace #'stack thunk)))))))
 
 (defmacro %with-rove-output ((report-stream-symbol stdout stderr debug) &body body)
   "Capture test output and suppress the Rove reporter while running BODY.

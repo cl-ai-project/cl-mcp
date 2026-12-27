@@ -9,6 +9,7 @@
                 #:sanitize-error-message
                 #:sanitize-condition-text
                 #:transport-safe-json)
+  (:import-from #:bordeaux-threads)
   (:import-from #:yason))
 
 (in-package #:cl-mcp/tests/utils/sanitize-test)

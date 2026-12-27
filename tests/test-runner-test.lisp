@@ -456,9 +456,11 @@
         (ok (equal "ALEXANDRIA:CURRY"
                    (frame-of "0: ((LABELS SB-IMPL::WALK :IN SB-IMPL::%MAP) 1)"
                              "1: (ALEXANDRIA:CURRY 1)"))))
-      (testing "a name without a prefix is read in the package it was printed in"
+      (testing "a name without a prefix is the test package's, whatever package is current"
+        ;; Rove prints a frame in the suite's package; the report is made in another.
         (let ((*package* (find-package '#:alexandria)))
-          (ok (equal "ALEXANDRIA:FLATTEN" (frame-of "0: (LENGTH 3)" "1: (FLATTEN 3)")))))
+          (ok (equal "%SUMMARY-TEXT" (frame-of "0: (LENGTH 3)" "1: (%SUMMARY-TEXT 3)")))
+          (ok (equal "FLATTEN" (frame-of "0: (FLATTEN 3)")))))
       (testing "Rove's own frame ends the walk"
         (ok (null (frame-of "0: (LENGTH 3)" "1: (ROVE:RUN :X)" "2: (ALEXANDRIA:CURRY 1)"))))
       (testing "a name this image cannot resolve is shown as printed, and not interned"
@@ -3472,6 +3474,76 @@ in ASDF and as left by a root change --, their packages and the directory."
          (when (hash-table-p result)
            (ok (and (eql 1 (gethash "passed" result)) (eql 1 (gethash "failed" result)))
                "a selection counts the passing test as passed")))))))
+
+(deftest run-tests-names-the-frame-of-a-function-cl-user-has-a-namesake-of
+  ;; Rove prints a frame as the suite's package reads it. Read back in CL-USER,
+  ;; which uses SB-EXT and its like, RESET was SBCL's own and passed over.
+  (%call-with-inferred-test-fixture
+   "clmcp-namesake" "rove"
+   "(defpackage #:clmcp-namesake/tests/a (:use #:cl #:rove)
+  (:shadowing-import-from #:clmcp-namesake/tests/app
+                          #:reset #:exit #:delete #:deep-argument))
+(in-package #:clmcp-namesake/tests/a)
+(defun nested (levels)
+  (let ((value (list :bottom))) (dotimes (i levels value) (setf value (list value)))))
+(deftest in-reset (reset 1))
+(deftest in-exit (exit 1))
+(deftest in-delete (delete 1))
+(deftest below-a-deep-argument (deep-argument (nested 30000)))
+"
+   (lambda (dir)
+     (%write-fixture-file
+      dir "tests/app.lisp"
+      "(defpackage #:clmcp-namesake/tests/app (:use #:cl) (:shadow #:delete)
+  (:export #:reset #:exit #:delete #:deep-argument))
+(in-package #:clmcp-namesake/tests/app)
+(declaim (optimize (debug 2)))
+(defun reset (x) (list (error \"reset ~A\" x)))
+(defun exit (x) (list (error \"exit ~A\" x)))
+(defun delete (x) (list (error \"delete ~A\" x)))
+(defun deep-argument (x) (list (error \"deep ~A\" (length x)) x))
+(declaim (optimize (debug 1)))
+")
+     (unwind-protect
+          (let* ((result (%within-seconds
+                          60 (lambda () (run-tests "clmcp-namesake/tests/a"))))
+                 (failures (and (hash-table-p result)
+                                (coerce (gethash "failed_tests" result) 'list))))
+            (ok (hash-table-p result) (format nil "the run reports: ~A" result))
+            (loop for (test name) in '(("IN-RESET" "RESET") ("IN-EXIT" "EXIT")
+                                       ("IN-DELETE" "DELETE")
+                                       ("BELOW-A-DEEP-ARGUMENT" "DEEP-ARGUMENT"))
+                  for failure = (find test failures
+                                      :test #'equal
+                                      :key (lambda (f) (gethash "test_name" f)))
+                  for frame = (and failure (gethash "error_frame" failure))
+                  do (ok (and frame (eql 0 (search name frame)))
+                         (format nil "~A was signalled in ~A" test frame))))
+       (ignore-errors (asdf:clear-system "clmcp-namesake/tests/app"))
+       (ignore-errors (delete-package '#:clmcp-namesake/tests/a))
+       (ignore-errors (delete-package '#:clmcp-namesake/tests/app))))))
+
+(deftest run-tests-leaves-the-text-rove-makes-of-an-ordinary-value
+  ;; A project testing its own Rove reporter reads these; only a value that
+  ;; cannot be printed whole gets other text. A Rove without them passes.
+  (%call-with-inferred-test-fixture
+   "clmcp-rove-text" "rove"
+   "(defpackage #:clmcp-rove-text/tests/a (:use #:cl #:rove))
+(in-package #:clmcp-rove-text/tests/a)
+(defun text (name package &rest arguments)
+  (let ((function (uiop:find-symbol* name package nil)))
+    (and function (apply function arguments))))
+(deftest reads-roves-text
+  (let ((capture (text '#:capture-value '#:rove/core/stats 'text))
+        (diff (text '#:maybe-value-diff '#:rove/core/diff '(equal x y) '(\"aa\" \"bb\"))))
+    (ok (or (null capture) (string= \"CLMCP-ROVE-TEXT/TESTS/A::TEXT\" capture)))
+    (ok (or (null (find-package '#:rove/core/diff)) (search \"left:\" diff)))))
+"
+   (lambda (dir)
+     (declare (ignore dir))
+     (let ((result (run-tests "clmcp-rove-text/tests/a")))
+       (ok (eql 1 (gethash "passed" result)))
+       (ok (eql 0 (gethash "failed" result)))))))
 
 (deftest rove-file-keys-move-from-the-worker-cache-to-the-source
   ;; Rove keys a test file's package by the FASL that was loading, turned back
