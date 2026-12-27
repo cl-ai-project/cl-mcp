@@ -3041,6 +3041,7 @@ ASDF versions, the Coalton definition path and its Git revision when available.
 ```sh
 set -eu
 export CL_SOURCE_REGISTRY="(:source-registry (:directory \"$PWD/\") :inherit-configuration)"
+unset CL_MCP_TEST_PART
 export CL_MCP_TEST_TIER=full CL_MCP_TEST_COALTON=0
 ros run --load scripts/coalton-preflight.lisp
 ros run -e '(sb-ext:disable-debugger)' -e '(ql:quickload (list "cl-mcp" "fiveam"))' -q
@@ -3056,6 +3057,7 @@ set -eu
 test -n "$COALTON_DIR"
 export CL_MCP_COALTON_COMMIT=70d0788cf237664ab678a8fc5ddc96e0a6ecf2b6
 export CL_SOURCE_REGISTRY="(:source-registry (:directory \"$PWD/\") (:tree \"$COALTON_DIR/\") :inherit-configuration)"
+unset CL_MCP_TEST_PART
 export CL_MCP_TEST_TIER=full CL_MCP_TEST_COALTON=1
 ros run --load scripts/coalton-preflight.lisp
 ros run -e '(sb-ext:disable-debugger)' -e '(ql:quickload (list "cl-mcp" "fiveam"))' -q

@@ -69,6 +69,8 @@ validation:
           - Suites that start workers or servers, or wait for real deadlines,
             belong in *process-tier-suites* in tests.lisp. CI runs the full tier.
           - Check conditional suite selection for Coalton (CL_MCP_TEST_COALTON).
+            A suite with a test behind it is named coalton-* or listed in
+            *coalton-gated-suites* in tests.lisp.
           - Some suites require cl-spec or a fresh process. Check the CI workflow
             and scripts/check-specs.lisp for separate runs.
           - Fixtures and helper systems, including intentional failures invoked

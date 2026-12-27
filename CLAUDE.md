@@ -41,9 +41,10 @@ for the standard full tier, divided between two jobs by `CL_MCP_TEST_PART`: `poo
 `*pool-part-suites*` in `tests.lisp`, `rest` every other suite, so a new suite needs no entry
 there. Unset, the full tier runs whole. The `coalton` job sets `CL_MCP_TEST_COALTON=1` to run
 generated Coalton projects and the optional reader, edit, search and instance-query suites: on a
-pull request only the suites with Coalton tests (`CL_MCP_TEST_PART=coalton`), on `main` every
-suite. All jobs report discovery and toolchain versions. The optional job first loads the pinned dependency
-in isolation. See [Coalton test setup](docs/tools.md#testing-coalton). Those jobs take the newest
+pull request only `coalton-*` and `*coalton-gated-suites*` (`CL_MCP_TEST_PART=coalton`), on
+`main` every suite. Add a suite to that list when it gains a test behind `CL_MCP_TEST_COALTON`.
+All jobs report discovery and toolchain versions. The optional job first loads the pinned
+dependency in isolation. See [Coalton test setup](docs/tools.md#testing-coalton). Those jobs take the newest
 Quicklisp dist; the `test (older libraries, …)` pair runs the full tier on the 2024-10-12 dist, since cl-mcp
 reads internals of Rove and output of yason that differ between releases. CI runs the opt-in
 cl-spec suites in a separate job. A process-tier suite run by name (`run-tests`, or `rove:run` on it)

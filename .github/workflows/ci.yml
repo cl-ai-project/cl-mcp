@@ -16,7 +16,8 @@ jobs:
           # macOS temporarily disabled due to SBCL memory corruption on GH runner images
           #
           # A full run takes about 13 minutes, so two jobs share it: `pool` runs the
-          # suites tests.lisp names for it and `rest` every other one.
+          # suites tests.lisp names for it and `rest` every other one.  A configuration
+          # needs a row for each: either alone tests only a part.
           - { job: 'test (ubuntu-latest, pool)', os: ubuntu-latest, coalton: '0', part: pool }
           - { job: 'test (ubuntu-latest, rest)', os: ubuntu-latest, coalton: '0', part: rest }
           # On a pull request, only the suites with tests that need Coalton.  On main,
@@ -108,7 +109,7 @@ jobs:
         # (*process-tier-suites* in tests.lisp).
         env:
           CL_MCP_TEST_TIER: full
-          CL_MCP_TEST_PART: ${{ matrix.part == 'coalton' && github.event_name == 'push' && 'all' || matrix.part }}
+          CL_MCP_TEST_PART: ${{ matrix.part == 'coalton' && github.event_name != 'pull_request' && 'all' || matrix.part }}
         run: |
           rove cl-mcp.asd
 
