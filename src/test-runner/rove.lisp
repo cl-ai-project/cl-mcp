@@ -17,7 +17,9 @@
   (:import-from #:cl-mcp/src/utils/bounded-stream
                 #:bounded-output-string)
   (:import-from #:cl-mcp/src/test-runner/printing
-                #:%internal-function)
+                #:%internal-function
+                #:%nested-past-limit-p
+                #:%printed)
   (:import-from #:cl-mcp/src/test-runner/detection
                 #:%transitive-dependency-names)
   (:import-from #:cl-mcp/src/test-runner/result
@@ -30,6 +32,7 @@
                 #:make-test-result
                 #:test-resolution-error)
   (:import-from #:cl-mcp/src/test-runner/protocol
+                #:%call-with-framework-hook
                 #:%selected-test-symbols
                 #:backend-forget-after-asd-reload
                 #:backend-discover-tests
@@ -171,6 +174,41 @@ package, deleted afterwards, rather than into CL-USER."
     (uiop:symbol-call :rove/reporter/registry :add-reporter :none
                       (find-symbol "NONE-REPORTER" "ROVE/REPORTER/NONE"))))
 
+(defun %call-with-bounded-rove-captures (thunk)
+  "Call THUNK, a Rove run, with the text Rove makes as an assertion fails bounded.
+Since 2026-12 Rove prints three things at once, with no level or catching only
+ERROR, and a value nested past the stack ended the run without a report:
+
+- each argument of the assertion (CAPTURE-VALUE): one that deep is printed by
+  %PRINTED instead;
+- both sides of a comparison, for a diff (MAYBE-VALUE-DIFF): where a side does not
+  print, no diff is made, and the failure stays the assertion's own;
+- the calls on the stack of an error (CAPTURE-STACK): their arguments are cut.
+
+Any other text is Rove's own, since a test may read it.  The report uses only the
+calls' names, and prints the values itself.  All three are Rove's internals: a
+Rove without them is run as it is.  Only this thread's calls are bounded, not
+those of an assertion on a thread the test starts."
+  (flet ((hook (name package function thunk)
+           (%call-with-framework-hook (uiop:find-symbol* name package nil) function thunk))
+         (capture (next value)
+           (if (%nested-past-limit-p value)
+               (%printed value)
+               (handler-case (funcall next value)
+                 (storage-condition () (%printed value)))))
+         (diff (next form values)
+           (handler-case (funcall next form values)
+             (error () nil)
+             (storage-condition () nil)))
+         (stack (next)
+           (let ((*print-level* 8) (*print-length* 50))
+             (funcall next))))
+    (hook '#:capture-value '#:rove/core/stats #'capture
+          (lambda ()
+            (hook '#:maybe-value-diff '#:rove/core/diff #'diff
+                  (lambda ()
+                    (hook '#:capture-stack '#:rove/core/backtrace #'stack thunk)))))))
+
 (defmacro %with-rove-output ((report-stream-symbol stdout stderr debug) &body body)
   "Capture test output and suppress the Rove reporter while running BODY.
 Run Rove with :STYLE :NONE inside it as well: a reporter writing to a broadcast
@@ -178,7 +216,8 @@ stream still builds its whole failure summary, printing every failing value
 under the worker's printer settings, and that discarded text alone ran a run out
 of stack on a deeply nested value and lost the whole report to a value whose
 PRINT-OBJECT signalled (#418).  The none reporter's SUMMARIZE prints nothing; the
-report is built from the results by %PRINTED."
+report is built from the results by %PRINTED.  %CALL-WITH-BOUNDED-ROVE-CAPTURES
+keeps Rove from printing a failing value itself as the assertion fails."
   `(let ((*standard-output* ,stdout)
          (*error-output* ,stderr)
          (*test-debug-output* ,debug))
@@ -190,7 +229,7 @@ report is built from the results by %PRINTED."
                               (find-symbol "*ROVE-ERROR-OUTPUT*" :rove/core/suite)))
          (list (make-broadcast-stream) nil nil)
        (%ensure-rove-none-reporter)
-       ,@body)))
+       (%call-with-bounded-rove-captures (lambda () ,@body)))))
 
 (defun run-rove-selected-tests (test-symbols &optional packages)
   "Run Rove TEST-SYMBOLS from PACKAGES and return structured results.

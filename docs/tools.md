@@ -2633,7 +2633,8 @@ source paths. Use `report_object_id` for the report before this last reduction.
     package of the name they run, CL's, SBCL's, ASDF's and cl-mcp's passed over, and Rove's
     first one ends the search -- as
     `NAME`, `NAME (file)` or `NAME (file:line)`, the file relative to the project root;
-    the summary prints it as `In:`
+    the summary prints it as `In:`. Since its 2026-12 release Rove records no file for a
+    frame on SBCL, so there it is `NAME` alone
   - `source`: Source location, file and line (**Rove only** — FiveAM records no
     source location for a test, so locate a FiveAM failure by `test_name` and
     `description`)

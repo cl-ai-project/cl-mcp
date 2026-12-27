@@ -16,6 +16,11 @@ jobs:
           # macOS temporarily disabled due to SBCL memory corruption on GH runner images
           - { job: 'test (ubuntu-latest)', os: ubuntu-latest, coalton: '0' }
           - { job: 'coalton (ubuntu-latest)', os: ubuntu-latest, coalton: '1' }
+          # The other jobs take the newest Quicklisp dist.  This one holds an older
+          # one, whose Rove and yason differ in what cl-mcp reads of them: Rove kept
+          # an error's frames as dissect's objects, and yason wrote a lone surrogate
+          # as itself.
+          - { job: 'test (older libraries)', os: ubuntu-latest, coalton: '0', dist: '2024-10-12' }
     runs-on: ${{ matrix.os }}
     env:
       CL_MCP_TEST_COALTON: ${{ matrix.coalton }}
@@ -50,7 +55,17 @@ jobs:
           ros config set dynamic-space-size 4096
           ros config
 
-          ros install rove
+      - name: Hold Quicklisp at an older dist
+        if: matrix.dist
+        env:
+          DIST: ${{ matrix.dist }}
+        run: |
+          ros run -e '(sb-ext:disable-debugger)' \
+            -e '(ql-dist:install-dist (format nil "http://beta.quicklisp.org/dist/quicklisp/~A/distinfo.txt" (uiop:getenv "DIST")) :replace t :prompt nil)' \
+            -e '(assert (equal (uiop:getenv "DIST") (ql-dist:version (ql-dist:dist "quicklisp"))))' -q
+
+      - name: Install Rove
+        run: ros install rove
 
       - name: Select the checkout and optional Coalton revision
         env:
@@ -72,7 +87,8 @@ jobs:
 
       - name: Install test dependencies from this checkout
         run: |
-          ros run -e '(sb-ext:disable-debugger)' -e '(ql:quickload (list "cl-mcp" "fiveam"))' -q
+          ros run -e '(sb-ext:disable-debugger)' -e '(ql:quickload (list "cl-mcp" "fiveam" "rove"))' \
+            -e '(format t "~&~{~A~%~}" (mapcar (function asdf:system-source-directory) (list "rove" "yason")))' -q
 
       - name: Run Tests
         # The full tier: a bare `rove cl-mcp.asd` runs the quick tier, which
@@ -84,7 +100,7 @@ jobs:
           rove cl-mcp.asd
 
       - name: Check coverage counters from an empty cache
-        if: matrix.coalton == '0'
+        if: matrix.coalton == '0' && !matrix.dist
         env:
           XDG_CACHE_HOME: ${{ runner.temp }}/cl-mcp-coverage-cache
         run: timeout 480 ./scripts/coverage.ros --smoke

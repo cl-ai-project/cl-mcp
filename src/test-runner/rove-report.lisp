@@ -65,41 +65,133 @@ is not Rove's."
                      (string= entry name)))
                names))))
 
+(defun %resolve-printed-symbol (token home)
+  "Return the symbol TOKEN, the text of one, names, or an uninterned symbol of that
+name when this image has none: nothing is interned.  Rove prints a frame in the
+package of the suite it runs, HOME, so a TOKEN without a package prefix is HOME's,
+and a prefix may be a local nickname of HOME's."
+  (let ((out (make-string-output-stream))
+        (*package* home)
+        (package home)
+        (prefixed nil)
+        (quoted nil)
+        (index 0))
+    (loop while (< index (length token))
+          do (let ((char (char token index)))
+               (cond ((and (char= char #\\) (< (1+ index) (length token)))
+                      (incf index)
+                      (write-char (char token index) out))
+                     ((char= char #\|) (setf quoted (not quoted)))
+                     (quoted (write-char char out))
+                     ((char= char #\:)
+                      (let ((prefix (get-output-stream-string out)))
+                        (unless prefixed
+                          (setf prefixed t
+                                package (find-package (if (string= prefix "")
+                                                          '#:keyword
+                                                          prefix))))))
+                     (t (write-char (char-upcase char) out))))
+             (incf index))
+    (let ((name (get-output-stream-string out)))
+      (multiple-value-bind (symbol status) (and package (find-symbol name package))
+        (if status symbol (make-symbol name))))))
+
+(defun %parse-printed-frame (text home)
+  "Read the function name out of TEXT, a backtrace frame as SBCL prints one: \"2:
+(NAME ARGUMENT ...) [tag]\".  Return the name as dissect's CALL gives it, a symbol
+or a list such as (:METHOD NAME (CLASS)), and the text it was read from; NIL when
+TEXT is no such frame.  Symbols are resolved by %RESOLVE-PRINTED-SYMBOL, with HOME
+passed on.  Not read by READ, which would intern what it met and signal at the
+#<...> of an argument."
+  (let* ((colon (search ": (" text))
+         (start (if colon (+ colon 3) (length text)))
+         (index start))
+    (labels ((fail () (return-from %parse-printed-frame nil))
+             (peek () (if (< index (length text)) (char text index) (fail)))
+             (next () (prog1 (peek) (incf index)))
+             (blankp (char) (member char '(#\Space #\Tab #\Newline)))
+             (skip-blanks () (loop while (blankp (peek)) do (incf index)))
+             (datum ()
+               (skip-blanks)
+               (case (peek)
+                 (#\( (next)
+                  (loop do (skip-blanks)
+                        until (char= (peek) #\))
+                        collect (datum)
+                        finally (next)))
+                 (#\) (fail))
+                 (#\" (next)
+                  (with-output-to-string (out)
+                    (loop for char = (next)
+                          until (char= char #\")
+                          do (write-char (if (char= char #\\) (next) char) out))))
+                 (t (token))))
+             (token ()
+               ;; #<...> may hold anything, blanks and parentheses included.
+               (when (eql index (search "#<" text :start2 index)) (fail))
+               (let ((from index)
+                     (quoted nil))
+                 (loop for char = (peek)
+                       until (and (not quoted) (or (blankp char) (find char "()\"")))
+                       do (next)
+                          (case char
+                            (#\\ (next))
+                            (#\| (setf quoted (not quoted)))))
+                 (%resolve-printed-symbol (subseq text from index) home))))
+      (let ((name (datum)))
+        (values name (string-trim '(#\Space #\Newline) (subseq text start index)))))))
+
+(defun %all-interned-p (name)
+  "True when every symbol in NAME, a frame's function name, has a package."
+  (typecase name
+    (cons (every #'%all-interned-p name))
+    (symbol (or (null name) (symbol-package name)))
+    (t t)))
+
+(defun %rove-frame-description (frame home)
+  "Return what FRAME, one of a Rove assertion's stacks, runs: its function's name
+as dissect's CALL gives it, that name's text as HOME reads it, and the file and
+line, NIL when unknown.  Rove keeps dissect's frame objects, or, on SBCL since
+2026-12, each frame's printed call, which has no file."
+  (flet ((name-text (call)
+           (ignore-errors
+            (let ((*package* home) (*print-pretty* nil)) (%printed call)))))
+    (if (stringp frame)
+        (multiple-value-bind (call text) (%parse-printed-frame frame home)
+          (values call (if (%all-interned-p call) (name-text call) text) nil nil))
+        (flet ((ask (name)
+                 (let ((function (%dissect-function (find-package :dissect) name)))
+                   (and function (ignore-errors (funcall function frame))))))
+          (let ((call (ask "CALL")))
+            (values call (name-text call) (ask "FILE") (ask "LINE")))))))
+
 (defun %rove-first-user-frame (stacks package)
-  "Return where the error in STACKS, a Rove assertion's dissect frames, was
-signalled: the first frame of the test's own code, as \"NAME\", \"NAME (file)\"
-or \"NAME (file:line)\", printed as PACKAGE reads it.  Frames are told apart by
+  "Return where the error in STACKS, a Rove assertion's frames, was signalled:
+the first frame of the test's own code, as \"NAME\", \"NAME (file)\" or \"NAME
+(file:line)\", printed as PACKAGE reads it.  Frames are told apart by
 the package of the name they run (%FRAME-OWNER-PACKAGE), not by how it prints:
 CL's, SBCL's, dissect's and cl-mcp's are passed over, and the first of Rove's
 ends the walk, since below it is the runner, whose frames say nothing about the
-test.  NIL when no frame of the test's code is above it, or dissect is absent."
-  (let* ((dissect (find-package :dissect))
-         (call-fn (%dissect-function dissect "CALL"))
-         (file-fn (%dissect-function dissect "FILE"))
-         (line-fn (%dissect-function dissect "LINE"))
-         (*package* (if (packagep package) package *package*)))
-    (when call-fn
-      (dolist (frame stacks)
-        (let* ((call (ignore-errors (funcall call-fn frame)))
-               (owner (%frame-owner-package call)))
+test.  NIL when no frame of the test's code is above it, or none can be read
+(%ROVE-FRAME-DESCRIPTION)."
+  (let ((home (if (packagep package) package *package*)))
+    (dolist (frame stacks)
+      (multiple-value-bind (call text file line) (%rove-frame-description frame home)
+        (let ((owner (%frame-owner-package call)))
           (cond ((%package-named-p owner '("ROVE" "ROVE/")) (return nil))
                 ((or (null call)
+                     (null text)
                      (stringp call)
                      (%package-named-p owner '("COMMON-LISP" "SB-" "DISSECT" "CL-MCP"
                                                "CL-MCP/SRC/" "UIOP" "UIOP/" "ASDF"
                                                "ASDF/"))))
                 (t
-                 (let ((text (ignore-errors (let ((*print-pretty* nil))
-                                              (%printed call))))
-                       (file (and file-fn (ignore-errors (funcall file-fn frame))))
-                       (line (and line-fn (ignore-errors (funcall line-fn frame)))))
-                   (when text
-                     (return (format nil "~A~@[ (~A~@[:~D~])~]"
-                                     text
-                                     (and file (or (ignore-errors
-                                                    (normalize-path-for-display file))
-                                                   (ignore-errors (namestring file))))
-                                     line)))))))))))
+                 (return (format nil "~A~@[ (~A~@[:~D~])~]"
+                                 text
+                                 (and file (or (ignore-errors
+                                                (normalize-path-for-display file))
+                                               (ignore-errors (namestring file))))
+                                 line)))))))))
 
 (defun %rove-signalled-p (form reason)
   "Recognize Rove's placeholder for an error escaping the body."
