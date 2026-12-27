@@ -174,6 +174,10 @@ package, deleted afterwards, rather than into CL-USER."
     (uiop:symbol-call :rove/reporter/registry :add-reporter :none
                       (find-symbol "NONE-REPORTER" "ROVE/REPORTER/NONE"))))
 
+(defvar *bounded-rove-run* nil
+  "The run whose assertions this thread makes, any object of its own, or NIL.  A
+thread a test starts gets its parent's (%CALL-WITH-BOUNDED-ROVE-CAPTURES).")
+
 (defun %call-with-bounded-rove-captures (thunk)
   "Call THUNK, a Rove run, with the text Rove makes as an assertion fails bounded.
 Since 2026-12 Rove prints three things at once, with no level or catching only
@@ -182,32 +186,62 @@ ERROR, and a value nested past the stack ended the run without a report:
 - each argument of the assertion (CAPTURE-VALUE): one that deep is printed by
   %PRINTED instead;
 - both sides of a comparison, for a diff (MAYBE-VALUE-DIFF): where a side does not
-  print, no diff is made, and the failure stays the assertion's own;
-- the calls on the stack of an error (CAPTURE-STACK): their arguments are cut.
+  print, no diff is made, and the failure stays the assertion's own.  Rove bounds
+  their depth by *PRINT-LEVEL*, which SBCL ignores while *PRINT-READABLY* is true,
+  as it is on every thread bordeaux-threads' second API makes;
+- the calls on the stack of an error (CAPTURE-STACK): their arguments are cut, and
+  there are none when one still exhausts the stack.  They are printed in KEYWORD
+  and by the standard readtable, so that each name has its package and its case
+  whatever the test made current (%RESOLVE-PRINTED-SYMBOL).
 
-Any other text is Rove's own, since a test may read it.  The report uses only the
-calls' names, and prints the values itself.  All three are Rove's internals: a
-Rove without them is run as it is.  Only this thread's calls are bounded, not
-those of an assertion on a thread the test starts."
-  (flet ((hook (name package function thunk)
-           (%call-with-framework-hook (uiop:find-symbol* name package nil) function thunk))
-         (capture (next value)
-           (if (%nested-past-limit-p value)
-               (%printed value)
-               (handler-case (funcall next value)
-                 (storage-condition () (%printed value)))))
-         (diff (next form values)
-           (handler-case (funcall next form values)
-             (error () nil)
-             (storage-condition () nil)))
-         (stack (next)
-           (let ((*print-level* 8) (*print-length* 50))
-             (funcall next))))
-    (hook '#:capture-value '#:rove/core/stats #'capture
-          (lambda ()
-            (hook '#:maybe-value-diff '#:rove/core/diff #'diff
-                  (lambda ()
-                    (hook '#:capture-stack '#:rove/core/backtrace #'stack thunk)))))))
+The text of a value is otherwise Rove's own, since a test may read it.  The report
+uses only the calls' names, and prints the values itself.  Rove also records the
+assertions of a thread a test starts, through the function THREAD-CONTEXT-FUNCTION
+makes for it; that function takes this run along, so they are bounded too, and
+those of any other thread are not.  All four are Rove's internals: a Rove without
+them is run as it is.
+
+Catching an exhausted stack is a last resort on a thread a test starts: SBCL can
+end the process when a later thread reuses that stack and exhausts it again."
+  (let ((run (list :run))
+        (readtable (copy-readtable nil)))
+    (flet ((hook (name package function thunk)
+             (%call-with-framework-hook (uiop:find-symbol* name package nil) function thunk
+                                        :applies-p (lambda () (eq run *bounded-rove-run*))))
+           (capture (next value)
+             (if (%nested-past-limit-p value)
+                 (%printed value)
+                 (handler-case (funcall next value)
+                   (storage-condition () (%printed value)))))
+           (diff (next form values)
+             (let ((*print-readably* nil))
+               (handler-case (funcall next form values)
+                 (error () nil)
+                 (storage-condition () nil))))
+           (stack (next)
+             (let ((*package* (find-package '#:keyword))
+                   (*readtable* readtable)
+                   (*print-level* 8)
+                   (*print-length* 50))
+               (handler-case (funcall next)
+                 (storage-condition () nil))))
+           (inherit (next function)
+             (let ((function (funcall next function)))
+               (lambda (&rest arguments)
+                 (let ((*bounded-rove-run* run))
+                   (apply function arguments))))))
+      (let ((*bounded-rove-run* run))
+        (hook
+         '#:capture-value '#:rove/core/stats #'capture
+         (lambda ()
+           (hook
+            '#:maybe-value-diff '#:rove/core/diff #'diff
+            (lambda ()
+              (hook
+               '#:capture-stack '#:rove/core/backtrace #'stack
+               (lambda ()
+                 (hook '#:thread-context-function '#:rove/core/stats #'inherit
+                       thunk)))))))))))
 
 (defmacro %with-rove-output ((report-stream-symbol stdout stderr debug) &body body)
   "Capture test output and suppress the Rove reporter while running BODY.
@@ -217,7 +251,7 @@ under the worker's printer settings, and that discarded text alone ran a run out
 of stack on a deeply nested value and lost the whole report to a value whose
 PRINT-OBJECT signalled (#418).  The none reporter's SUMMARIZE prints nothing; the
 report is built from the results by %PRINTED.  %CALL-WITH-BOUNDED-ROVE-CAPTURES
-keeps Rove from printing a failing value itself as the assertion fails."
+bounds what Rove prints itself as an assertion fails."
   `(let ((*standard-output* ,stdout)
          (*error-output* ,stderr)
          (*test-debug-output* ,debug))

@@ -440,38 +440,45 @@
 
 (deftest rove-frames-kept-as-text-name-the-tests-own-code
   ;; Since 2026-12 Rove keeps an error's frames on SBCL as printed calls, not as
-  ;; dissect's objects.  Given as text here, so this runs on every Rove.
+  ;; dissect's objects.  Given as text here, so this runs on every Rove; a run has
+  ;; them printed in KEYWORD, so each name but a keyword has its package.
   (let ((here (find-package '#:cl-mcp/tests/test-runner-test)))
     (flet ((frame-of (&rest stacks)
              (cl-mcp/src/test-runner/rove-report::%rove-first-user-frame stacks here)))
       (testing "the first frame of the test's code is named, without its arguments"
         (ok (equal "ALEXANDRIA:FLATTEN"
-                   (frame-of "0: (ERROR \"boom\")"
+                   (frame-of "0: (COMMON-LISP:ERROR \"boom\")"
                              "1: (SB-KERNEL:INTERNAL-ERROR #<unknown> 3)"
                              "2: (ALEXANDRIA:FLATTEN \"a (b) c\" #<FUNCTION (LAMBDA (X)) {10}>)"
                              "3: (ALEXANDRIA:CURRY 1)"))))
       (testing "a method and a local function are told by the name they belong to"
         (ok (equal "(:METHOD ALEXANDRIA:FLATTEN (INTEGER))"
-                   (frame-of "0: ((:METHOD ALEXANDRIA:FLATTEN (INTEGER)) 3) [fast-method]")))
-        (ok (equal "ALEXANDRIA:CURRY"
-                   (frame-of "0: ((LABELS SB-IMPL::WALK :IN SB-IMPL::%MAP) 1)"
-                             "1: (ALEXANDRIA:CURRY 1)"))))
-      (testing "a name without a prefix is the test package's, whatever package is current"
-        ;; Rove prints a frame in the suite's package; the report is made in another.
-        (let ((*package* (find-package '#:alexandria)))
-          (ok (equal "%SUMMARY-TEXT" (frame-of "0: (LENGTH 3)" "1: (%SUMMARY-TEXT 3)")))
-          (ok (equal "FLATTEN" (frame-of "0: (FLATTEN 3)")))))
-      (testing "Rove's own frame ends the walk"
-        (ok (null (frame-of "0: (LENGTH 3)" "1: (ROVE:RUN :X)" "2: (ALEXANDRIA:CURRY 1)"))))
-      (testing "a name this image cannot resolve is shown as printed, and not interned"
-        (ok (equal "ZZQQ-NO-SUCH-NAME" (frame-of "0: (ZZQQ-NO-SUCH-NAME 1)")))
-        (ok (null (find-symbol "ZZQQ-NO-SUCH-NAME" here)))
-        (ok (equal "(LAMBDA (ZZQQ-X &OPTIONAL (ZZQQ-Y #\\()) :IN \"/tmp/a (b.lisp\")"
                    (frame-of
-                    "0: ((LAMBDA (ZZQQ-X &OPTIONAL (ZZQQ-Y #\\()) :IN \"/tmp/a (b.lisp\") 3)"))))
+                    "0: ((:METHOD ALEXANDRIA:FLATTEN (COMMON-LISP:INTEGER)) 3) [fast-method]")))
+        (ok (equal "ALEXANDRIA:CURRY"
+                   (frame-of "0: ((COMMON-LISP:LABELS SB-IMPL::WALK :IN SB-IMPL::%MAP) 1)"
+                             "1: (ALEXANDRIA:CURRY 1)"))))
+      (testing "a name is written as the test's package reads it, whatever is current"
+        (let ((*package* (find-package '#:alexandria)))
+          (ok (equal "%SUMMARY-TEXT"
+                     (frame-of "0: (COMMON-LISP:LENGTH 3)"
+                               "1: (CL-MCP/TESTS/TEST-RUNNER-TEST::%SUMMARY-TEXT 3)")))
+          (ok (equal "ALEXANDRIA:FLATTEN" (frame-of "0: (ALEXANDRIA:FLATTEN 3)")))))
+      (testing "Rove's own frame ends the walk"
+        (ok (null (frame-of "0: (COMMON-LISP:LENGTH 3)" "1: (ROVE:RUN :X)"
+                            "2: (ALEXANDRIA:CURRY 1)"))))
+      (testing "what names no symbol of this image is shown as printed, and not interned"
+        (ok (equal "ALEXANDRIA::ZZQQ-NO-SUCH-NAME"
+                   (frame-of "0: (ALEXANDRIA::ZZQQ-NO-SUCH-NAME 1)")))
+        (ok (null (find-symbol "ZZQQ-NO-SUCH-NAME" '#:alexandria)))
+        (ok (equal "(LAMBDA (#:X &OPTIONAL (#:Y #\\() (#:Z 1.5)) :IN \"/tmp/a (b.lisp\")"
+                   (frame-of
+                    (concatenate 'string
+                                 "0: ((COMMON-LISP:LAMBDA (#:X COMMON-LISP:&OPTIONAL (#:Y #\\()"
+                                 " (#:Z 1.5)) :IN \"/tmp/a (b.lisp\") 3)")))))
       (testing "text that is no printed call is passed over"
         (ok (equal "ALEXANDRIA:CURRY"
-                   (frame-of "" "garbage" "0: (" "1: ((LAMBDA (X" "2: (#<broken> 1)"
+                   (frame-of "" "garbage" "0: (" "1: ((COMMON-LISP:LAMBDA (X" "2: (#<broken> 1)"
                              "3: (\"foreign function: call_into_c\")" "4: ()"
                              "5: (ALEXANDRIA:CURRY 1)")))))))
 
@@ -3552,6 +3559,129 @@ in ASDF and as left by a root change --, their packages and the directory."
      (let ((result (run-tests "clmcp-rove-text/tests/a")))
        (ok (eql 1 (gethash "passed" result)))
        (ok (eql 0 (gethash "failed" result)))))))
+
+(deftest run-tests-names-the-frame-whatever-package-is-current
+  ;; Rove prints a frame in the package current where the error was signalled.
+  ;; A test that binds it had SBCL's RUN-PROGRAM named as its own function, and
+  ;; a test named by a keyword tells nothing of the package its suite is in: its
+  ;; RESET was read in the caller's, a worker's CL-USER, as SBCL's own.  (That test
+  ;; binds the suite's package as Rove does, but not for a run inside another.)
+  (%call-with-inferred-test-fixture
+   "clmcp-frame-package" "rove"
+   "(defpackage #:clmcp-frame-package/tests/a (:use #:cl #:rove) (:shadow #:reset))
+(in-package #:clmcp-frame-package/tests/a)
+(declaim (optimize (debug 2)))
+(defun runs-a-program () (list (sb-ext:run-program \"/nonexistent/program\" nil)))
+(defun reset (x) (list (error \"reset ~A\" x)))
+(defun |mixedFn| (x) (list (error \"mixed ~A\" x)))
+(deftest binds-the-readtable
+  (let ((*readtable* (copy-readtable nil)))
+    (setf (readtable-case *readtable*) :invert)
+    (|mixedFn| 1)))
+(deftest binds-the-package
+  (let ((*package* (find-package '#:cl-user))) (runs-a-program)))
+(deftest :clmcp-keyword-test
+  (let ((*package* (find-package '#:clmcp-frame-package/tests/a))) (reset 1)))
+(declaim (optimize (debug 1)))
+"
+   (lambda (dir)
+     (declare (ignore dir))
+     (flet ((frame-of (&rest selection)
+              (let ((result (let ((*package* (find-package '#:cl-user)))
+                              (apply #'run-tests "clmcp-frame-package/tests/a" selection))))
+                (loop for failure across (gethash "failed_tests" result)
+                      when (gethash "error_frame" failure) return it))))
+       (let ((frame (frame-of
+                     :test "clmcp-frame-package/tests/a::binds-the-package")))
+         (ok (eql 0 (search "RUNS-A-PROGRAM" frame)) (format nil "in ~A" frame)))
+       (let ((frame (frame-of
+                     :test "clmcp-frame-package/tests/a::binds-the-readtable")))
+         (ok (eql 0 (search "|mixedFn|" frame)) (format nil "in ~A" frame)))
+       (let ((frame (frame-of :test ":clmcp-keyword-test")))
+         (ok (search "CLMCP-FRAME-PACKAGE/TESTS/A::RESET" frame) (format nil "in ~A" frame)))))))
+
+(deftest run-tests-reports-an-error-whose-frames-cannot-be-printed
+  ;; An argument whose PRINT-OBJECT prints the next one with FORMAT ~S adds no
+  ;; level, so no *PRINT-LEVEL* bounds it while Rove prints the frames.  Run as the
+  ;; worker runs it: on a plain thread, SBCL would keep the exhausted stack for a
+  ;; later thread of this suite to die on.
+  (%call-with-inferred-test-fixture
+   "clmcp-frame-chain" "rove"
+   "(defpackage #:clmcp-frame-chain/tests/a (:use #:cl #:rove))
+(in-package #:clmcp-frame-chain/tests/a)
+(declaim (optimize (debug 2)))
+(defclass link () ((next :initarg :next :initform nil :reader next)))
+(defmethod print-object ((link link) stream) (format stream \"<~S>\" (next link)))
+(defun chain (length)
+  (let ((link nil)) (dotimes (i length link) (setf link (make-instance 'link :next link)))))
+(defun handle (link) (list (error \"cannot handle a ~A\" (type-of link)) link))
+(deftest passes (ok (= 1 1)))
+(deftest signals-below-a-chain (handle (chain 100000)))
+(declaim (optimize (debug 1)))
+"
+   (lambda (dir)
+     (declare (ignore dir))
+     (let ((result (cl-mcp/src/test-runner-core:call-with-test-run-deadline
+                    (lambda () (run-tests "clmcp-frame-chain/tests/a")) 60)))
+       (ok (hash-table-p result) (format nil "the run reports: ~A" result))
+       (when (hash-table-p result)
+         (ok (eql 1 (gethash "passed" result)))
+         (ok (eql 1 (gethash "failed" result)))
+         (ok (search "cannot handle a"
+                     (gethash "reason" (aref (gethash "failed_tests" result) 0)))))))))
+
+(deftest run-tests-bounds-an-assertion-on-a-thread-the-test-starts
+  ;; Rove records such an assertion since 2026-12, printing its values on that
+  ;; thread; before, it recorded none, and there is nothing to report.
+  (%call-with-inferred-test-fixture
+   "clmcp-thread-values" "rove"
+   "(defpackage #:clmcp-thread-values/tests/a (:use #:cl #:rove))
+(in-package #:clmcp-thread-values/tests/a)
+(defclass widget () ((name :initarg :name)))
+(defmethod print-object ((widget widget) stream)
+  (print-unreadable-object (widget stream :type t)
+    (princ (slot-value widget 'name) stream)))
+(defun nested (levels)
+  (let ((value :bottom)) (dotimes (i levels value) (setf value (list value)))))
+(defmacro on-a-thread (&body body)
+  `(sb-thread:join-thread (sb-thread:make-thread (lambda () ,@body)) :default nil))
+(deftest passes (ok (= 1 1)))
+(deftest unprintable (on-a-thread (ok (equal (make-instance 'widget) :widget))))
+(deftest deep (on-a-thread (on-a-thread (ok (equal (nested 100000) :flat)))))
+"
+   (lambda (dir)
+     (declare (ignore dir))
+     (let ((result (%within-seconds
+                    60 (lambda () (run-tests "clmcp-thread-values/tests/a")))))
+       (ok (hash-table-p result) (format nil "the run reports: ~A" result))
+       (when (and (hash-table-p result)
+                  (uiop:find-symbol* '#:capture-value '#:rove/core/stats nil))
+         (ok (eql 1 (gethash "passed" result)))
+         (ok (eql 2 (gethash "failed" result)))
+         (loop for (test text) in '(("UNPRINTABLE" "UNBOUND-SLOT signalled")
+                                    ("DEEP" "nested deeper than 500 levels"))
+               for failure = (find test (gethash "failed_tests" result)
+                                   :test #'equal
+                                   :key (lambda (f) (gethash "test_name" f)))
+               do (ok (and failure
+                           (some (lambda (value) (search text value))
+                                 (gethash "values" failure)))
+                      (format nil "~A keeps its comparison and values" test))))))))
+
+(deftest a-run-diffs-deep-values-while-printing-readably
+  ;; bordeaux-threads' second API binds *PRINT-READABLY* to T on each thread it
+  ;; makes.  *PRINT-LEVEL* counts for nothing then, and Rove's diff of two deep
+  ;; values exhausted the stack; the second such thread ended the process.
+  (let ((diff (uiop:find-symbol* '#:maybe-value-diff '#:rove/core/diff nil))
+        (deep (let ((value :bottom))
+                (dotimes (i 100000 value) (setf value (list value))))))
+    (if (null diff)
+        (rove:skip "this Rove makes no diff")
+        (let ((text (cl-mcp/src/test-runner/rove::%call-with-bounded-rove-captures
+                     (lambda ()
+                       (let ((*print-readably* t))
+                         (funcall diff '(equal a b) (list deep :flat)))))))
+          (ok (stringp text) "a diff is made, so the stack was not exhausted")))))
 
 (deftest rove-file-keys-move-from-the-worker-cache-to-the-source
   ;; Rove keys a test file's package by the FASL that was loading, turned back
