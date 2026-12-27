@@ -289,11 +289,11 @@ paragraph of section pages.")
 (defparameter *page-max-chars* 8000
   "Most characters of a page's text returned by one lookup.")
 
-(defun %extract-text-from-html (path &key brief)
+(defun %extract-text-from-html (path &key brief (start 0))
   "Extract the plain text of the HTML file at PATH, or NIL if there is no file.
 When BRIEF is true, stop before the Description section.  If no
-Description heading is found (e.g. section pages), the result is
-truncated to +BRIEF-MAX-CHARS+ after extraction."
+Description heading is found (e.g. section pages), the result is the
++BRIEF-MAX-CHARS+ characters of the text from START."
   (unless (probe-file path) (return-from %extract-text-from-html nil))
   (with-open-file (s path :external-format :latin-1)
     (let* ((in-script nil)
@@ -334,9 +334,8 @@ truncated to +BRIEF-MAX-CHARS+ after extraction."
                               (when (plusp (length trimmed))
                                 (write-line trimmed out)))))))))
       ;; Brief cap: only when no Description heading was found (section pages)
-      (if (and brief (not hit-description)
-               (> (length text) +brief-max-chars+))
-          (subseq text 0 +brief-max-chars+)
+      (if (and brief (not hit-description))
+          (subseq text start (min (length text) (+ start +brief-max-chars+)))
           text))))
 
 (defun %window-end (text offset)
@@ -367,8 +366,8 @@ truncated to +BRIEF-MAX-CHARS+ after extraction."
   "Set RESULT's content to the text of the page at PATH, and return RESULT.
 OFFSET is the caller's place to read from and START the default for it.  NOTE is
 put before the text.  When text is left after the part shown, it ends with a
-notice and RESULT gets a next_offset.  A BRIEF text is shown from its beginning."
-  (let ((text (or (%extract-text-from-html path :brief brief)
+notice and RESULT gets a next_offset.  A BRIEF text ignores OFFSET."
+  (let ((text (or (%extract-text-from-html path :brief brief :start start)
                   (return-from %add-page-text result)))
         (offset (cond (brief 0) (offset) (t start))))
     (unless (<= 0 offset (max 0 (1- (length text))))

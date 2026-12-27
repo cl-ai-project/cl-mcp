@@ -314,6 +314,12 @@ installed (e.g. minimal CI Quicklisp dists)."
     (let ((text (%text (clhs-lookup "list (glossary entry)"))))
       (ok (eql 0 (search "list n. 1. a chain of conses" (string-left-trim '(#\Newline) text)))))))
 
+(deftest clhs-lookup-brief-glossary-entry-starts-at-the-term
+  (with-local-hyperspec
+    (let ((text (%text (clhs-lookup "list (glossary entry)" :brief t))))
+      (ok (eql 0 (search "list n. 1. a chain of conses" text)))
+      (ok (<= (length text) cl-mcp/src/clhs::+brief-max-chars+)))))
+
 ;;; ---------------------------------------------------------------------------
 ;;; Long pages
 ;;; ---------------------------------------------------------------------------
