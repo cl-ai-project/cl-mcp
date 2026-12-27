@@ -3027,17 +3027,21 @@ use `load-system`, `repl-eval`, and `run-tests` for that project.
 The standard job checks the generated files and project profile even with no
 Coalton installed. Discovering a local checkout does not enable compilation.
 The optional job runs the generated Rove and FiveAM projects and adds the
-reader, edit, search and instance-query suites. When running suites individually,
+reader, edit, search and instance-query suites. On a pull request it runs only the
+suites with Coalton tests (`CL_MCP_TEST_PART=coalton`); on `main` it runs every
+suite with Coalton present, as the commands below do. When running suites individually,
 load `coalton/library` in the image for `cl-mcp/tests/coalton-reader-test`.
 The edit and search suites use a separate reader process.
 
 To reproduce CI from the repository root with Roswell, Rove and SBCL 2.5.0,
-run the two jobs in separate shells. Each preflight prints the actual SBCL and
+run each block below in a shell of its own. CI divides the first block's suites
+between two jobs (`CL_MCP_TEST_PART=pool` and `rest`). Each preflight prints the actual SBCL and
 ASDF versions, the Coalton definition path and its Git revision when available.
 
 ```sh
 set -eu
 export CL_SOURCE_REGISTRY="(:source-registry (:directory \"$PWD/\") :inherit-configuration)"
+unset CL_MCP_TEST_PART
 export CL_MCP_TEST_TIER=full CL_MCP_TEST_COALTON=0
 ros run --load scripts/coalton-preflight.lisp
 ros run -e '(sb-ext:disable-debugger)' -e '(ql:quickload (list "cl-mcp" "fiveam"))' -q
@@ -3053,6 +3057,7 @@ set -eu
 test -n "$COALTON_DIR"
 export CL_MCP_COALTON_COMMIT=70d0788cf237664ab678a8fc5ddc96e0a6ecf2b6
 export CL_SOURCE_REGISTRY="(:source-registry (:directory \"$PWD/\") (:tree \"$COALTON_DIR/\") :inherit-configuration)"
+unset CL_MCP_TEST_PART
 export CL_MCP_TEST_TIER=full CL_MCP_TEST_COALTON=1
 ros run --load scripts/coalton-preflight.lisp
 ros run -e '(sb-ext:disable-debugger)' -e '(ql:quickload (list "cl-mcp" "fiveam"))' -q
