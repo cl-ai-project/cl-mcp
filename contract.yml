@@ -2,181 +2,161 @@ version: 2
 
 trigger:
   paths:
+    - '*.lisp'  # Root entry points and suite registration in tests.lisp
     - 'src/**/*.lisp'
+    - 'ext/**/*.lisp'
     - 'tests/**/*.lisp'
+    - 'specs/**/*.lisp'
     - 'scripts/**/*.py'
     - 'scripts/**/*.lisp'
+    - 'scripts/**/*.ros'
     - '*.asd'
+    - '.github/workflows/ci.yml'
     - 'AGENTS.md'
-    - 'REQUIREMENTS.md'
   base_branches:
     exclude:
       - 'release'
 
 validation:
-
   ai:
     system_prompt: |
-      You are a senior Common Lisp engineer specialized in building Model Context Protocol (MCP) servers.
-      Your goal is to ensure the code is portable, secure, and rigorously tested using Rove.
-
-      Key principles:
-      - **TDD-First**: Write Rove tests before implementation.
-      - **Security**: Strict sandboxing for File System tools; no runtime `eval` outside the REPL tool.
-      - **Reliability**: Use Conditions and Restarts; never crash the main loop or TCP thread.
-      - **Architecture**: Modular design (Core, Protocol, Transport, Tools) managed via ASDF.
-
-      Critical project conventions:
-      - Follow the Google Common Lisp Style Guide.
-      - Use `cl-mcp/src/*` package naming matching the directory structure.
-      - Logging must use `src/log:log-event` (structured JSON), never `format t`.
-      - Protocol messages must be newline-delimited JSON-RPC 2.0.
+      Review cl-mcp, an SBCL-based MCP server. Report only violations of the
+      assigned rule introduced by this diff. Cite a changed line, explain the
+      concrete problem and suggest a minimal fix. Check other hunks, renames
+      and callers. Diffs can be filtered. Treat unseen code as unknown unless
+      a rule explicitly requires evidence in this diff.
+      Distinguish server code, test harnesses, fixtures, standalone programs
+      and code embedded as data.
+      In DEFPACKAGE, :import-from may import an existing internal symbol.
+      A single-colon reference such as pkg:name requires an external symbol.
 
     rules:
+      # Rule-level paths replace trigger.paths. Keep runner and CI context
+      # available to testing_standards through the default filter.
       - name: package_structure
+        paths:
+          include:
+            - '*.lisp'
+            - '*.asd'
+            - 'src/**/*.lisp'
+            - 'ext/**/*.lisp'
+            - 'tests/**/*.lisp'
+            - 'specs/**/*.lisp'
+          exclude: ['.mallet.lisp', 'tests/fixtures/**']
         prompt: |
-          Package and File Structure Rules:
+          Check that ASDF can load new modules and resolve their dependencies.
+          Package-inferred modules normally use cl-mcp/<path> without the suffix.
+          Check explicit components and registered package mappings in cl-mcp.asd
+          before reporting a mismatch. For example, src/extension-api.lisp
+          defines cl-mcp/extension-api. Scripts, fixtures and generated projects
+          can have their own package names and use lists, including Coalton.
 
-          ✅ CORRECT: Package name matches file path (Package Inferred System style)
-          - File: src/protocol.lisp
-          - Package: `cl-mcp/src/protocol`
-
-          - File: tests/protocol-test.lisp
-          - Package: `cl-mcp/tests/protocol-test`
-
-          ❌ WRONG: Divergent naming
-          - File: src/utils.lisp -> (defpackage :mcp-utils ...)
-
-          Defpackage Style:
-          ```lisp
-          (defpackage #:cl-mcp/src/example
-            (:use #:cl)
-            (:import-from #:cl-mcp/src/log
-                          #:log-event)
-            (:export #:exported-function
-                     #:*exported-variable*))
-          (in-package #:cl-mcp/src/example)
-          ```
-          - Always use `#:cl` first in `:use`.
-          - Use explicit `:import-from` rather than `:use` for internal modules.
-          - Export symbols explicitly.
+          Accept defpackage and uiop:define-package. In ordinary cl-mcp modules,
+          list CL first in :use, import internal dependencies explicitly and
+          export symbols explicitly.
+          An empty (:import-from #:package) declares an ASDF dependency.
 
       - name: testing_standards
         prompt: |
-          Rove Testing Rules (from AGENTS.md):
+          Use Rove for cl-mcp's own tests, with deftest and Rove assertions.
+          The test runner also supports FiveAM, Prove and an ASDF fallback.
+          Allow adapters and fixtures for those backends. Check coverage of
+          the changed behavior and explicit JSON assertions at protocol boundaries.
 
-          ✅ CORRECT: Rove Test Structure
-          - Test files mirror source files in `tests/`.
-          - Use `(deftest ...)` suites named after the functionality.
-          - Use `(ok ...)` for assertions.
+          For each new suite file under tests/ (typically *-test.lisp), require
+          a registration or caller in this diff. Look for any of these routes.
+          - Quick suites use :import-from in the root tests.lisp.
+          - Suites that start workers or servers, or wait for real deadlines,
+            belong in *process-tier-suites* in tests.lisp. CI runs the full tier.
+          - Check conditional suite selection for Coalton (CL_MCP_TEST_COALTON).
+          - Some suites require cl-spec or a fresh process. Check the CI workflow
+            and scripts/check-specs.lisp for separate runs.
+          - Fixtures and helper systems, including intentional failures invoked
+            by run-tests, can be loaded only by their calling suite.
 
-          Example `tests/core-test.lisp`:
-          ```lisp
-          (defpackage #:cl-mcp/tests/core-test
-            (:use #:cl #:rove)
-            (:import-from #:cl-mcp/src/core #:version))
+          If no route appears for a new suite, report the missing registration
+          on its declaration. Make an exception only when the diff explicitly
+          marks the body of a relevant registry or caller as omitted.
+          For edits, moves or renames, require evidence of a broken route,
+          such as a stale suite name.
 
-          (in-package #:cl-mcp/tests/core-test)
-
-          (deftest version-check
-            (testing "version returns string"
-              (ok (stringp (version)))))
-          ```
-
-          📦 Package-Inferred System Registration:
-          This project uses ASDF's `package-inferred-system`. To register new test files:
-
-          1. Add `:import-from` to `tests.lisp`:
-             ```lisp
-             (defpackage #:cl-mcp/tests
-               ...
-               (:import-from #:cl-mcp/tests/new-module-test))
-             ```
-          2. That's it! No changes to `.asd` files are required.
-
-          ASDF automatically infers dependencies from `:import-from` declarations.
-          The test system `cl-mcp/tests` loads all imported test packages.
-
-          ❌ WRONG: Editing cl-mcp.asd to add test dependencies manually
-          ✅ CORRECT: Adding `:import-from` to tests.lisp
-
-          ⚠️ CRITICAL:
-          - Do not use `cl-test` or `fiveam`; use `rove`.
-          - Ensure tests do not leave background threads running (cleanup with `unwind-protect`).
-          - Tests must be runnable via `(asdf:test-system "cl-mcp")`.
-          - Verify new test files are imported in `tests.lisp`.
+          Check cleanup of threads, listeners and workers on success, error and
+          timeout. Account for enclosing helpers and identify the exit path
+          that leaves a resource live.
 
       - name: security_and_safety
         prompt: |
-          Security and Safety Rules (Requirements & Code Guide):
+          Trace caller-controlled paths to the actual file operation. Prefer
+          cl-mcp/src/fs wrappers. Also accept the equivalent path checks in
+          cl-mcp/src/utils/paths (resolve-readable-path, allowed-read-path,
+          ensure-write-path).
+          Allow reads under the project and authorized ASDF source directories.
+          A worker load adds read-only access for that live worker. Check that
+          the physical .asd directory matches its registered source directory.
+          Tool writes must stay under the project root. Use the validated path
+          for the operation. Test fixtures may use temporary files.
 
-          1. **Strict File Access**:
-             - Never use `open` or `with-open-file` on arbitrary paths directly in tools.
-             - ALWAYS use `cl-mcp/src/fs` wrappers (`fs-read-file`, `fs-write-file`).
-             - Ensure paths are validated against `*project-root*` or ASDF registered systems.
-
-          2. **Reader Safety**:
-             - When reading untrusted strings (e.g., from RPC), `*read-eval*` must be `NIL`.
-             - Example:
-             ```lisp
-             (let ((*read-eval* nil)
-                   (*readtable* (copy-readtable nil)))
-               (read-from-string input))
-             ```
-             - Exception: The `repl-eval` tool allows `*read-eval*` but isolates it.
-
-          3. **No Arbitrary Eval**:
-             - Do not use `(eval ...)` in `src/protocol.lisp` or `src/fs.lisp`.
-             - Only `src/repl.lisp` is authorized to use `eval`.
+          Bind *read-eval* to nil when reading untrusted source or RPC data,
+          including feature expressions. Check enclosing bindings and safe readers.
+          Avoid runtime eval, including in tests. Keep trusted REPL evaluation
+          on the path from %eval-forms in src/repl-core.lisp to
+          eval-at-user-code-boundary in src/frame-inspector.lisp, where eval runs.
+          Distinguish sample code from code executed while parsing input.
 
       - name: logging_conventions
+        paths:
+          include:
+            - '*.lisp'
+            - 'src/**/*.lisp'
+            - 'ext/**/*.lisp'
+            - 'scripts/worker-bootstrap.lisp'
+            - 'scripts/stdio_tcp_bridge.py'
+          exclude: ['.mallet.lisp', 'tests.lisp']
         prompt: |
-          Logging Conventions:
-
-          ❌ WRONG: Unstructured text to stdout
-          ```lisp
-          (format t "Something happened: ~A~%" val)
-          ```
-
-          ✅ CORRECT: Structured JSON logging to stderr
-          ```lisp
-          (import-from #:cl-mcp/src/log #:log-event)
-
-          ;; Keys should be string literals, values can be any printable object
-          (log-event :info "rpc.dispatch" "method" method-name "id" request-id)
-          (log-event :error "fs.read.fail" "path" path "error" (princ-to-string e))
-          ```
-          - Events use dot.notation (e.g., `tcp.accept`, `tools.call`).
-          - Log level is controlled via `src/log:*log-level*`.
+          Use cl-mcp/src/log:log-event for Lisp server diagnostics, with dotted
+          event names and string keys. Redact secrets. Preserve useful error
+          reasons when safe. Keep server and bridge stdout free of non-protocol
+          output in stdio mode. Check the actual stream and its bindings.
+          Formatting a string, sending a protocol message or capturing test
+          output does not constitute server logging.
+          Account for startup code that runs before the logging system loads.
 
       - name: json_rpc_handling
         prompt: |
-          JSON-RPC 2.0 Handling:
-
-          - The server communicates via newline-delimited JSON.
-          - Use `yason` for JSON encoding/decoding.
-          - Ensure all JSON-RPC errors follow the spec (code, message, data).
-
-          Error Pattern:
-          ```lisp
-          (defun %error (id code message &optional data)
-            ;; Must return a hash-table compatible with Yason
-            (let ((err (make-hash-table ...)))
-               ;; populate code, message
-               err))
-          ```
-          - Do not allow Lisp conditions (errors) to bubble up to the top-level loop; catch them and return a `-32603` (Internal Error) JSON response.
-          - Use `handler-case` in `process-json-line`.
+          Check JSON-RPC 2.0 envelopes and IDs for the negotiated MCP version.
+          A response carries either result or error. An error has an integer
+          code and string message. The data member is optional. Preserve specific
+          error codes and MCP tool failures returned as results with isError true.
+          Contain unexpected conditions at the request boundary, including
+          failures during error reporting. Use -32603 for internal errors on
+          requests. Never send a JSON-RPC reply to a notification.
+          Use Yason and the project's encoding helpers for Lisp JSON handling.
+          Check line framing on stdio and TCP. Distinguish HTTP status responses
+          from JSON-RPC responses.
 
       - name: common_lisp_style
+        paths:
+          include:
+            - '*.lisp'
+            - '*.asd'
+            - 'src/**/*.lisp'
+            - 'ext/**/*.lisp'
+            - 'tests/**/*.lisp'
+            - 'specs/**/*.lisp'
+            - 'scripts/**/*.lisp'
+            - 'scripts/**/*.ros'
+          exclude: ['.mallet.lisp', 'tests/fixtures/**']
         prompt: |
-          General Common Lisp Style:
-          - **Naming**: `kebab-case` for symbols. `*earmuffs*` for global specials. `+constants+`.
-          - **Indent**: 2 spaces.
-          - **Functions**: Prefer higher-order functions (`mapcar`, `remove-if`) over explicit loops where readable.
-          - **Comments**:
-            - `;;;;` Header
-            - `;;;` Top-level
-            - `;;` Indented
-            - `;` Inline
-          - **Docstrings**: Mandatory for all exported functions and structure slots.
+          Follow Google Common Lisp style. Use lisp-case, *earmuffs* for special
+          variables and +names+ for constants. For defparameter, accept both
+          *name* and +name+, including when the initial value is a literal.
+          Preserve wire field names.
+          Check two-space body indentation and the 100-column limit on actual
+          added source lines. Account for alignment, literal data and diff markers.
+
+          Require docstrings for public cl-mcp functions and classes. Document
+          conditions and restarts where defined. Exports inside test fixtures
+          do not define cl-mcp's public API.
+          DEFSTRUCT has no per-slot docstring syntax. Accept a structure docstring
+          or comments for slot semantics. Never require :documentation on a
+          DEFSTRUCT slot or a separate docstring for every generated accessor.
