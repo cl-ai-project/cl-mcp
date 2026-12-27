@@ -13,7 +13,6 @@ trigger:
     - '*.asd'
     - '.github/workflows/ci.yml'
     - 'AGENTS.md'
-    - 'REQUIREMENTS.md'
   base_branches:
     exclude:
       - 'release'
@@ -24,7 +23,8 @@ validation:
       Review cl-mcp, an SBCL-based MCP server. Report only violations of the
       assigned rule introduced by this diff. Cite a changed line, explain the
       concrete problem and suggest a minimal fix. Check other hunks, renames
-      and callers. Diffs can be filtered. Treat unseen code as unknown.
+      and callers. Diffs can be filtered. Treat unseen code as unknown unless
+      a rule explicitly requires evidence in this diff.
       Distinguish server code, test harnesses, fixtures, standalone programs
       and code embedded as data.
       In DEFPACKAGE, :import-from may import an existing internal symbol.
@@ -63,7 +63,8 @@ validation:
           Allow adapters and fixtures for those backends. Check coverage of
           the changed behavior and explicit JSON assertions at protocol boundaries.
 
-          Trace a new or renamed suite to its runner before reporting it missing.
+          For each new suite file under tests/ (typically *-test.lisp), require
+          a registration or caller in this diff. Look for any of these routes.
           - Quick suites use :import-from in the root tests.lisp.
           - Suites that start workers or servers, or wait for real deadlines,
             belong in *process-tier-suites* in tests.lisp. CI runs the full tier.
@@ -72,8 +73,12 @@ validation:
             and scripts/check-specs.lisp for separate runs.
           - Fixtures and helper systems, including intentional failures invoked
             by run-tests, can be loaded only by their calling suite.
-          Require evidence of a broken route, such as a stale suite name after
-          a rename. A missing import in a partial diff alone is insufficient.
+
+          If no route appears for a new suite, report the missing registration
+          on its declaration. Make an exception only when the diff explicitly
+          marks the body of a relevant registry or caller as omitted.
+          For edits, moves or renames, require evidence of a broken route,
+          such as a stale suite name.
 
           Check cleanup of threads, listeners and workers on success, error and
           timeout. Account for enclosing helpers and identify the exit path
@@ -93,9 +98,10 @@ validation:
 
           Bind *read-eval* to nil when reading untrusted source or RPC data,
           including feature expressions. Check enclosing bindings and safe readers.
-          Avoid runtime eval, including in tests. Keep evaluation of REPL input
-          in the trusted evaluator, including src/repl-core.lisp. Distinguish
-          sample code from code the server executes while parsing input.
+          Avoid runtime eval, including in tests. Keep trusted REPL evaluation
+          on the path from %eval-forms in src/repl-core.lisp to
+          eval-at-user-code-boundary in src/frame-inspector.lisp, where eval runs.
+          Distinguish sample code from code executed while parsing input.
 
       - name: logging_conventions
         paths:
@@ -108,10 +114,11 @@ validation:
           exclude: ['.mallet.lisp', 'tests.lisp']
         prompt: |
           Use cl-mcp/src/log:log-event for Lisp server diagnostics, with dotted
-          event names, string keys and redacted values. Keep server and bridge
-          stdout free of non-protocol output in stdio mode. Check the actual
-          stream and its bindings. Formatting a string, writing a protocol
-          message or capturing test output does not constitute server logging.
+          event names and string keys. Redact secrets. Preserve useful error
+          reasons when safe. Keep server and bridge stdout free of non-protocol
+          output in stdio mode. Check the actual stream and its bindings.
+          Formatting a string, sending a protocol message or capturing test
+          output does not constitute server logging.
           Account for startup code that runs before the logging system loads.
 
       - name: json_rpc_handling
@@ -140,9 +147,10 @@ validation:
             - 'scripts/**/*.ros'
           exclude: ['.mallet.lisp', 'tests/fixtures/**']
         prompt: |
-          Follow Google Common Lisp style. Use lisp-case, *earmuffs* for mutable
-          or dynamically bound specials and +names+ for constants, including
-          defparameter used for constant data. Preserve wire field names.
+          Follow Google Common Lisp style. Use lisp-case, *earmuffs* for special
+          variables and +names+ for constants. For defparameter, accept both
+          *name* and +name+, including when the initial value is a literal.
+          Preserve wire field names.
           Check two-space body indentation and the 100-column limit on actual
           added source lines. Account for alignment, literal data and diff markers.
 
