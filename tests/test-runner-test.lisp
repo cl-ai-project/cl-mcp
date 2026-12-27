@@ -3498,10 +3498,18 @@ in ASDF and as left by a root change --, their packages and the directory."
   (:export #:reset #:exit #:delete #:deep-argument))
 (in-package #:clmcp-namesake/tests/app)
 (declaim (optimize (debug 2)))
-(defun reset (x) (list (error \"reset ~A\" x)))
-(defun exit (x) (list (error \"exit ~A\" x)))
-(defun delete (x) (list (error \"delete ~A\" x)))
-(defun deep-argument (x) (list (error \"deep ~A\" (length x)) x))
+(defun reset (x)
+  \"Signal an error naming X, in a namesake of SB-PROFILE:RESET.\"
+  (list (error \"reset ~A\" x)))
+(defun exit (x)
+  \"Signal an error naming X, in a namesake of SB-EXT:EXIT.\"
+  (list (error \"exit ~A\" x)))
+(defun delete (x)
+  \"Signal an error naming X, in a namesake of CL:DELETE.\"
+  (list (error \"delete ~A\" x)))
+(defun deep-argument (x)
+  \"Signal an error while the list X is an argument on the stack.\"
+  (list (error \"deep ~A\" (length x)) x))
 (declaim (optimize (debug 1)))
 ")
      (unwind-protect
