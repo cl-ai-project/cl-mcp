@@ -34,21 +34,28 @@
 
 (in-package #:cl-mcp/src/clhs)
 
-(defun clhs-lookup (query &key (include-content t) brief)
+(defun clhs-lookup (query &key (include-content t) brief offset)
   "Look up QUERY in the Common Lisp HyperSpec.
 QUERY can be either:
   - A symbol name (e.g., 'loop', 'format', 'handler-case')
   - A section number (e.g., '22.3', '3.1.2')
+  - One entry of a name that has several (e.g., 'list (system class)')
+  - A FORMAT directive ('~A') or LOOP keyword ('maximize')
+OFFSET is the character of the page's text to start from.
 
 Returns a hash table with:
   - symbol or section: The query identifier
   - url: The HyperSpec URL (file:// or http://)
   - source: 'local' or 'remote'
-  - content: Extracted text content (when INCLUDE-CONTENT is true and local)"
+  - content: Extracted text content (when INCLUDE-CONTENT is true and local)
+  - next_offset: where to read on, when the content was cut
+  - entry, other_entries: which entry this is and the queries for the others,
+    for a name that has several"
   (let ((lookup '%lookup-query))
     (unless (fboundp lookup)
       (cl-mcp/src/tools/registry:ensure-tool-group-loaded :clhs))
-    (funcall (symbol-function lookup) query :include-content include-content :brief brief)))
+    (funcall (symbol-function lookup) query :include-content include-content
+                                              :brief brief :offset offset)))
 
 (in-package #:cl-mcp/src/project-scaffold)
 

@@ -94,25 +94,73 @@ If the HyperSpec is not installed locally, attempts to install it first."
 (defun %section-to-filename (section-string)
   "Convert a section number like '22.3.1' to a filename like '22_ca.htm'.
 Each subsection letter corresponds to a=1, b=2, c=3, etc.
-Chapter numbers are zero-padded to 2 digits (e.g., 7 -> 07)."
-  (let* ((parts (cl-ppcre:split "\\." section-string))
-         (chapter-num (parse-integer (first parts)))
-         (chapter (format nil "~2,'0D" chapter-num))
-         (subsections (rest parts)))
-    (if (null subsections)
-        (format nil "~A_.htm" chapter)
-        (format nil "~A_~{~A~}.htm"
-                chapter
-                (mapcar (lambda (n)
-                          (code-char (+ (char-code #\a) (1- (parse-integer n)))))
-                        subsections)))))
+Chapter numbers are zero-padded to 2 digits (e.g., 7 -> 07).
+Returns NIL for a number no section can have, such as '22.0' or '22..3'."
+  (let ((parts (mapcar (lambda (part) (parse-integer part :junk-allowed t))
+                       (cl-ppcre:split "\\." section-string))))
+    (when (and parts (every (lambda (n) (and n (<= 1 n 26))) parts))
+      (format nil "~2,'0D_~{~A~}.htm"
+              (first parts)
+              (mapcar (lambda (n) (code-char (+ (char-code #\a) (1- n))))
+                      (rest parts))))))
 
 (defun %section-local-path (section-string)
   "Return the absolute local file path for a section number, or NIL if not found."
-  (let* ((filename (%section-to-filename section-string))
-         (path (merge-pathnames (format nil "Body/~A" filename) (%get-clhs-root))))
-    (when (probe-file path)
-      (namestring path))))
+  (let ((filename (%section-to-filename section-string))
+        (root (%get-clhs-root)))
+    (when (and filename root)
+      (let ((path (merge-pathnames (format nil "Body/~A" filename) root)))
+        (when (probe-file path)
+          (namestring path))))))
+
+(defvar *section-titles* nil
+  "Cons of a HyperSpec root and its section titles, as %SECTION-TITLES returns them.")
+
+(defun %read-section-title (path)
+  "Return (NUMBER . TITLE) from the heading of the section page at PATH, or NIL."
+  (with-open-file (s path :external-format :latin-1)
+    (loop for line = (read-line s nil)
+          while line
+          when (cl-ppcre:register-groups-bind (number title)
+                   ("^(\\d+(?:\\.\\d+)*)\\.? (.*?)</H2>" line)
+                 (cons number (cl-ppcre:regex-replace-all "<[^>]+>" title "")))
+            return it)))
+
+(defun %section-titles ()
+  "Return an alist from section number to title for every local section page."
+  (let ((root (%get-clhs-root)))
+    (unless (and *section-titles* (equal root (car *section-titles*)))
+      (setf *section-titles*
+            (cons root
+                  (when root
+                    (loop for path in (directory (merge-pathnames "Body/*.htm" root))
+                          for title = (and (cl-ppcre:scan "^\\d\\d_[a-z]*$"
+                                                          (pathname-name path))
+                                           (%read-section-title path))
+                          when title collect title)))))
+    (cdr *section-titles*)))
+
+(defun %describe-section (number)
+  "Return NUMBER followed by its title when that is known."
+  (format nil "~A~@[ ~A~]" number
+          (cdr (assoc number (%section-titles) :test #'string=))))
+
+(defun %section-not-found-message (section-string)
+  "Say that SECTION-STRING does not exist and name the sections nearest to it."
+  (let* ((parts (cl-ppcre:split "\\." section-string))
+         (parent (loop for count from (1- (length parts)) downto 1
+                       for number = (format nil "~{~A~^.~}" (subseq parts 0 count))
+                       when (%section-local-path number) return number))
+         (children (when parent
+                     (loop for n from 1 to 26
+                           for number = (format nil "~A.~D" parent n)
+                           when (%section-local-path number) collect number))))
+    (format nil "Section ~A not found in local HyperSpec index. ~
+                 ~:[Chapters are numbered 1 to 26.~;~:*Nearest existing section: ~A~
+                 ~:[ (it has no subsections)~;~:*~%Its subsections:~{~%  ~A~}~]~]"
+            section-string
+            (and parent (%describe-section parent))
+            (mapcar #'%describe-section children))))
 
 (defun %section-number-p (string)
   "Return T if STRING looks like a section number (e.g., '22.3', '3.1.2')."
@@ -120,45 +168,51 @@ Chapter numbers are zero-padded to 2 digits (e.g., 7 -> 07)."
        (every (lambda (c) (or (digit-char-p c) (char= c #\.))) string)
        (digit-char-p (char string 0))))
 
-(defun clhs-lookup-section (section-string &key (include-content t) brief)
-  "Look up a section number (e.g., '22.3') in the Common Lisp HyperSpec.
-Returns a hash table with:
+(defun clhs-lookup-section (section-string &key (include-content t) brief offset note)
+  "Look up a section number (e.g., '22.3') in the local HyperSpec.
+OFFSET and NOTE are as for %ADD-PAGE-TEXT.  Returns a hash table with:
   - section: The section number
-  - url: The HyperSpec URL (file:// or http://)
-  - source: 'local' or 'remote'
-  - content: Extracted text content (when INCLUDE-CONTENT is true and local)"
-  (let* ((local-path (%section-local-path section-string))
-         (is-local (and local-path (probe-file local-path)))
-         (filename (%section-to-filename section-string))
-         (url (if is-local
-                  (format nil "file://~A" local-path)
-                  (format nil "http://www.lispworks.com/documentation/HyperSpec/Body/~A"
-                          filename))))
-    (unless is-local
-      (log-event :warn "clhs" "action" "section not found locally" "section" section-string)
-      (let ((msg (format nil "Section ~A not found in local HyperSpec index"
-                         section-string)))
-        (return-from clhs-lookup-section
-          (make-ht "content" (text-content msg)
-                   "isError" t))))
-    (let ((result (make-ht "section" section-string
-                           "url" url
-                           "source" (if is-local "local" "remote"))))
-      (when (and include-content is-local)
-        (let ((content (%extract-text-from-html local-path :brief brief)))
-          (when content
-            (setf (gethash "content" result)
-                  (text-content content)))))
-      result)))
+  - url: The file:// URL of the page
+  - source: 'local'
+  - content: Extracted text content (when INCLUDE-CONTENT is true)
+A section that does not exist gives an isError result naming the nearest ones."
+  (let ((path (%section-local-path section-string)))
+    (cond
+      (path
+       (let ((result (make-ht "section" section-string
+                              "url" (format nil "file://~A" path)
+                              "source" "local")))
+         (when include-content
+           (%add-page-text result path :brief brief :offset offset :note note))
+         result))
+      (t
+       (log-event :warn "clhs" "action" "section not found locally"
+                  "section" section-string)
+       (make-ht "content" (text-content (%section-not-found-message section-string))
+                "isError" t)))))
 ;;; ---------------------------------------------------------------------------
 ;;; URL and Path Resolution
 ;;; ---------------------------------------------------------------------------
 
+(defun %canonical-name (query)
+  "Return the symbol map's name for QUERY, or NIL when it has none.
+A quote, a CL package prefix and missing earmuffs do not prevent a match."
+  (let* ((table (%get-symbol-map))
+         (bare (cl-ppcre:regex-replace "^(?:#?')?(?:(?:CL|COMMON-LISP)::?)?"
+                                       (string-upcase (%trim query)) ""))
+         (earmuffed (format nil "*~A*" bare)))
+    (cond ((string= "" bare) nil)
+          ((gethash bare table) bare)
+          ((gethash earmuffed table) earmuffed))))
+
+(defun %trim (string)
+  "Return STRING without surrounding whitespace."
+  (string-trim '(#\Space #\Tab #\Newline #\Return) string))
+
 (defun %symbol-relative-path (symbol-name)
   "Return the relative path (e.g., 'Body/m_loop.htm') for SYMBOL-NAME, or NIL."
-  (let* ((table (%get-symbol-map))
-         (key (string-upcase (string-trim " " symbol-name)))
-         (raw-path (gethash key table)))
+  (let* ((name (%canonical-name symbol-name))
+         (raw-path (and name (gethash name (%get-symbol-map)))))
     (when raw-path
       ;; Map_Sym.txt contains paths like "../Body/m_loop.htm"
       ;; We need to strip the "../" prefix
@@ -173,19 +227,54 @@ Returns a hash table with:
     (when relative
       (namestring (merge-pathnames relative (%get-clhs-root))))))
 
-(defun %symbol-url (symbol-name)
-  "Return the HyperSpec URL for SYMBOL-NAME.
-Returns a file:// URL for local installations, or http:// URL otherwise."
-  (let ((local-path (%symbol-local-path symbol-name)))
-    (cond
-      ((and local-path (probe-file local-path))
-       (format nil "file://~A" local-path))
-      (t
-       ;; Fallback to LispWorks remote URL
-       (let ((relative (%symbol-relative-path symbol-name)))
-         (when relative
-           (format nil "http://www.lispworks.com/documentation/HyperSpec/~A"
-                   relative)))))))
+(defun %page-url (relative)
+  "Return the URL of the page at RELATIVE, a path below the HyperSpec root.
+It is a file:// URL for a page that is installed, or an http:// URL otherwise."
+  (let ((path (merge-pathnames relative (%get-clhs-root))))
+    (if (probe-file path)
+        (format nil "file://~A" (namestring path))
+        (format nil "http://www.lispworks.com/documentation/HyperSpec/~A" relative))))
+
+;;; ---------------------------------------------------------------------------
+;;; Names with several entries
+;;; ---------------------------------------------------------------------------
+
+(defparameter *entry-kinds*
+  '("Function" "Accessor" "Macro" "Special Operator" "Constant Variable" "Variable"
+    "Declaration" "System Class" "Condition Type" "Type" "Type Specifier" "Restart"
+    "Symbol" "Glossary Entry")
+  "Kinds of HyperSpec entry, the one to show first when a name has several first.")
+
+(defun %name-entries (name)
+  "Return the entries of NAME as an alist from kind to relative path.
+NIL unless NAME's page is one that only lists links to its entries (Body/a_*.htm),
+as for SETF or LIST.  The preferred entry comes first."
+  (let* ((relative (%symbol-relative-path name))
+         (path (and relative (merge-pathnames relative (%get-clhs-root))))
+         (entries '()))
+    (when (and path (eql 0 (search "Body/a_" relative)) (probe-file path))
+      (cl-ppcre:do-register-groups (file kind)
+          ("<LI><A HREF=\"([^\"]+)\">([^<]+)</A>"
+           (uiop:read-file-string path :external-format :latin-1))
+        (push (cons kind (format nil "Body/~A" file)) entries))
+      (stable-sort (nreverse entries) #'<
+                   :key (lambda (entry)
+                          (or (position (car entry) *entry-kinds* :test #'string=)
+                              (length *entry-kinds*)))))))
+
+(defun %entry-query (name kind)
+  "Return the query that selects NAME's entry of KIND."
+  (format nil "~(~A (~A)~)" name kind))
+
+(defun %split-entry-query (query)
+  "Return the name and kind that QUERY, such as 'setf (macro)', selects, or NIL."
+  (cl-ppcre:register-groups-bind (word kind)
+      ("^(\\S+)\\s+\\(?([^()]+)\\)?$" (%trim query))
+    (let* ((name (%canonical-name word))
+           (entry (and name (assoc (%trim kind) (%name-entries name)
+                                   :test #'string-equal))))
+      (when entry
+        (values name (car entry))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; HTML Text Extraction
@@ -197,95 +286,289 @@ Returns a file:// URL for local installations, or http:// URL otherwise."
 Covers Syntax + Arguments for most entries and the introductory
 paragraph of section pages.")
 
-(defun %extract-text-from-html (path &key (max-chars 8000) brief)
-  "Extract plain text from HTML file at PATH.
-Returns at most MAX-CHARS characters of content.
+(defparameter *page-max-chars* 8000
+  "Most characters of a page's text returned by one lookup.")
+
+(defun %extract-text-from-html (path &key brief)
+  "Extract the plain text of the HTML file at PATH, or NIL if there is no file.
 When BRIEF is true, stop before the Description section.  If no
 Description heading is found (e.g. section pages), the result is
-truncated to +BRIEF-MAX-CHARS+ after extraction.  The char limit is
-applied post-hoc so that long Syntax sections are not cut short before
-the Description sentinel is reached."
+truncated to +BRIEF-MAX-CHARS+ after extraction."
   (unless (probe-file path) (return-from %extract-text-from-html nil))
   (with-open-file (s path :external-format :latin-1)
-    (let ((result
-           (make-array 0 :element-type 'character :adjustable t
-                       :fill-pointer 0))
-          (in-script nil)
-          (in-style nil)
-          (hit-description nil))
-      (flet ((append-text (text)
-               (when (and text (< (length result) max-chars))
-                 (loop for char across text
-                       while (< (length result) max-chars)
-                       do (vector-push-extend char result)))))
-        (loop for line = (read-line s nil)
-              while (and line (< (length result) max-chars))
-              do (let ((text line))
-                   (when (search "<script" text :test #'char-equal)
-                     (setf in-script t))
-                   (when (search "</script>" text :test #'char-equal)
-                     (setf in-script nil)
-                     (setf text ""))
-                   (when (search "<style" text :test #'char-equal)
-                     (setf in-style t))
-                   (when (search "</style>" text :test #'char-equal)
-                     (setf in-style nil)
-                     (setf text ""))
-                   (unless (or in-script in-style)
-                     (setf text (cl-ppcre:regex-replace-all "<[^>]+>" text ""))
-                     (setf text (cl-ppcre:regex-replace-all "&lt;" text "<"))
-                     (setf text (cl-ppcre:regex-replace-all "&gt;" text ">"))
-                     (setf text (cl-ppcre:regex-replace-all "&amp;" text "&"))
-                     (setf text
-                           (cl-ppcre:regex-replace-all "&quot;" text "\""))
-                     (setf text (cl-ppcre:regex-replace-all "&nbsp;" text " "))
-                     (setf text (cl-ppcre:regex-replace-all "&#\\d+;" text ""))
-                     ;; Collapse multiple spaces
-                     (setf text (cl-ppcre:regex-replace-all "  +" text " "))
-                     (let ((trimmed (string-trim '(#\Space #\Tab) text)))
-                       ;; In brief mode, stop at Description section
-                       (when (and brief
-                                  (>= (length trimmed) 12)
-                                  (string-equal trimmed "Description:" :end1 12))
-                         (setf hit-description t)
-                         (return))
-                       (when (plusp (length trimmed))
-                         (append-text trimmed)
-                         (append-text (string #\Newline))))))))
-      ;; Post-hoc brief cap: if Description heading was never found
-      ;; (e.g. section pages), truncate to *brief-max-chars*
-      (let ((text (coerce result 'string)))
-        (if (and brief (not hit-description)
-                 (> (length text) +brief-max-chars+))
-            (subseq text 0 +brief-max-chars+)
-            text)))))
+    (let* ((in-script nil)
+           (in-style nil)
+           (hit-description nil)
+           (text
+             (with-output-to-string (out)
+               (loop for line = (read-line s nil)
+                     while line
+                     do (let ((text line))
+                          (when (search "<script" text :test #'char-equal)
+                            (setf in-script t))
+                          (when (search "</script>" text :test #'char-equal)
+                            (setf in-script nil)
+                            (setf text ""))
+                          (when (search "<style" text :test #'char-equal)
+                            (setf in-style t))
+                          (when (search "</style>" text :test #'char-equal)
+                            (setf in-style nil)
+                            (setf text ""))
+                          (unless (or in-script in-style)
+                            (setf text (cl-ppcre:regex-replace-all "<[^>]+>" text ""))
+                            (setf text (cl-ppcre:regex-replace-all "&lt;" text "<"))
+                            (setf text (cl-ppcre:regex-replace-all "&gt;" text ">"))
+                            (setf text (cl-ppcre:regex-replace-all "&amp;" text "&"))
+                            (setf text (cl-ppcre:regex-replace-all "&quot;" text "\""))
+                            (setf text (cl-ppcre:regex-replace-all "&nbsp;" text " "))
+                            (setf text (cl-ppcre:regex-replace-all "&#\\d+;" text ""))
+                            ;; Collapse multiple spaces
+                            (setf text (cl-ppcre:regex-replace-all "  +" text " "))
+                            (let ((trimmed (string-trim '(#\Space #\Tab) text)))
+                              ;; In brief mode, stop at Description section
+                              (when (and brief
+                                         (>= (length trimmed) 12)
+                                         (string-equal trimmed "Description:" :end1 12))
+                                (setf hit-description t)
+                                (return))
+                              (when (plusp (length trimmed))
+                                (write-line trimmed out)))))))))
+      ;; Brief cap: only when no Description heading was found (section pages)
+      (if (and brief (not hit-description)
+               (> (length text) +brief-max-chars+))
+          (subseq text 0 +brief-max-chars+)
+          text))))
+
+(defun %window-end (text offset)
+  "Return where a lookup of TEXT from OFFSET stops: at a line's end if it is cut."
+  (let ((limit (+ offset *page-max-chars*)))
+    (if (>= limit (length text))
+        (length text)
+        (let ((newline (position #\Newline text :start offset :end limit :from-end t)))
+          (if newline (1+ newline) limit)))))
+
+(defun %headings-after (text start)
+  "Return (HEADING . OFFSET) for each part of a page that begins at or after START."
+  (let ((headings '()))
+    (cl-ppcre:do-matches (from to "(?m)^(?!For example)[A-Z][A-Za-z]+(?: [A-Za-z]+){0,3}:$" text
+                               (nreverse headings)
+                               :start start)
+      (push (cons (subseq text from (1- to)) from) headings))))
+
+(defun %cut-notice (text offset end)
+  "Say which part of TEXT was shown and which offsets lead to the rest."
+  (format nil "~%[Showing characters ~D-~D of ~D. Read on with offset=~D.~
+               ~@[ Later parts: ~{~A~^, ~}.~]]"
+          offset end (length text) end
+          (loop for (heading . start) in (%headings-after text end)
+                collect (format nil "~A: offset=~D" heading start))))
+
+(defun %add-page-text (result path &key brief offset note (start 0))
+  "Set RESULT's content to the text of the page at PATH, and return RESULT.
+OFFSET is the caller's place to read from and START the default for it.  NOTE is
+put before the text.  When text is left after the part shown, it ends with a
+notice and RESULT gets a next_offset.  A BRIEF text is shown from its beginning."
+  (let ((text (or (%extract-text-from-html path :brief brief)
+                  (return-from %add-page-text result)))
+        (offset (cond (brief 0) (offset) (t start))))
+    (unless (<= 0 offset (max 0 (1- (length text))))
+      (reject-input "offset ~D is ~:[negative~;past the end of this page (~D characters)~]."
+                    offset (plusp offset) (length text)))
+    (let* ((end (%window-end text offset))
+           (cut (< end (length text))))
+      (when cut
+        (setf (gethash "next_offset" result) end))
+      (setf (gethash "content" result)
+            (text-content (format nil "~@[~A~%~%~]~A~@[~A~]"
+                                  note
+                                  (subseq text offset end)
+                                  (and cut (%cut-notice text offset end))))))
+    result))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Main Lookup Function
 ;;; ---------------------------------------------------------------------------
 
-(defun %lookup-query (query &key (include-content t) brief)
+(defparameter *loop-keyword-sections*
+  '(("6.1.2.1" "for" "as")
+    ("6.1.2.1.1" "from" "downfrom" "upfrom" "to" "downto" "upto" "below" "above" "by")
+    ("6.1.2.1.2" "in")
+    ("6.1.2.1.3" "on")
+    ("6.1.2.1.4" "then")
+    ("6.1.2.1.5" "across")
+    ("6.1.2.1.6" "being" "each" "using" "hash-key" "hash-keys" "hash-value" "hash-values")
+    ("6.1.2.1.7" "symbols" "present-symbol" "present-symbols"
+     "external-symbol" "external-symbols")
+    ("6.1.2.2" "with")
+    ("6.1.3" "collect" "collecting" "appending" "nconcing" "counting" "into"
+     "maximize" "maximizing" "minimize" "minimizing" "sum" "summing")
+    ("6.1.4" "repeat" "while" "until" "always" "never" "thereis")
+    ("6.1.5" "do" "doing")
+    ("6.1.6" "else" "end" "it")
+    ("6.1.7.1" "named")
+    ("6.1.7.2" "initially" "finally")
+    ("6.1.1.7" "of-type"))
+  "LOOP keywords by the section that describes them.
+Keywords that also name a standard symbol with a page (COUNT, WHEN) find that page.")
+
+(defparameter *format-directive-sections*
+  '((#\C . "22.3.1.1") (#\% . "22.3.1.2") (#\& . "22.3.1.3") (#\| . "22.3.1.4")
+    (#\~ . "22.3.1.5") (#\R . "22.3.2.1") (#\D . "22.3.2.2") (#\B . "22.3.2.3")
+    (#\O . "22.3.2.4") (#\X . "22.3.2.5") (#\F . "22.3.3.1") (#\E . "22.3.3.2")
+    (#\G . "22.3.3.3") (#\$ . "22.3.3.4") (#\A . "22.3.4.1") (#\S . "22.3.4.2")
+    (#\W . "22.3.4.3") (#\_ . "22.3.5.1") (#\I . "22.3.5.3") (#\/ . "22.3.5.4")
+    (#\T . "22.3.6.1") (#\< . "22.3.6.2") (#\> . "22.3.6.3") (#\* . "22.3.7.1")
+    (#\[ . "22.3.7.2") (#\] . "22.3.7.3") (#\{ . "22.3.7.4") (#\} . "22.3.7.5")
+    (#\? . "22.3.7.6") (#\( . "22.3.8.1") (#\) . "22.3.8.2") (#\P . "22.3.8.3")
+    (#\; . "22.3.9.1") (#\^ . "22.3.9.2") (#\Newline . "22.3.9.3"))
+  "Sections of the FORMAT directives, by the character that names the directive.")
+
+(defun %loop-keyword-section (query)
+  "Return the section describing the LOOP keyword QUERY, or NIL."
+  (let ((keyword (string-left-trim ":" (%trim query))))
+    (car (find-if (lambda (row) (member keyword (rest row) :test #'string-equal))
+                  *loop-keyword-sections*))))
+
+(defun %format-directive-section (query)
+  "Return the section describing the first FORMAT directive in QUERY, or NIL."
+  (cl-ppcre:register-groups-bind (name)
+      ("(?s)^~(?:'.|[-+\\d,vV#:@])*(.)" (string-left-trim " " query))
+    (if (and (search name "<>") (cl-ppcre:scan "~(?::@?|@:)>" query))
+        "22.3.5.2"                      ; ~:> makes it a logical block
+        (cdr (assoc (char name 0) *format-directive-sections* :test #'char-equal)))))
+
+(defun %edit-distance (a b)
+  "Return the number of single-character edits that turn A into B."
+  (let ((row (loop for j from 0 to (length b) collect j)))
+    (loop for x across a
+          for i from 1
+          do (setf row (loop with left = i
+                             for y across b
+                             for (diagonal above) on row
+                             collect left into next
+                             do (setf left (min (1+ left) (1+ above)
+                                                (+ diagonal (if (char= x y) 0 1))))
+                             finally (return (append next (list left))))))
+    (car (last row))))
+
+(defun %words (string)
+  "Return the words of STRING, upcased; hyphens belong to a word."
+  (remove "" (cl-ppcre:split "[^A-Z0-9*+-]+" (string-upcase string)) :test #'string=))
+
+(defun %similar-names (query)
+  "Return up to five symbol map names that QUERY may have meant, best first."
+  (let* ((words (%words query))
+         (joined (format nil "~{~A~^-~}" words))
+         (allowed (max 1 (floor (length joined) 4)))
+         (scored '()))
+    (flet ((offer (name score) (push (cons score name) scored)))
+      (when (rest words)
+        (dolist (word words)
+          (let ((name (and (>= (length word) 4) (%canonical-name word))))
+            (when name (offer name 1)))))
+      (loop for name being the hash-keys of (%get-symbol-map)
+            for distance = (if (<= (abs (- (length name) (length joined))) allowed)
+                               (%edit-distance joined name)
+                               most-positive-fixnum)
+            do (cond ((<= distance allowed) (offer name distance))
+                     ((and (>= (length joined) 4) (search joined name))
+                      (offer name (+ allowed (- (length name) (length joined))))))))
+    (let ((names (remove-duplicates
+                  (mapcar #'cdr (sort scored (lambda (a b)
+                                               (or (< (car a) (car b))
+                                                   (and (= (car a) (car b))
+                                                        (string< (cdr a) (cdr b)))))))
+                  :test #'string= :from-end t)))
+      (subseq names 0 (min 5 (length names))))))
+
+(defun %sections-titled (query)
+  "Return up to five section numbers whose titles hold every main word of QUERY."
+  (let ((words (remove-if (lambda (word)
+                            (or (< (length word) 3)
+                                (member word '("AND" "THE" "FOR" "EXAMPLE" "EXAMPLES")
+                                        :test #'string=)))
+                          (%words query))))
+    (when words
+      (loop for (number . title) in (%section-titles)
+            when (every (lambda (word) (search word title :test #'char-equal)) words)
+              collect number into numbers
+            finally (return (subseq numbers 0 (min 5 (length numbers))))))))
+
+(defun %reject-unknown-query (query)
+  "Signal that QUERY names nothing in the HyperSpec, with what it may have meant."
+  (let ((names (%similar-names query))
+        (sections (%sections-titled query)))
+    (reject-input "No HyperSpec entry found for '~A'.~
+                   ~@[ Did you mean ~{'~(~A~)'~^, ~}?~]~
+                   ~@[ Sections with these words: ~{~A~^; ~}.~]~
+                   ~:[~; Verify it is a standard Common Lisp symbol or valid ~
+                   section number.~]"
+                  query names (mapcar #'%describe-section sections)
+                  (not (or names sections)))))
+
+(defun %lookup-name (name kind &key include-content brief offset)
+  "Return the HyperSpec fields of NAME, a symbol map name.
+KIND selects one of several entries; without it the preferred one is shown,
+with a note naming the others."
+  (let* ((entries (%name-entries name))
+         (entry (if kind (assoc kind entries :test #'string=) (first entries)))
+         (relative (if entry (cdr entry) (%symbol-relative-path name)))
+         (path (merge-pathnames relative (%get-clhs-root)))
+         (local (probe-file path))
+         (others (loop for (other) in entries
+                       unless (string= other (car entry))
+                         collect (%entry-query name other)))
+         (result (make-ht "symbol" (string-downcase name)
+                          "url" (%page-url relative)
+                          "source" (if local "local" "remote"))))
+    (when entry
+      (setf (gethash "entry" result) (car entry)
+            (gethash "other_entries" result) (coerce others 'vector)))
+    (when (and include-content local)
+      (%add-page-text result path
+                      :brief brief :offset offset
+                      :start (if (equal (car entry) "Glossary Entry")
+                                 (%glossary-term-start path name)
+                                 0)
+                      :note (when (and entry (null kind) (null offset))
+                              (format nil "[~A has several entries. This is the ~A; ~
+                                           for the others use ~{query='~A'~^, ~}.]"
+                                      name (car entry) others))))
+    result))
+
+(defun %glossary-term-start (path name)
+  "Return the offset of NAME's definition in the glossary page at PATH, or 0."
+  (or (cl-ppcre:scan (format nil "(?mi)^~A [a-z]+\\."
+                             (cl-ppcre:quote-meta-chars name))
+                     (%extract-text-from-html path))
+      0))
+
+(defun %lookup-query (query &key (include-content t) brief offset)
   "Resolve QUERY and return its HyperSpec fields and optional text content."
-  (if (%section-number-p query)
-      (clhs-lookup-section query :include-content include-content :brief brief)
-      ;; Symbol lookup
-      (let* ((normalized (string-upcase (string-trim " " query)))
-             (url (%symbol-url query))
-             (local-path (%symbol-local-path query))
-             (is-local (and local-path (probe-file local-path))))
-        (unless url
-          (reject-input "No HyperSpec entry found for '~A'. ~
-                  Verify it is a standard Common Lisp symbol or valid section number."
-                        query))
-        (let ((result (make-ht "symbol" (string-downcase normalized)
-                               "url" url
-                               "source" (if is-local "local" "remote"))))
-          (when (and include-content is-local)
-            (let ((content (%extract-text-from-html local-path :brief brief)))
-              (when content
-                (setf (gethash "content" result)
-                      (text-content content)))))
-          result))))
+  (flet ((name (name &optional kind)
+           (%lookup-name name kind :include-content include-content
+                                   :brief brief :offset offset))
+         (section (number &optional note)
+           (clhs-lookup-section number :include-content include-content
+                                       :brief brief :offset offset
+                                       :note (and (null offset) note))))
+    (let (found kind)
+      (cond
+        ((%section-number-p query) (section query))
+        ((setf found (%canonical-name query)) (name found))
+        ((setf (values found kind) (%split-entry-query query)) (name found kind))
+        ((setf found (%format-directive-section query))
+         (section found (format nil "[FORMAT directive ~A: section ~A.]"
+                                (%trim query) found)))
+        ((eql 0 (search "~" (%trim query)))
+         (reject-input "No FORMAT directive found in '~A'. Section 22.3 lists them ~
+                        (query='22.3')."
+                       query))
+        ((setf found (%loop-keyword-section query))
+         (section found (format nil "[~:@(~A~) is a LOOP keyword: section ~A. ~
+                                     query='loop' has the whole syntax.]"
+                                (string-left-trim ":" (%trim query)) found)))
+        (t (%reject-unknown-query query))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Tool Definition
@@ -295,34 +578,38 @@ the Description sentinel is reached."
   :group :clhs
   :description "Look up a symbol or section in the Common Lisp HyperSpec (ANSI standard).
 
-Accepts either:
-- Symbol names: 'loop', 'format', 'handler-case', 'defmethod'
+Accepts:
+- Symbol names: 'loop', 'handler-case', '*print-pretty*'
 - Section numbers: '22.3', '3.1.2', '7.1' (auto-detected by digit.digit pattern)
+- FORMAT directives: '~A', '~{' and LOOP keywords: 'maximize', 'across'
+- One entry of a name that has several: 'list (system class)'
 
 Use this tool when you need:
 - Exact syntax for complex macros (LOOP, FORMAT, SETF)
 - Standard behavior guarantees and edge cases
 - Following cross-references like 'See Section 22.3'
 
-Examples:
-  query='loop' - LOOP macro syntax and clauses
-  query='format' - FORMAT function (references Section 22.3)
-  query='22.3' - Formatted Output section (FORMAT directives)
-  query='22.3.1' - Basic Output subsection (~C, ~%, etc.)
+A name with several entries (LIST, SETF, ERROR) returns the operator's page and
+names the queries for the others.  A query that is not found is answered with
+similar names and sections.
 
-The page text comes from the local HyperSpec, capped at 8000 characters. A
-section number must exist there (no remote fallback); a symbol missing locally
-gets only a remote URL. When there is no page text -- include_content=false, or
-that remote case -- the URL is in the JSON 'url' field only, not in the content
-text."
+The page text comes from the local HyperSpec, at most 8000 characters a call.
+A longer page ends with a [Showing characters ...] line that gives the offset to
+read on from and the offsets of later parts such as Examples. A section number
+must exist there (no remote fallback); a symbol missing locally gets only a
+remote URL. When there is no page text -- include_content=false, or that remote
+case -- the URL is in the JSON 'url' field only, not in the content text."
   :args ((query :type :string :required t
-                :description "Symbol name or section number to look up")
+                :description "Symbol name, section number, FORMAT directive or LOOP keyword")
          (include_content :type :boolean :required nil :default t
                           :description "Include extracted text content (default: true)")
          (brief :type :boolean :required nil
                 :description "When true, return only Syntax and Arguments sections (compact).
 Omits Description, Examples, Notes for token efficiency. A page with no Description
-heading (a section page) is cut to 1500 characters instead."))
+heading (a section page) is cut to 1500 characters instead.")
+         (offset :type :integer :required nil
+                 :description "0-based character of the page text to start from, as given
+by the notice on a page that was cut. Ignored with brief."))
   :body
   (result id (clhs-lookup query :include-content include_content
-                                :brief brief)))
+                                :brief brief :offset offset)))

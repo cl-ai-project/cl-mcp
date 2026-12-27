@@ -238,3 +238,234 @@ installed (e.g. minimal CI Quicklisp dists)."
              (when text
                (ok (<= (length text) cl-mcp/src/clhs::+brief-max-chars+)
                    "section page content is capped to +brief-max-chars+")))))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Names with several entries
+;;; ---------------------------------------------------------------------------
+
+(defmacro with-local-hyperspec (&body body)
+  "Run BODY when the HyperSpec pages are installed; otherwise skip."
+  `(with-clhs-or-skip
+     (if (equal "local" (gethash "source" (clhs-lookup "car" :include-content nil)))
+         (progn ,@body)
+         (rove:skip "local CLHS not installed"))))
+
+(defun %text (result)
+  "Return the content text of RESULT, or NIL."
+  (let ((content (gethash "content" result)))
+    (when (and (vectorp content) (plusp (length content)))
+      (gethash "text" (aref content 0)))))
+
+(defun %lookup-error (query &rest arguments)
+  "Return the message of the error that looking up QUERY signals, or NIL."
+  (handler-case (progn (apply #'clhs-lookup query arguments) nil)
+    (error (condition) (princ-to-string condition))))
+
+(defun %ambiguous-names ()
+  "Return the names whose symbol map entry is a page that only lists links."
+  (loop for name being the hash-keys of (cl-mcp/src/clhs::%get-symbol-map)
+          using (hash-value path)
+        when (search "/a_" path) collect name))
+
+(deftest clhs-lookup-ambiguous-name-returns-the-operator-page
+  (with-local-hyperspec
+    (let* ((result (clhs-lookup "setf"))
+           (text (%text result)))
+      (ok (string= "setf" (gethash "symbol" result)))
+      (ok (string= "Macro" (gethash "entry" result)))
+      (ok (search "m_setf_.htm" (gethash "url" result)))
+      (ok (search "newvalue" text) "the text is the macro's page")
+      (ok (search "query='setf (symbol)'" text) "the other entry can be asked for"))))
+
+(deftest clhs-lookup-ambiguous-name-prefers-operators-over-types
+  (with-local-hyperspec
+    (loop for (name entry) in '(("list" "Function") ("error" "Function")
+                                ("values" "Accessor") ("function" "Special Operator")
+                                ("lambda" "Macro") ("*" "Function")
+                                ("method-combination" "System Class")
+                                ("nil" "Constant Variable"))
+          do (ok (equal entry (gethash "entry" (clhs-lookup name :include-content nil)))
+                 name))))
+
+(deftest clhs-lookup-never-returns-a-page-of-links
+  (with-local-hyperspec
+    (let ((names (%ambiguous-names)))
+      (ok (plusp (length names)))
+      (dolist (name names)
+        (ok (not (search "Please select which reference" (%text (clhs-lookup name))))
+            name)))))
+
+(deftest clhs-lookup-selects-one-entry-by-kind
+  (with-local-hyperspec
+    (dolist (query '("list (system class)" "LIST (System Class)" "list system class"))
+      (let ((result (clhs-lookup query :include-content nil)))
+        (ok (string= "list" (gethash "symbol" result)))
+        (ok (search "t_list.htm" (gethash "url" result)) query)))))
+
+(deftest clhs-lookup-every-offered-entry-can-be-looked-up
+  (with-local-hyperspec
+    (dolist (name (%ambiguous-names))
+      (loop for query across (gethash "other_entries"
+                                      (clhs-lookup name :include-content nil))
+            do (ok (null (%lookup-error query)) query)))))
+
+(deftest clhs-lookup-glossary-entry-starts-at-the-term
+  (with-local-hyperspec
+    (let ((text (%text (clhs-lookup "list (glossary entry)"))))
+      (ok (eql 0 (search "list n. 1. a chain of conses" (string-left-trim '(#\Newline) text)))))))
+
+;;; ---------------------------------------------------------------------------
+;;; Long pages
+;;; ---------------------------------------------------------------------------
+
+(deftest clhs-lookup-says-where-a-long-page-was-cut
+  (with-local-hyperspec
+    (let* ((result (clhs-lookup "define-method-combination"))
+           (next (gethash "next_offset" result))
+           (text (%text result)))
+      (ok (integerp next))
+      (ok (search (format nil "offset=~D" next) text))
+      (ok (cl-ppcre:scan "Examples: offset=\\d+" text)
+          "headings past the cut are listed with their offsets"))))
+
+(deftest clhs-lookup-short-page-has-no-cut-notice
+  (with-local-hyperspec
+    (let ((result (clhs-lookup "car")))
+      (ok (null (nth-value 1 (gethash "next_offset" result))))
+      (ok (not (search "offset=" (%text result)))))))
+
+(deftest clhs-lookup-offsets-cover-the-whole-page
+  (with-local-hyperspec
+    (let* ((path (cl-mcp/src/clhs::%symbol-local-path "defstruct"))
+           (whole (cl-mcp/src/clhs::%extract-text-from-html path))
+           (pages (loop for offset = 0 then (gethash "next_offset" result)
+                        for result = (clhs-lookup "defstruct" :offset offset)
+                        for text = (%text result)
+                        for notice = (search "[Showing characters" text :from-end t)
+                        collect (string-right-trim '(#\Newline) (subseq text 0 notice))
+                        while (gethash "next_offset" result))))
+      (ok (> (length pages) 2))
+      (ok (string= (remove #\Newline whole)
+                   (remove #\Newline (format nil "~{~A~}" pages)))
+          "nothing is lost or repeated between the pages"))))
+
+(deftest clhs-lookup-offset-from-the-notice-starts-at-the-heading
+  (with-local-hyperspec
+    (let* ((text (%text (clhs-lookup "define-method-combination")))
+           (offset (parse-integer
+                    (aref (nth-value 1 (cl-ppcre:scan-to-strings
+                                        "Examples: offset=(\\d+)" text))
+                          0))))
+      (ok (eql 0 (search "Examples:" (%text (clhs-lookup "define-method-combination"
+                                                         :offset offset))))))))
+
+(deftest clhs-lookup-rejects-an-offset-outside-the-page
+  (with-local-hyperspec
+    (ok (search "past the end" (%lookup-error "car" :offset 1000000)))
+    (ok (search "offset" (%lookup-error "car" :offset -1)))))
+
+;;; ---------------------------------------------------------------------------
+;;; Spellings that are not in the symbol map
+;;; ---------------------------------------------------------------------------
+
+(deftest clhs-lookup-ignores-package-prefix-and-quote
+  (with-local-hyperspec
+    (dolist (query '("cl:loop" "common-lisp:loop" "CL::LOOP" "'loop" "#'loop" " loop "))
+      (ok (string= "loop" (gethash "symbol" (clhs-lookup query :include-content nil)))
+          query))))
+
+(deftest clhs-lookup-adds-missing-earmuffs
+  (with-local-hyperspec
+    (ok (string= "*print-pretty*"
+                 (gethash "symbol" (clhs-lookup "print-pretty" :include-content nil))))))
+
+(deftest clhs-lookup-rejects-an-empty-query
+  (with-local-hyperspec
+    (dolist (query '("" "  " "cl:" "'"))
+      (ok (search "No HyperSpec entry" (%lookup-error query)) (prin1-to-string query)))))
+
+(deftest clhs-lookup-cut-notice-lists-only-part-headings
+  (with-local-hyperspec
+    (let ((text (%text (clhs-lookup "defstruct"))))
+      (ok (search "Examples: offset=" text))
+      (ok (not (search "For example: offset=" text))))))
+
+(deftest clhs-lookup-loop-keyword-returns-its-section
+  (with-local-hyperspec
+    (loop for (query section) in '(("maximize" "6.1.3") ("summing" "6.1.3")
+                                   (":across" "6.1.2.1.5") ("thereis" "6.1.4"))
+          for result = (clhs-lookup query)
+          do (ok (equal section (gethash "section" result)) query)
+             (ok (search "LOOP keyword" (%text result)) query))
+    (ok (equal "count" (gethash "symbol" (clhs-lookup "count" :include-content nil)))
+        "a standard symbol wins over the keyword")))
+
+(deftest clhs-loop-keyword-sections-mention-their-keywords
+  (with-local-hyperspec
+    (loop for (section . keywords) in cl-mcp/src/clhs::*loop-keyword-sections*
+          for text = (cl-mcp/src/clhs::%extract-text-from-html
+                      (cl-mcp/src/clhs::%section-local-path section))
+          do (dolist (keyword keywords)
+               (ok (cl-ppcre:scan (format nil "(?i)\\b~A\\b" keyword) text)
+                   (format nil "~A in ~A" keyword section))))))
+
+(deftest clhs-lookup-format-directive-returns-its-section
+  (with-local-hyperspec
+    (loop for (query section) in '(("~A" "22.3.4.1") ("~a" "22.3.4.1") ("~:*" "22.3.7.1")
+                                   ("~{~}" "22.3.7.4") ("~5,'0d" "22.3.2.2")
+                                   ("~v,'*A" "22.3.4.1") ("~%" "22.3.1.2")
+                                   ("~~" "22.3.1.5") ("~<" "22.3.6.2")
+                                   ("~<~:>" "22.3.5.2"))
+          do (ok (equal section (gethash "section" (clhs-lookup query :include-content nil)))
+                 query))))
+
+(deftest clhs-format-directive-sections-cover-chapter-22-3
+  ;; The section headings are the check on the hand-written table.
+  (with-local-hyperspec
+    (let ((table (mapcar #'cdr cl-mcp/src/clhs::*format-directive-sections*))
+          (headings (loop for (number . title) in (cl-mcp/src/clhs::%section-titles)
+                          when (eql 0 (search "Tilde " title)) collect number)))
+      ;; Logical blocks share ~< with justification and are chosen by the closing ~:>.
+      (ok (null (set-exclusive-or table (remove "22.3.5.2" headings :test #'string=)
+                                  :test #'string=))))))
+
+(deftest clhs-lookup-unknown-format-directive-points-to-the-chapter
+  (with-local-hyperspec
+    (ok (search "22.3" (%lookup-error "~Q")))))
+
+;;; ---------------------------------------------------------------------------
+;;; Suggestions
+;;; ---------------------------------------------------------------------------
+
+(deftest clhs-lookup-suggests-near-names
+  (with-local-hyperspec
+    (loop for (query name) in '(("defmethod-combination" "define-method-combination")
+                                ("method combination" "method-combination")
+                                ("define-method-combination examples"
+                                 "define-method-combination")
+                                ("setf expand" "setf")
+                                ("mutliple-value-bind" "multiple-value-bind"))
+          do (ok (search (format nil "'~A'" name) (%lookup-error query)) query))))
+
+(deftest clhs-lookup-suggests-sections-by-title
+  (with-local-hyperspec
+    (ok (search "12.1.4.1" (%lookup-error "Rule of Float and Rational Contagion")))))
+
+(deftest clhs-lookup-says-nothing-about-names-that-resemble-none
+  (with-local-hyperspec
+    (ok (not (search "Did you mean" (%lookup-error "qqxxzzyyqq"))))))
+
+(deftest clhs-lookup-missing-section-lists-the-nearest-ones
+  (with-local-hyperspec
+    (let* ((result (clhs-lookup "22.3.3.3.1"))
+           (text (%text result)))
+      (ok (gethash "isError" result))
+      (ok (search "22.3.3.3 Tilde G" text)))
+    (let ((text (%text (clhs-lookup "6.1.99"))))
+      (ok (search "6.1.3 Value Accumulation Clauses" text)
+          "the subsections of the nearest parent are listed"))))
+
+(deftest clhs-lookup-malformed-section-numbers-are-not-found
+  (with-local-hyperspec
+    (dolist (query '("22..3" "22.0" "22.3.99999999" "0" "99"))
+      (ok (gethash "isError" (clhs-lookup query)) query))))
