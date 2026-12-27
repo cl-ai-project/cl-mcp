@@ -21,7 +21,7 @@
   (:import-from #:cl-mcp/src/utils/deadline
                 #:coerce-timeout-seconds #:elapsed-milliseconds)
   (:import-from #:cl-mcp/src/utils/sanitize
-                #:sanitize-error-message)
+                #:sanitize-error-message #:condition-type-name)
   (:import-from #:cl-mcp/src/request-lifecycle
                 #:register-request
                 #:unregister-request
@@ -131,6 +131,8 @@ null an inline call would never have sent."
 (defparameter %proxy-bindings%
   '(("CL-MCP/SRC/POOL" . "GET-OR-ASSIGN-WORKER")
     ("CL-MCP/SRC/POOL" . "FIND-SESSION-WORKER")
+    ("CL-MCP/SRC/POOL" . "POOL-WORKER-INIT-FAILED")
+    ("CL-MCP/SRC/POOL" . "INIT-FAILED-WORKER-ID")
     ("CL-MCP/SRC/WORKER-CLIENT" . "WORKER-RPC")
     ("CL-MCP/SRC/WORKER-CLIENT" . "WORKER-CRASHED")
     ("CL-MCP/SRC/WORKER-CLIENT" . "WORKER-CRASHED-REASON")
@@ -506,10 +508,10 @@ told here, once."
         (t
          (log-event :debug "proxy.worker-rpc-error"
                     "session" session-id "method" method
-                    "error" (princ-to-string condition))
+                    "error" (condition-type-name condition))
          ;; The worker answered, with an error: the request ran.
          (fail (format nil "Worker error: ~A"
-                       (sanitize-error-message (princ-to-string condition)))
+                       (sanitize-error-message condition))
                (if (eq outcome :completed) :completed outcome)))))))
 
 (defun %dispatch-to-worker (record session-id method worker params preserve-json-types)
@@ -544,6 +546,21 @@ An explicit queue limit gets no RPC margin. Only those calls ask for timings."
           (setf (gethash "queue_wait_ms" result) wait-ms))
         result))))
 
+(defun %log-pool-error (session-id method condition)
+  "Log why the pool had no worker for a request. The pool's own errors are about the
+pool, and are logged as they read. A failed init hook's report can include the
+application's data: the log names the worker, and pool-status has the report."
+  (if (typep condition (%resolve "CL-MCP/SRC/POOL" "POOL-WORKER-INIT-FAILED"))
+      (log-event :warn "proxy.pool-error"
+                 "session" session-id
+                 "method" method
+                 "worker" (funcall (%resolve "CL-MCP/SRC/POOL" "INIT-FAILED-WORKER-ID") condition)
+                 "error" (condition-type-name condition))
+      (log-event :warn "proxy.pool-error"
+                 "session" session-id
+                 "method" method
+                 "error" (sanitize-error-message condition))))
+
 (defun %run-proxied-request (record session-id method params preserve-json-types)
   "Run the registered request RECORD: find its worker, and send it -- unless
 it was cancelled first, which is checked at every boundary before the send
@@ -565,14 +582,11 @@ sent, because it was written against state the session no longer has."
                 (when (cancellation-requested-p record)
                   (return-from %run-proxied-request
                     (%cancelled-before-run-result events bound)))
-                (log-event :warn "proxy.pool-error"
-                           "session" session-id
-                           "method" method
-                           "error" (princ-to-string e))
+                (%log-pool-error session-id method e)
                 (return-from %run-proxied-request
                   (%proxy-error-result
                    (format nil "Pool error: ~A"
-                           (sanitize-error-message (princ-to-string e)))
+                           (sanitize-error-message e))
                    :not-executed :events events :worker-in-place bound)))))))
     ;; A cancellation that arrived while the worker was being found or
     ;; started: the worker stays the session's, the request does not run.

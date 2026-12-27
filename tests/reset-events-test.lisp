@@ -329,6 +329,9 @@ return it: a reset the session is owed and has not been told."
   (%owe-owner-a-crash -32)
   (unwind-protect
        (let* ((cl-mcp/src/proxy::*current-session-id* "owner")
+              (cl-mcp/src/log:*log-level* :warn)
+              (cl-mcp/src/log:*log-context* nil)
+              (cl-mcp/src/log:*log-stream* (make-string-output-stream))
               (cl-mcp/src/proxy::%cached-get-or-assign%
                 (progn (cl-mcp/src/proxy::%ensure-cached-bindings)
                        (lambda (session)
@@ -339,11 +342,35 @@ return it: a reset the session is owed and has not been told."
               (text (result-text result)))
          (declare (ignorable cl-mcp/src/proxy::%cached-get-or-assign%))
          (ok (search "Pool error" text))
+         (let ((log (get-output-stream-string cl-mcp/src/log:*log-stream*)))
+           (ok (search "proxy.pool-error" log))
+           (ok (search "Pool size limit reached." log) "the log says why"))
          (ok (equal '((-32 . :crashed)) (told-in text)))
          (ok (not (search "now using" text)) "no worker was found, so none is claimed")
          (ok (not (search "new worker" text)))
          (ok (equal "not-executed" (execution-status result))))
     (discard-session-resets "owner")))
+
+(deftest a-failed-init-hook-is-logged-by-worker-and-type
+  (let* ((cl-mcp/src/proxy::*current-session-id* "owner")
+         (cl-mcp/src/log:*log-level* :warn)
+         (cl-mcp/src/log:*log-context* nil)
+         (cl-mcp/src/log:*log-stream* (make-string-output-stream))
+         (cl-mcp/src/proxy::%cached-get-or-assign%
+           (progn (cl-mcp/src/proxy::%ensure-cached-bindings)
+                  (lambda (session)
+                    (declare (ignore session))
+                    (error 'cl-mcp/src/pool:pool-worker-init-failed
+                           :id 601 :reason "Invalid owner=fixture-601"))))
+         (text (result-text (cl-mcp/src/proxy:proxy-to-worker
+                             9 "worker/eval" (make-hash-table :test 'equal))))
+         (log (get-output-stream-string cl-mcp/src/log:*log-stream*)))
+    (declare (ignorable cl-mcp/src/proxy::%cached-get-or-assign%))
+    (ok (search "owner=fixture-601" text) "the client reads the whole reason")
+    (ok (search "proxy.pool-error" log) log)
+    (ok (search "\"worker\":601" log) log)
+    (ok (search "POOL-WORKER-INIT-FAILED" log) log)
+    (ok (null (search "fixture-601" log)) "the application's data stays out of the log")))
 
 (deftest pending-replacement-is-reported-with-owed-reset
   (%owe-owner-a-crash -452)

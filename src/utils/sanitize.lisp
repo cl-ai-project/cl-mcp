@@ -5,11 +5,12 @@
   (:import-from #:cl-ppcre
                 #:regex-replace-all)
   (:import-from #:yason)
-  (:import-from #:cl-mcp/src/utils/printing
-                #:bounded-princ-to-string)
+  (:import-from #:cl-mcp/src/utils/bounded-stream
+                #:call-with-output-prefix)
   (:export #:sanitize-for-json
            #:sanitize-error-message
            #:sanitize-condition-text
+           #:condition-type-name
            #:transport-safe-json
            #:write-json-control-escape
            #:decode-json-text
@@ -128,208 +129,210 @@ princ-to-string then sanitized."
                 (t (vector-push-extend char result) (incf i)))))
     (coerce result 'string)))
 
-(defun %after-printed-prefix (prefix text start)
-  "Return the first index after PREFIX when it starts at START in TEXT."
-  (let ((end (+ start (length prefix))))
-    (and (<= end (length text)) (string-equal prefix text :start2 start :end2 end) end)))
+(defconstant +message-limit+ 500
+  "How many characters SANITIZE-ERROR-MESSAGE returns at most.")
 
-(defun %printed-field-separator-p (ch)
-  "True when CH separates values or introduces a quoted field in printed Lisp text."
-  (or (find ch '(#\Space #\Tab #\Newline #\Return #\Page))
-      (find ch "([{'`,:=<>#)")))
+(defconstant +report-object-limit+ 120
+  "How many characters one object may take in an error report. It fits the names
+objects usually print (a method, an ASDF component), and leaves most of the 500
+characters of a message to the cause.")
 
-(defstruct (%printed-frame (:constructor %make-printed-frame (start finished-thread-p)))
-  "A pending object and its position in the retained message."
-  start
-  finished-thread-p
-  (list-depth 0)
-  (tentatively-closed-p nil))
+(defconstant +report-scan-limit+ 1000
+  "How many characters an object may write before its printer is stopped. More than
++REPORT-OBJECT-LIMIT+, which does not count the indentation of broken lines.")
 
-(setf (documentation '%printed-frame-start 'function)
-      "Index of this object's opening # in the retained output."
-      (documentation '%printed-frame-finished-thread-p 'function)
-      "True when SBCL's finished-thread header identifies the enclosing value list."
-      (documentation '%printed-frame-list-depth 'function)
-      "Number of open Lisp list parentheses inside this printed object."
-      (documentation '%printed-frame-tentatively-closed-p 'function)
-      "True after the first possible short close has been applied to the output.")
+(defconstant +report-object-depth+ 50
+  "How many objects may print one within another before the outermost is given up.
+*PRINT-LEVEL* does not count these when an object's printer calls FORMAT, and a chain
+of thousands would use up the stack.")
 
-(defun %printed-name-character-p (ch)
-  (or (alphanumericp ch) (find ch "-+:<>=*/_&!%?$.")))
+(defconstant +report-limit+ 100000
+  "How many characters a report may write before it is stopped. Far more than the 500
+that are kept, since blank text and a Stream: section are taken out first.")
 
-(defun %printed-character-end (message start)
-  "Return the exclusive end of the character or character name at START."
-  (if (alphanumericp (char message start))
-      (or (position-if-not (lambda (ch) (or (alphanumericp ch) (find ch "-_+")))
-                           message :start (1+ start))
-          (length message))
-      (1+ start)))
+(defvar *report-object-depth* 0
+  "How many objects are printing around the current one, in an error report.")
 
-(defun %printed-function-end (message start address thread-p single-parent-p)
-  "Return the end of a named function when its name or context identifies it.
-Only look inside a bare name. Reader punctuation and a new #< start other values."
-  (let* ((symbol-start (or (%after-printed-prefix "#:" message start) start))
-         (end (or (position-if-not #'%printed-name-character-p message :start symbol-start)
-                  (length message)))
-         (angle (position #\> message :start symbol-start :end end)))
-    (when angle
-      (cond
-        ;; A named function with an identity, e.g. #:NUMBER->TEXT {123}>.
-        ((and (eql end (first address)) (char/= (char message (1- end)) #\>))
-         (second address))
-        ;; An initial > names the function, as in #<FUNCTION >> or #<FUNCTION >=>.
-        ((or (= angle symbol-start) (char= (char message (1- angle)) #\:))
-         (let ((close (position #\> message :start (1+ angle) :end end)))
-           (when close (1+ close))))
-        ;; A thread prints its return values before its own identity. A
-        ;; bare function name can end at a comma, list delimiter or space.
-        ;; Standalone, preserve ambiguous trailing diagnostic punctuation.
-        ((and (char= (char message (1- end)) #\>)
-              (or thread-p (and single-parent-p (eql end (first address)))))
-         end)))))
+(defvar *open-reports* '()
+  "The conditions whose reports are printing, the innermost first.")
 
-(defun %opaque-printed-object-end (message start addresses parents)
-  "Return the end when a printed name and its identity identify an entire object."
-  (let ((identity (first addresses))
-        (name (%after-printed-prefix "#<FUNCTION " message start)))
-    (cond
-      ((and identity (or (%after-printed-prefix "#<WAITQUEUE " message start)
-                         (%after-printed-prefix "#<SB-THREAD:WAITQUEUE " message start)))
-       ;; Waitqueue names are printed verbatim. A short close before a separate
-       ;; printed object must not borrow that object's identity.
-       (let ((close (position #\> message :start start :end identity)))
-         (if (and close (%printed-field-separator-p (char message (1+ close)))
-                  (search "#<" message :start2 (1+ close) :end2 identity))
-             (1+ close)
-             (second addresses))))
-      (name
-       (%printed-function-end message name addresses
-                              (and parents (%printed-frame-finished-thread-p (first parents)))
-                              (and parents (null (cdr parents)))))
-      ;; The default CLOS printer writes a single type name before its identity.
-      ;; A delimiter within that name, as in ARG->RESULT, belongs to the type.
-      ((and identity (< (+ start 2) identity)
-            (or (null parents) (char/= (char message (1- identity)) #\>))
-            (loop for i from (+ start 2) below identity
-                  for ch = (char message i)
-                  always (or (%printed-name-character-p ch) (find ch "\"|\\"))))
-       (second addresses)))))
+(defparameter *standard-dispatch* (copy-pprint-dispatch nil)
+  "The printers of the standard pretty printer.")
 
-(defun %finished-thread-p (message start)
-  "Match SBCL's result header at START, examining only the type and optional name."
-  (let ((name (or (%after-printed-prefix "#<THREAD " message start)
-                  (%after-printed-prefix "#<SB-THREAD:THREAD " message start))))
-    (when name
-      (if (and (< name (length message)) (char= (char message name) #\"))
-          (loop for i from (1+ name) below (length message)
-                for ch = (char message i)
-                do (case ch
-                     (#\\ (incf i))
-                     (#\" (return (%after-printed-prefix " FINISHED values:" message (1+ i))))))
-          (%after-printed-prefix "FINISHED values:" message name)))))
+(defun %print-standard (stream object)
+  "Print OBJECT as the standard pretty printer does."
+  (funcall (pprint-dispatch object *standard-dispatch*) stream object))
 
-(defun %strip-printed-objects (message)
-  "Remove complete #<...> representations, preserving the surrounding diagnostic."
-  (let ((first (search "#<" message)))
-    (if (null first)
-        message
-        (let* ((end (length message))
-               (out (make-array end :element-type 'character :fill-pointer first))
-               (addresses (cl-ppcre:all-matches " \\{[0-9A-Fa-f]+\\}>" message :start first))
-               (openings nil)
-               (quote-delimiter nil)
-               (field-end nil))
-          (replace out message :end2 first)
-          ;; Keep unfinished objects in OUT. Closing a frame drops only its own text.
-          (loop for i from first below end
-                for ch = (char message i)
-                for frame = (first openings)
-                for field-start-p = (and frame (or (eql i field-end)
-                                                   (%printed-field-separator-p
-                                                    (char message (1- i)))))
-                do (vector-push ch out)
-                   (loop while (and addresses (<= (second addresses) i))
-                         do (setf addresses (cddr addresses)))
-                   (cond
-                     (quote-delimiter
-                      (cond ((and (char= ch #\\) (< (1+ i) end))
-                             (vector-push (char message (incf i)) out))
-                            ((char= ch quote-delimiter)
-                             (setf quote-delimiter nil field-end (1+ i)))))
-                     ((and frame (char= ch #\\) (char= (char message (1- i)) #\#)
-                           (< (1+ i) end))
-                      (setf field-end (%printed-character-end message (1+ i)))
-                      (loop while (< (1+ i) field-end)
-                            do (vector-push (char message (incf i)) out)))
-                     ((and frame (find ch "\"|")
-                           (or field-start-p
-                               ;; A printed pathname introduces its string with #P.
-                               (and (char= ch #\") (>= i 2)
-                                    (char-equal (char message (1- i)) #\P)
-                                    (char= (char message (- i 2)) #\#))))
-                      (setf quote-delimiter ch))
-                     ((and (char= ch #\#) (< (1+ i) end) (char= (char message (1+ i)) #\<)
-                           (or (null frame) field-start-p))
-                      (let ((opaque-end (%opaque-printed-object-end message i addresses openings)))
-                        (if opaque-end
-                            (progn (decf (fill-pointer out)) (setf i (1- opaque-end)))
-                            (push (%make-printed-frame (1- (fill-pointer out))
-                                                       (%finished-thread-p message i))
-                                  openings))))
-                     ((and frame (char= ch #\() (or field-start-p
-                                                    (plusp (%printed-frame-list-depth frame))))
-                      (incf (%printed-frame-list-depth frame)))
-                     ((and frame (char= ch #\)) (plusp (%printed-frame-list-depth frame)))
-                      (decf (%printed-frame-list-depth frame))
-                      (setf field-end (1+ i)))
-                     ((and frame (char= ch #\>))
-                      (cond ((or (eql (1+ i) (second addresses))
-                                 (and (zerop (%printed-frame-list-depth frame))
-                                      (not (%printed-frame-finished-thread-p frame))))
-                             (pop openings)
-                             (setf (fill-pointer out) (%printed-frame-start frame)))
-                            ;; Keep text after the first possible short close. If a matching
-                            ;; enclosing close arrives later, the same frame removes it.
-                            ((not (%printed-frame-tentatively-closed-p frame))
-                             (setf (fill-pointer out) (%printed-frame-start frame)
-                                   (%printed-frame-tentatively-closed-p frame) t))))))
-          out))))
+(defun %print-report-object (stream object)
+  "Print OBJECT as it prints itself, unless that takes more than
++REPORT-OBJECT-LIMIT+ characters or fails: then print its type and identity.
+What OBJECT prints within itself counts as part of it. A class, generic function,
+method, package or file stream always keeps its name."
+  (cond ((> *report-object-depth* +report-object-depth+)
+         (error "Objects nested too deep for an error report"))
+        ((plusp *report-object-depth*)
+         (let ((*report-object-depth* (1+ *report-object-depth*)))
+           (print-object object stream)))
+        ((or (typep object '(or class generic-function method package file-stream))
+             ;; ~A of a condition is a report, bounded with the one it is part of.
+             (and (typep object 'condition) (not *print-escape*)))
+         (print-object object stream))
+        (t
+         (let* ((failed nil)
+                (text (call-with-output-prefix
+                       +report-scan-limit+
+                       (lambda (out)
+                         ;; PRINT-OBJECT, not WRITE: circle notation has already met
+                         ;; OBJECT, and would print it as a label.
+                         (handler-case (let ((*report-object-depth* 1))
+                                         (print-object object out))
+                           ((or error storage-condition) () (setf failed t)))))))
+           (if (or failed
+                   (= (length text) +report-scan-limit+)
+                   (> (length (cl-ppcre:regex-replace-all "\\s+" text " "))
+                      +report-object-limit+))
+               (print-unreadable-object (object stream :type t :identity t))
+               (write-string text stream))))))
+
+(defun %print-report-argument (stream object)
+  "Print OBJECT, a list, array or object, in an error report. Circle notation is off
+in the text of the report, and on from here for all that OBJECT holds, so that it
+looks at each argument by itself. A condition printed with ~A is a report as well."
+  (cond (*print-circle*
+         (if (typep object '(or cons array))
+             (%print-standard stream object)
+             (%print-report-object stream object)))
+        ((and (typep object 'condition) (not *print-escape*))
+         (if (or (member object *open-reports*)
+                 (> (length *open-reports*) +report-object-depth+))
+             (print-unreadable-object (object stream :type t :identity t))
+             (let ((*open-reports* (cons object *open-reports*)))
+               (print-object object stream))))
+        (t
+         (let ((*print-circle* t))
+           (write object :stream stream)))))
+
+(defparameter *report-dispatch*
+  (let ((table (copy-pprint-dispatch nil)))
+    (set-pprint-dispatch '(or cons (and array (not string))
+                           standard-object structure-object condition)
+                         #'%print-report-argument 1 table)
+    ;; SBCL's structure for the comma of a backquoted form, which only the standard
+    ;; pretty printer shows as a comma.
+    (set-pprint-dispatch 'sb-impl::comma #'%print-standard 2 table)
+    table)
+  "The printer of error reports only: the session's own is left alone.")
+
+(defun %without-stream-section (report)
+  "Return REPORT without the Stream: section SBCL appends to a reader error, and all
+after it. The section has a line of its own. An object that says \"Stream:\" about
+itself does not start one."
+  (loop for start = (search "Stream: #<" report)
+          then (search "Stream: #<" report :start2 (1+ start))
+        while start
+        do (let ((before (position-if-not (lambda (char) (find char '(#\Space #\Tab #\Return)))
+                                          report :end start :from-end t)))
+             (when (and before (char= #\Newline (char report before)))
+               (return (subseq report 0 before))))
+        finally (return report)))
+
+(defun %report-text (object &key omit-unnamed-stream)
+  "Return OBJECT's report, with each object it prints at length summarized and
+without the Stream: section SBCL appends to a reader error.
+This has to happen while the report prints: once it is text, an object's
+delimiters cannot be told from those in a name.
+What a report prints can be anything it was given, and only circle notation, level
+and length together make the printing end soon: the first stops a cycle, the others
+a merely huge object (alone they do not stop #1=(#1# . #1#), which holds 50^8
+elements within them).
+Circle notation is turned on for each argument (%PRINT-REPORT-ARGUMENT), not for the
+report. For a report it would label an argument printed twice, and lose one printed
+with both ~S and ~A. In a logical block it would look only at the block's list, and
+miss the rest. That relies on the pretty printer: a reporter that turns it off is
+stopped by +REPORT-LIMIT+, unless it makes the text of a circular object first."
+  (let ((*print-escape* nil)
+        (*print-readably* nil)
+        (*print-pretty* t)
+        (*print-circle* nil)
+        (*print-level* 8)
+        (*print-length* 50)
+        ;; The session's limits on lines would cut the report short, or let a
+        ;; printer that goes on fill a line without end.
+        (*print-lines* nil)
+        (*print-right-margin* nil)
+        (*print-pprint-dispatch* *report-dispatch*)
+        (*report-object-depth* 0)
+        (*open-reports* (list object)))
+    (let ((text (%without-stream-section
+                 (call-with-output-prefix
+                  +report-limit+
+                  (lambda (out)
+                    (if (typep object 'condition)
+                        (print-object object out)
+                        (princ object out)))))))
+      (if omit-unnamed-stream
+          (%without-unnamed-stream text object)
+          text))))
+
+(defun %message-line (text)
+  "Return TEXT as one line of at most +MESSAGE-LIMIT+ characters, with each
+#P\"...\" pathname unwrapped to the path itself."
+  (let* ((paths (cl-ppcre:regex-replace-all "#P\"([^\"]*)\"" text "\\1"))
+         (line (string-trim " " (cl-ppcre:regex-replace-all "\\s+" paths " "))))
+    (if (> (length line) +message-limit+)
+        (concatenate 'string (subseq line 0 (- +message-limit+ 3)) "...")
+        line)))
 
 (defun sanitize-error-message (msg)
-  "Sanitize an error message for external consumption.
-Strips SBCL internal object representations (#<...>), multi-line
-Stream: sections, and truncates to a reasonable length.  Returns a
-clean string suitable for JSON-RPC error responses."
-  (when (null msg) (return-from sanitize-error-message ""))
-  (unless (stringp msg)
-    (setf msg (princ-to-string msg)))
-  (setf msg (%strip-printed-objects msg))
-  ;; Unwrap #P"..." pathname literals (SBCL file error messages) to show the actual path
-  (setf msg (cl-ppcre:regex-replace-all "#P\"([^\"]*)\"" msg "\\1"))
-  ;; Remove multi-line "Stream:" sections that SBCL appends
-  (setf msg (cl-ppcre:regex-replace-all "(?s)\\s*Stream:.*" msg ""))
-  ;; Collapse multiple spaces into one
-  (setf msg (cl-ppcre:regex-replace-all "\\s+" msg " "))
-  ;; Trim whitespace
-  (setf msg (string-trim '(#\Space #\Tab #\Newline #\Return) msg))
-  ;; Truncate to reasonable length
-  (when (> (length msg) 500)
-    (setf msg (concatenate 'string (subseq msg 0 497) "...")))
-  msg)
+  "Return MSG as one line of at most 500 characters for an error response.
+Unwraps #P\"...\" pathnames, drops the Stream: section SBCL appends to reader
+errors and collapses whitespace. Given a condition rather than its text, an
+object that prints at length is reported by type and identity, so that it does
+not use up the 500 characters before the cause. This is for legibility and hides
+nothing. Text already present in MSG, including #<...> inside a name, is not
+parsed as an object."
+  (cond ((null msg) "")
+        ;; In text the section may have lost its own line.
+        ((stringp msg) (%message-line (subseq msg 0 (search "Stream: #<" msg))))
+        (t (%message-line (%report-text msg)))))
+
+(defun %without-unnamed-stream (text condition)
+  "Return TEXT, CONDITION's report, without the \" on #<...>\" that names the
+stream CONDITION is about, unless that is a stream on a file, whose printed form
+names the file. Any other stream here is one the server made to read some text,
+and says nothing to a client. (The test is not for STRING-STREAM: once its extent
+has ended SBCL puts a stand-in of another type in a condition's stream slot.)"
+  (let ((stream (and (typep condition 'stream-error)
+                     (ignore-errors (stream-error-stream condition)))))
+    (if (and (streamp stream) (not (typep stream 'file-stream)))
+        ;; A filled report can break the line on either side of "on".
+        (let ((name (let ((*print-readably* nil)) (prin1-to-string stream))))
+          (cl-ppcre:regex-replace
+           (concatenate 'string "(?<!\\s)\\s+on\\s+" (cl-ppcre:quote-meta-chars name))
+           text ""))
+        text)))
 
 (defun sanitize-condition-text (condition)
   "Return CONDITION's report text fit for a client. The implementation's own
 END-OF-FILE (its exact type, not a subtype) is described as \"unexpected end
-of input\": its report names the stream object, which SANITIZE-ERROR-MESSAGE
-would strip down to a dangling \"end of file on\". A subtype with a report
-of its own (cst's UNTERMINATED-SOURCE, which says what is still open) keeps
-that text, and anything else goes through SANITIZE-ERROR-MESSAGE.
-The report is printed by BOUNDED-PRINC-TO-STRING: a report can print an object
+of input\": its report names only the stream object that was read, often a
+string stream of the server's own. A subtype with a report of its own (cst's
+UNTERMINATED-SOURCE, which says what is still open) keeps that text, and
+anything else reads as SANITIZE-ERROR-MESSAGE gives it, less the stream it was
+read from when that is not a file (see %WITHOUT-UNNAMED-STREAM).
+The report is printed within bounds (see %REPORT-TEXT): it can print an object
 it was given, and one that is circular -- the reader's fixup node in the report
 of a #S it could not build, say -- would otherwise print forever."
   (if (eq (type-of condition) 'end-of-file)
       "unexpected end of input"
-      (sanitize-error-message (bounded-princ-to-string condition))))
+      (%message-line (%report-text condition :omit-unnamed-stream t))))
+
+(defun condition-type-name (condition)
+  "Return the name of CONDITION's type, without its package, for a log entry that
+leaves the report out. TYPE-OF returns the class itself once the class is no longer
+found under its name, as after (setf (find-class 'name) nil) in a session."
+  (let ((type (type-of condition)))
+    (string (if (symbolp type) type (class-name type)))))
 
 (declaim (inline %unsendable-json-char-p))
 (defun %unsendable-json-char-p (char)
@@ -530,7 +533,7 @@ its text while the stream still exists."
                             (error 'json-encoding-error
                                    :message (or (ignore-errors
                                                  (sanitize-condition-text condition))
-                                                (string (type-of condition))))))))
+                                                (condition-type-name condition)))))))
     (let ((*print-base* 10)
           (*print-radix* nil)
           ;; PRINC consults the pprint dispatch table when this is true, and

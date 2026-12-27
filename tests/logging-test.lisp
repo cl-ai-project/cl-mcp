@@ -39,6 +39,23 @@
           (ok (search "\"event\":\"rpc.dispatch\"" s))
           (ok (search "\"event\":\"rpc.result\"" s)))))))
 
+(deftest logging-json-encoding-errors-keeps-payloads-out-of-logs
+  ;; An unencodable ID is put back on retry, so both attempts fail.
+  (let ((*log-level* :warn)
+        (*log-stream* (make-string-output-stream))
+        (*log-context* nil)
+        (reply (make-hash-table :test #'equal)))
+    (setf (gethash "id" reply) (make-condition 'simple-error :format-control "private-value"))
+    (let ((response (yason:parse (cl-mcp/src/protocol::%encode-json reply)))
+          (log (get-output-stream-string *log-stream*)))
+      (ok (= -32603 (gethash "code" (gethash "error" response))))
+      (ok (not (search "private-value" log)))
+      (with-input-from-string (lines log)
+        (dolist (event '("json-encode-retry" "json-encode-failed"))
+          (let ((record (yason:parse (read-line lines))))
+            (ok (equal event (gethash "event" record)))
+            (ok (equal "JSON-ENCODING-ERROR" (gethash "reason" record)))))))))
+
 (define-condition circular-report-error (error)
   ((object :initarg :object :reader circular-report-object))
   (:report (lambda (condition stream)
@@ -80,6 +97,18 @@ without bounds, a circular one never ends."))
          (let ((s (log-of "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")))
            (ok (search "\"event\":\"rpc.internal\"" s) "rpc.internal is written")
            (ok (search "the handler broke" s) "with the condition's message")))))
+    (testing "a notification failure keeps its cause after an argument that prints at length"
+      (call-with-failing-handler
+       (make-condition 'simple-error
+                       :format-control "Cannot read ~S: no such option"
+                       :format-arguments
+                       (let ((long (make-string 700 :initial-element #\x)))
+                         (list (make-condition 'simple-error :format-control long))))
+       (lambda ()
+         (let ((s (log-of "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")))
+           (ok (search "Cannot read" s))
+           (ok (search "SIMPLE-ERROR" s))
+           (ok (search "no such option" s))))))
     (testing "a failure whose condition cannot be printed is still logged"
       (call-with-failing-handler
        (make-condition 'simple-error)

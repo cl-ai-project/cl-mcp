@@ -170,8 +170,8 @@ fixture did not create, so the cleanup fails while the body unwinds."
                          cl-mcp/src/utils/sanitize:sanitize-error-message
                          cl-mcp/src/request-lifecycle:unregister-request)))
     (ok (= 4 (length (contract-names))))
-    (ok (= 55 (length (property-names))))
-    (ok (= 55 (length (remove-duplicates (property-names)))))
+    (ok (= 56 (length (property-names))))
+    (ok (= 56 (length (remove-duplicates (property-names)))))
     (ok (%same-names-p (remove-if-not (lambda (name)
                                         (string= "CL-MCP/SPECS/CONCURRENCY"
                                                  (package-name (symbol-package name))))

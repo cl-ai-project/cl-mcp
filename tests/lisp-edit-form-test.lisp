@@ -4288,9 +4288,30 @@ handling and return the file's text afterwards."
               (setf err (princ-to-string e))))
           (ok err "should signal content-unrepairable-error")
           (ok (search "(reader: " err) "the reader's own error is still appended")
-          (ok (null (search "#<" err)) "no #<...> object representation leaks")
+          (ok (null (search "#<" err)) "the reader's own string stream is not named")
           (ok (search "replace it with \")\"." err)
               "the multi-line diagnosis itself is untouched"))))))
+
+(deftest lisp-edit-form-refusal-hides-the-cl-reader-s-stream
+  (testing "with a readtable the CL reader reads the content, and its errors name its stream"
+    (with-temp-file "tests/tmp/edit-form-refusal-cl-reader.lisp"
+        (format nil "(defun target () :old)~%")
+      (lambda (path)
+        (loop for (content expected) in '(("(defun target () :new) foo::" "after reading a colon")
+                                          ("(defun target () #\\" "after escape")
+                                          ("(defun target () 1/0)" "failed to build ratio"))
+              for message = (handler-case
+                                (progn (lisp-edit-form :file-path path
+                                                       :form-type "defun"
+                                                       :form-name "target"
+                                                       :operation "replace"
+                                                       :readtable :standard
+                                                       :content content)
+                                       "")
+                              (error (e) (princ-to-string e)))
+              do (ok (search expected message) message)
+                 (ng (search "#<" message)
+                     (format nil "the server's string stream is not named for ~A" content)))))))
 
 (deftest lisp-edit-form-refusal-does-not-instruct-when-the-reader-failed-elsewhere
   (testing "a ] the scan trips over is only described when the reader stopped on #?"

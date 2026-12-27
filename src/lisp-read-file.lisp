@@ -40,6 +40,7 @@
   (:import-from #:cl-mcp/src/utils/sanitize
                 #:encode-json-text
                 #:sanitize-for-json
+                #:sanitize-condition-text
                 #:sanitize-error-message)
   (:import-from #:cl-mcp/src/utils/nesting #:lisp-nesting-limit)
   (:import-from #:cl-mcp/src/utils/strings
@@ -865,7 +866,7 @@ in-readtable, a reader error recovery cannot pass), DISPLAY ends saying where."
                         (zerop start)
                         (string-right-trim '(#\Newline) display)
                         (and again (cst-node-end-line last-node))
-                        (and again (sanitize-error-message (princ-to-string again))))
+                        (and again (sanitize-condition-text again)))
                 count))))))
 
 (defun %format-lisp-file (text name-scanner content-scanner include-comments
@@ -1314,7 +1315,7 @@ is used instead of Eclector, which means comments are NOT preserved."))
                   :protocol-version (protocol-version state)))
     (error (e)
       (let ((msg (sanitize-for-json
-                  (sanitize-error-message (format nil "~A" e)))))
+                  (sanitize-error-message e))))
         (if (and (protocol-version state)
                  (string>= (protocol-version state) "2025-11-25"))
             (result id (make-ht "content" (text-content msg) "isError" t))

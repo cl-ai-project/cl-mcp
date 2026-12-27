@@ -126,8 +126,8 @@ read (so a LIMIT read can be told apart from a whole file)."
                "limit" limit
                "fd" (fd-count))
     (multiple-value-bind (text truncated file-length remaining)
-        ;; Name the path outside the stream object (the sanitizer removes
-        ;; that object), and get the external format before the stream closes.
+        ;; Name the path itself, not the stream object, and get the external
+        ;; format before the stream closes.
         (handler-bind
             ((sb-int:stream-decoding-error
                (lambda (e)

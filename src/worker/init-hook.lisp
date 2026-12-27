@@ -12,7 +12,8 @@
                 #:make-lock #:with-lock-held)
   (:import-from #:cl-mcp/src/system-loader-core #:load-system)
   (:import-from #:cl-mcp/src/repl-core #:repl-eval)
-  (:import-from #:cl-mcp/src/utils/sanitize #:sanitize-error-message)
+  (:import-from #:cl-mcp/src/utils/sanitize
+                #:sanitize-error-message #:condition-type-name)
   (:import-from #:cl-mcp/src/tools/helpers #:make-ht #:transient-error)
   (:import-from #:cl-mcp/src/log #:log-event)
   (:export #:*asdf-load-lock*
@@ -234,8 +235,11 @@ a :failed init and leaves the worker fully usable."
       (serious-condition (e)
         (let ((msg (or (ignore-errors (sanitize-error-message e)) "init failed")))
           (%set-init-state :failed :error msg)
+          ;; The report belongs in the init state. It can include the
+          ;; application's data.
           (ignore-errors
-            (log-event :warn "worker.init.failed" "error" msg)))))))
+            (log-event :warn "worker.init.failed"
+                       "error" (condition-type-name e))))))))
 
 (defun handle-init-start (params)
   "worker/init-start handler.  Spawns the init runner on a background

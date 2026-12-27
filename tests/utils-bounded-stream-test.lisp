@@ -12,7 +12,8 @@
                 #:make-bounded-output-stream
                 #:bounded-output-string
                 #:bounded-output-dropped
-                #:bounded-output-tail))
+                #:bounded-output-tail
+                #:call-with-output-prefix))
 
 (in-package #:cl-mcp/tests/utils-bounded-stream-test)
 
@@ -238,3 +239,9 @@ three!" s)
     (let ((s (make-bounded-output-stream 100)))
       (write-string "anything" s)
       (ok (null (bounded-output-tail s))))))
+
+(deftest call-with-output-prefix-stops-the-writer
+  (testing "what fits is returned whole"
+    (ok (equal "abc" (call-with-output-prefix 10 (lambda (s) (write-string "abc" s))))))
+  (testing "a writer that goes on is stopped at the limit"
+    (ok (equal "ababa" (call-with-output-prefix 5 (lambda (s) (loop (write-string "ab" s))))))))

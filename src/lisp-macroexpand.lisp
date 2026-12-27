@@ -143,4 +143,4 @@ compile-file runs it; defaults to the in-package in effect at the form, else CL-
       (%error-response state id -32602 (sanitize-for-json (princ-to-string e))))
     (error (e)
       (%error-response state id -32603
-                       (sanitize-for-json (sanitize-error-message (format nil "~A" e)))))))
+                       (sanitize-for-json (sanitize-error-message e))))))
