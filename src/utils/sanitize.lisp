@@ -351,17 +351,33 @@ the printer and so through a pprint dispatch entry the session set for integers.
   (write-char (char "0123456789ABCDEF" (ash code -4)) stream)
   (write-char (char "0123456789ABCDEF" (logand code 15)) stream))
 
+(defun %escaped-surrogate (json index)
+  "Return :HIGH or :LOW when a \\uXXXX escape at INDEX of JSON names that half of
+a UTF-16 surrogate pair, and NIL when no such escape starts there."
+  (when (and (<= (+ index 6) (length json))
+             (char= (char json index) #\\)
+             (char= (char json (+ index 1)) #\u)
+             (char-equal (char json (+ index 2)) #\d)
+             (digit-char-p (char json (+ index 4)) 16)
+             (digit-char-p (char json (+ index 5)) 16))
+    (case (digit-char-p (char json (+ index 3)) 16)
+      ((8 9 10 11) :high)
+      ((12 13 14 15) :low))))
+
 (defun transport-safe-json (json)
   "Return JSON, an encoded JSON text, with every character that would break
 the transport rewritten; JSON itself when it holds none.
 
-- A lone UTF-16 surrogate (U+D800-U+DFFF) becomes U+FFFD.  Yason escapes a
-  character above U+FFFF as a \\uXXXX surrogate pair, which is plain ASCII, but
-  writes a lone surrogate as the character itself -- and a UTF-8 stream cannot
+- A lone UTF-16 surrogate (U+D800-U+DFFF) becomes U+FFFD, written as itself or
+  as a \\uXXXX escape.  Yason escapes a character above U+FFFF as a \\uXXXX
+  surrogate pair, which is plain ASCII and is left alone.  Until 2026-12 it wrote
+  a lone surrogate as the character itself -- and a UTF-8 stream cannot
   encode one.  The write then signals: a worker writing to the parent died, and
   the parent writing to a client broke the HTTP response, dropped the TCP
-  connection, or ended the stdio loop.  A client's JSON \"\\uDFFF\" decodes to
-  one, and so does (code-char #xDFFF) in evaluated code.
+  connection, or ended the stdio loop.  Since then it writes the escape, which
+  is sent but which a strict parser refuses.  A client's JSON \"\\uDFFF\" decodes
+  to one, and so does (code-char #xDFFF) in evaluated code.  Two lone ones that
+  the newer yason writes side by side as a pair cannot be told from a pair.
 - A control character below U+0020 becomes its \\u00XX escape.  Yason 0.7.x
   escapes only \\b \\f \\n \\r \\t and writes the others raw, which no JSON
   parser accepts (RFC 8259 section 7): one NUL in a repl-eval result_preview made
@@ -372,27 +388,41 @@ the transport rewritten; JSON itself when it holds none.
 Applied to the encoded text rather than by changing yason's escaping, so it
 holds for every yason version and every field whatever produced it, and leaves
 the yason that a user's own code runs in the worker as it was.  It is safe
-because yason writes no other character below U+0020 and no surrogate outside a
-JSON string, where an escape means the same character.
+because yason writes no other character below U+0020, no surrogate and no
+backslash outside a JSON string, where an escape means the same character.
 
-One scan when there is nothing to rewrite, with the predicate open-coded (a
-POSITION-IF would call it for every character); otherwise the text before the
-first such character is copied whole and only the rest is gone through."
-  (let ((first (loop for index from 0 below (length json)
-                     when (%unsendable-json-char-p (char json index))
-                       return index)))
-    (if (null first)
-        json
-        (with-output-to-string (out)
-          (write-string json out :end first)
-          (loop for index from first below (length json)
-                for char = (char json index)
-                for code = (char-code char)
-                do (cond ((<= #xD800 code #xDFFF)
-                          (write-char (code-char #xFFFD) out))
-                         ((and (< code #x20) (/= code 9) (/= code 10) (/= code 13))
-                          (write-json-control-escape code out))
-                         (t (write-char char out))))))))
+One scan, with the predicate open-coded (a POSITION-IF would call it for every
+character).  An escape is stepped over whole, so an escaped backslash never
+reads as the start of the next one.  Nothing is copied before the first
+character to rewrite."
+  (let ((end (length json))
+        (index 0)
+        (copied 0)
+        (out nil))
+    (flet ((rewrite (width code)
+             ;; Write CODE's stand-in for the WIDTH characters at INDEX.
+             (unless out (setf out (make-string-output-stream)))
+             (write-string json out :start copied :end index)
+             (if (< code #x20)
+                 (write-json-control-escape code out)
+                 (write-char (code-char #xFFFD) out))
+             (incf index width)
+             (setf copied index)))
+      (loop while (< index end)
+            do (let ((char (char json index)))
+                 (cond ((char= char #\\)
+                        (let ((half (%escaped-surrogate json index)))
+                          (cond ((null half) (incf index 2))
+                                ((and (eq half :high)
+                                      (eq :low (%escaped-surrogate json (+ index 6))))
+                                 (incf index 12))
+                                (t (rewrite 6 #xD800)))))
+                       ((%unsendable-json-char-p char) (rewrite 1 (char-code char)))
+                       (t (incf index))))))
+    (cond (out
+           (write-string json out :start copied)
+           (get-output-stream-string out))
+          (t json))))
 
 (defun copy-stack-string (string)
   "Return STRING for a JSON value, copying it if its storage ends at unwind.

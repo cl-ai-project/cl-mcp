@@ -40,7 +40,9 @@ at the start and the end of its output. CI uses `CL_MCP_TEST_TIER=full rove cl-m
 for the standard full tier. A second job sets `CL_MCP_TEST_COALTON=1` to run generated
 Coalton projects and the optional reader, edit, search and instance-query suites. Both jobs
 report discovery and toolchain versions. The optional job first loads the pinned dependency
-in isolation. See [Coalton test setup](docs/tools.md#testing-coalton). CI runs the opt-in
+in isolation. See [Coalton test setup](docs/tools.md#testing-coalton). Those jobs take the newest
+Quicklisp dist; `test (older libraries)` runs the full tier on the 2024-10-12 dist, since cl-mcp
+reads internals of Rove and output of yason that differ between releases. CI runs the opt-in
 cl-spec suites in a separate job. A process-tier suite run by name (`run-tests`, or `rove:run` on it)
 always runs whole.
 A change to the pool, workers, transports, timeouts or cancellation needs the full tier before

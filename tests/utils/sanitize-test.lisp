@@ -9,6 +9,7 @@
                 #:sanitize-error-message
                 #:sanitize-condition-text
                 #:transport-safe-json)
+  (:import-from #:bordeaux-threads)
   (:import-from #:yason))
 
 (in-package #:cl-mcp/tests/utils/sanitize-test)
@@ -776,6 +777,33 @@ symbols of this file unqualified whatever package the test is run from."
   (testing "a lone surrogate becomes U+FFFD"
     (ok (string= (format nil "\"a~Cb\"" (code-char #xFFFD))
                  (transport-safe-json (format nil "\"a~Cb\"" (code-char #xDC00)))))))
+
+(deftest transport-safe-json-replaces-escaped-lone-surrogates
+  ;; Raw input on purpose: yason writes a lone surrogate as an escape since
+  ;; 2026-12, so the rewrite is exercised whatever yason the test image has.
+  (let ((replacement (string (code-char #xFFFD))))
+    (flet ((check (expected text)
+             (let ((out (transport-safe-json text)))
+               (ok (string= expected out) (format nil "~A gives ~A" text out)))))
+      (testing "either half alone becomes U+FFFD, in either case of the digits"
+        (check (format nil "\"a~Ab\"" replacement) "\"a\\uD800b\"")
+        (check (format nil "\"a~Ab\"" replacement) "\"a\\udfffb\"")
+        (check (format nil "\"~A\"" replacement) "\"\\uDC00\""))
+      (testing "a pair is left alone, and only the half beside it is replaced"
+        (check "\"\\uD83D\\uDE00\"" "\"\\uD83D\\uDE00\"")
+        (check (format nil "\"~A\\uD83D\\uDE00~A\"" replacement replacement)
+               "\"\\uD800\\uD83D\\uDE00\\uDE00\"")
+        (check (format nil "\"~A~A\"" replacement replacement) "\"\\uDE00\\uD83D\""))
+      (testing "an escaped backslash before the same letters is text, not an escape"
+        (check "\"\\\\uD800\"" "\"\\\\uD800\"")
+        (check (format nil "\"\\\\~A\"" replacement) "\"\\\\\\uD800\""))
+      (testing "other escapes, and one cut short, are left alone"
+        (check "\"\\n\\u0041\\\"\\uD7FF\\uE000\"" "\"\\n\\u0041\\\"\\uD7FF\\uE000\"")
+        (check "\"\\uD8" "\"\\uD8")
+        (check "\"\\" "\"\\"))
+      (testing "raw and escaped ones in one text are all replaced"
+        (check (format nil "\"~A~A\\u0001\"" replacement replacement)
+               (format nil "\"~C\\uDC00~C\"" (code-char #xD800) (code-char 1)))))))
 
 (deftest transport-safe-json-returns-clean-text-itself
   (testing "text with nothing to rewrite is returned as the same object"
