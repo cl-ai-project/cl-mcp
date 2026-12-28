@@ -370,6 +370,21 @@ installed (e.g. minimal CI Quicklisp dists)."
     (ok (search "past the end" (%lookup-error "car" :offset 1000000)))
     (ok (search "offset" (%lookup-error "car" :offset -1)))))
 
+(deftest clhs-lookup-offset-zero-is-the-same-as-no-offset
+  ;; 0 is the documented default, so a client may send it on a first lookup.
+  (with-local-hyperspec
+    (dolist (query '("list" "list (glossary entry)" "format" "maximize" "~{" "22.3"))
+      (ok (string= (%text (clhs-lookup query))
+                   (%text (clhs-lookup query :offset 0)))
+          query))))
+
+(deftest clhs-lookup-brief-ignores-the-offset
+  (with-local-hyperspec
+    (dolist (query '("list" "list (glossary entry)" "format" "maximize"))
+      (ok (string= (%text (clhs-lookup query :brief t))
+                   (%text (clhs-lookup query :brief t :offset 100)))
+          query))))
+
 ;;; ---------------------------------------------------------------------------
 ;;; Spellings that are not in the symbol map
 ;;; ---------------------------------------------------------------------------
@@ -508,3 +523,36 @@ installed (e.g. minimal CI Quicklisp dists)."
   (with-local-hyperspec
     (dolist (query '("22..3" "22.0" "22.3.99999999" "0" "99"))
       (ok (gethash "isError" (clhs-lookup query)) query))))
+
+;;; ---------------------------------------------------------------------------
+;;; Appendix A, whose pages are the files 27_*.htm
+;;; ---------------------------------------------------------------------------
+
+(deftest clhs-lookup-reaches-the-appendix-by-file-number
+  (with-local-hyperspec
+    (loop for (query heading) in '(("27" "A. Appendix")
+                                   ("27.1" "A.1 Removed Language Features")
+                                   ("27.1.3" "A.1.3 Removed Operators"))
+          for result = (clhs-lookup query)
+          do (ok (not (gethash "isError" result)) query)
+             (ok (search heading (%text result)) heading))))
+
+(deftest clhs-lookup-reaches-the-appendix-by-its-own-number
+  (with-local-hyperspec
+    (loop for (query section) in '(("A.1" "A.1") ("A.1.3" "A.1.3") ("a.1.3" "A.1.3"))
+          for result = (clhs-lookup query)
+          do (ok (equal section (gethash "section" result)) query)
+             (ok (search (format nil "Section ~A" section) (%text result)) query))))
+
+(deftest clhs-lookup-missing-appendix-section-lists-the-nearest-ones
+  (with-local-hyperspec
+    (dolist (query '("A.1.99" "27.1.99"))
+      (let ((result (clhs-lookup query)))
+        (ok (gethash "isError" result) query)
+        (ok (search "A.1.3 Removed Operators" (%text result)) query)))
+    (ok (gethash "isError" (clhs-lookup "A.0")))
+    (ok (gethash "isError" (clhs-lookup "28")))))
+
+(deftest clhs-lookup-suggests-appendix-sections-by-title
+  (with-local-hyperspec
+    (ok (search "A.1.7" (%lookup-error "Packages No Longer Required")))))

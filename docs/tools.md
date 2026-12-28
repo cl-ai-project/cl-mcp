@@ -2166,7 +2166,7 @@ Input:
 - `query` (string, required): one of
   - a symbol name (`"loop"`, `"handler-case"`); a `cl:` prefix, a leading quote and missing
     earmuffs (`"print-pretty"`) are accepted
-  - a section number (`"22.3"`, `"3.1.2"`)
+  - a section number (`"22.3"`, `"3.1.2"`), or one in appendix A (`"A.1.3"`)
   - one entry of a name that has several (`"list (system class)"`)
   - a FORMAT directive (`"~A"`, `"~{"`) or a LOOP keyword (`"maximize"`), which returns the
     section that describes it; a keyword that is also a standard symbol, such as `count`,
@@ -2175,7 +2175,8 @@ Input:
 - `brief` (boolean, default `false`): stop before the `Description:` heading, so only Syntax
   and Arguments come back; a page with no such heading (a section page) is cut to 1500
   characters
-- `offset` (integer, default 0): character of the page text to start from; ignored with `brief`
+- `offset` (integer, default 0): character of the page text to start from; ignored with `brief`.
+  0 is the same as leaving it out: a glossary entry still starts at its term
 
 Output:
 - `symbol` or `section`: the query identifier (depends on query type)
@@ -2192,14 +2193,15 @@ Output:
 
 The text for `format` opens with a table of the FORMAT directives, one row each with the section
 that describes it (`~{ 22.3.7.4 Iteration`), because the page itself names only section 22.3. A
-lookup with `offset` leaves the table out.
+lookup that reads on from an `offset` leaves the table out.
 
 Errors: a query that names nothing is `No HyperSpec entry found for '…'`, followed by similar
 names and by sections whose titles hold the same words; a section missing from the local
 HyperSpec is `Section X not found in local HyperSpec index`, followed by the nearest existing
 section and its subsections — sections have no remote fallback.
 
-The tool auto-detects a section number: digits and dots only, starting with a digit.
+The tool auto-detects a section number: digits and dots only, starting with a digit or with `A.`
+and a digit.
 
 Example requests:
 ```json

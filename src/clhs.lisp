@@ -94,11 +94,15 @@ If the HyperSpec is not installed locally, attempts to install it first."
 (defun %section-to-filename (section-string)
   "Convert a section number like '22.3.1' to a filename like '22_ca.htm'.
 Each subsection letter corresponds to a=1, b=2, c=3, etc.
-Chapter numbers are zero-padded to 2 digits (e.g., 7 -> 07).
+Chapter numbers are zero-padded to 2 digits (e.g., 7 -> 07); appendix A is 27.
 Returns NIL for a number no section can have, such as '22.0' or '22..3'."
   (let ((parts (mapcar (lambda (part) (parse-integer part :junk-allowed t))
-                       (cl-ppcre:split "\\." section-string))))
-    (when (and parts (every (lambda (n) (and n (<= 1 n 26))) parts))
+                       (cl-ppcre:split "\\." (cl-ppcre:regex-replace
+                                              "^A(?=\\.|$)" section-string "27")))))
+    (when (and parts
+               (every #'identity parts)
+               (<= 1 (first parts) 27)
+               (every (lambda (n) (<= 1 n 26)) (rest parts)))
       (format nil "~2,'0D_~{~A~}.htm"
               (first parts)
               (mapcar (lambda (n) (code-char (+ (char-code #\a) (1- n))))
@@ -122,7 +126,7 @@ Returns NIL for a number no section can have, such as '22.0' or '22..3'."
     (loop for line = (read-line s nil)
           while line
           when (cl-ppcre:register-groups-bind (number title)
-                   ("^(\\d+(?:\\.\\d+)*)\\.? (.*?)</H2>" line)
+                   ("^((?:\\d+|A(?=\\.))(?:\\.\\d+)*)\\.? (.*?)</H2>" line)
                  (cons number (cl-ppcre:regex-replace-all "<[^>]+>" title "")))
             return it)))
 
@@ -156,30 +160,35 @@ Returns NIL for a number no section can have, such as '22.0' or '22..3'."
                            for number = (format nil "~A.~D" parent n)
                            when (%section-local-path number) collect number))))
     (format nil "Section ~A not found in local HyperSpec index. ~
-                 ~:[Chapters are numbered 1 to 26.~;~:*Nearest existing section: ~A~
+                 ~:[Chapters are numbered 1 to 26; the appendix is A.~;~
+                 ~:*Nearest existing section: ~A~
                  ~:[ (it has no subsections)~;~:*~%Its subsections:~{~%  ~A~}~]~]"
             section-string
             (and parent (%describe-section parent))
             (mapcar #'%describe-section children))))
 
 (defun %section-number-p (string)
-  "Return T if STRING looks like a section number (e.g., '22.3', '3.1.2')."
-  (and (> (length string) 0)
-       (every (lambda (c) (or (digit-char-p c) (char= c #\.))) string)
-       (digit-char-p (char string 0))))
+  "Return T if STRING looks like a section number (e.g., '22.3', 'A.1.3')."
+  (and (cl-ppcre:scan "^(?:[aA]\\.)?[0-9][0-9.]*\\z" string) t))
+
+(defun %canonical-section (section-string)
+  "Return SECTION-STRING with appendix A numbered as the HyperSpec prints it.
+The appendix is in files numbered 27, so '27.1.3' and 'a.1.3' are both 'A.1.3'."
+  (cl-ppcre:regex-replace "^(?:27|[aA])(?=\\.|$)" section-string "A"))
 
 (defun clhs-lookup-section (section-string &key (include-content t) brief offset note)
   "Look up a section number (e.g., '22.3') in the local HyperSpec.
 OFFSET and NOTE are as for %ADD-PAGE-TEXT.  Returns a hash table with:
-  - section: The section number
+  - section: The section number, as %CANONICAL-SECTION gives it
   - url: The file:// URL of the page
   - source: 'local'
   - content: Extracted text content (when INCLUDE-CONTENT is true)
 A section that does not exist gives an isError result naming the nearest ones."
-  (let ((path (%section-local-path section-string)))
+  (let* ((section (%canonical-section section-string))
+         (path (%section-local-path section)))
     (cond
       (path
-       (let ((result (make-ht "section" section-string
+       (let ((result (make-ht "section" section
                               "url" (format nil "file://~A" path)
                               "source" "local")))
          (when include-content
@@ -187,8 +196,8 @@ A section that does not exist gives an isError result naming the nearest ones."
          result))
       (t
        (log-event :warn "clhs" "action" "section not found locally"
-                  "section" section-string)
-       (make-ht "content" (text-content (%section-not-found-message section-string))
+                  "section" section)
+       (make-ht "content" (text-content (%section-not-found-message section))
                 "isError" t)))))
 ;;; ---------------------------------------------------------------------------
 ;;; URL and Path Resolution
@@ -562,7 +571,10 @@ with a note naming the others.  FORMAT's page opens with a table of directives."
       0))
 
 (defun %lookup-query (query &key (include-content t) brief offset)
-  "Resolve QUERY and return its HyperSpec fields and optional text content."
+  "Resolve QUERY and return its HyperSpec fields and optional text content.
+An OFFSET of 0, the documented default, is the same as none, and BRIEF ignores it."
+  (when (or brief (eql offset 0))
+    (setf offset nil))
   (flet ((name (name &optional kind)
            (%lookup-name name kind :include-content include-content
                                    :brief brief :offset offset))
@@ -598,7 +610,7 @@ with a note naming the others.  FORMAT's page opens with a table of directives."
 
 Accepts:
 - Symbol names: 'loop', 'handler-case', '*print-pretty*'
-- Section numbers: '22.3', '3.1.2', '7.1' (auto-detected by digit.digit pattern)
+- Section numbers: '22.3', '3.1.2', 'A.1.3' (auto-detected by digit.digit pattern)
 - FORMAT directives: '~A', '~{' and LOOP keywords: 'maximize', 'across'
 - One entry of a name that has several: 'list (system class)'
 
