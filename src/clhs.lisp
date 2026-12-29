@@ -402,26 +402,28 @@ notice and RESULT gets a next_offset.  A BRIEF text ignores OFFSET."
 ;;; ---------------------------------------------------------------------------
 
 (defparameter *loop-keyword-sections*
-  '(("6.1.2.1" "for" "as")
+  '(("6.1.2.1" "for" "as" "and")
     ("6.1.2.1.1" "from" "downfrom" "upfrom" "to" "downto" "upto" "below" "above" "by")
     ("6.1.2.1.2" "in")
     ("6.1.2.1.3" "on")
-    ("6.1.2.1.4" "then")
+    ("6.1.2.1.4" "=" "then")
     ("6.1.2.1.5" "across")
-    ("6.1.2.1.6" "being" "each" "of" "using" "hash-key" "hash-keys" "hash-value" "hash-values")
-    ("6.1.2.1.7" "symbols" "present-symbol" "present-symbols"
+    ("6.1.2.1.6" "being" "each" "the" "of" "using"
+     "hash-key" "hash-keys" "hash-value" "hash-values")
+    ("6.1.2.1.7" "symbol" "symbols" "present-symbol" "present-symbols"
      "external-symbol" "external-symbols")
     ("6.1.2.2" "with")
-    ("6.1.3" "collect" "collecting" "appending" "nconcing" "counting" "into"
-     "maximize" "maximizing" "minimize" "minimizing" "sum" "summing")
+    ("6.1.3" "collect" "collecting" "append" "appending" "nconc" "nconcing"
+     "count" "counting" "into" "maximize" "maximizing" "minimize" "minimizing" "sum" "summing")
     ("6.1.4" "repeat" "while" "until" "always" "never" "thereis")
-    ("6.1.5" "do" "doing")
-    ("6.1.6" "else" "end" "it")
+    ("6.1.5" "do" "doing" "return")
+    ("6.1.6" "if" "when" "unless" "else" "end" "it")
     ("6.1.7.1" "named")
     ("6.1.7.2" "initially" "finally")
     ("6.1.1.7" "of-type"))
   "LOOP keywords by the section that describes them.
-Keywords that also name a standard symbol with a page (COUNT, WHEN) find that page.")
+A keyword that also names a standard symbol (COUNT, WHEN) finds the symbol's page
+unless the query has a colon, as in ':count'.")
 
 (defparameter *format-directive-sections*
   '((#\C . "22.3.1.1") (#\% . "22.3.1.2") (#\& . "22.3.1.3") (#\| . "22.3.1.4")
@@ -444,10 +446,10 @@ Keywords that also name a standard symbol with a page (COUNT, WHEN) find that pa
 (defun %next-format-directive (string start)
   "Return the FORMAT directive at or after START in STRING, or NIL if none is left.
 The values are its character, whether it has a colon, and the position after it.
-Parameters are skipped, so the colon of '~':a' and the second tilde of '~~' do
-not count."
+Parameters and the function name of '~/name/' are skipped, so the colon of '~':a',
+the second tilde of '~~' and a tilde in such a name do not count."
   (multiple-value-bind (from end group-starts group-ends)
-      (cl-ppcre:scan "(?s)~((?:'.|[-+\\d,vV#:@])*)(.)" string :start start)
+      (cl-ppcre:scan "(?s)~((?:'.|[-+\\d,vV#:@])*)(/[^/]*/?|.)" string :start start)
     (when from
       (let ((prefix (subseq string (aref group-starts 0) (aref group-ends 0))))
         (values (char string (aref group-starts 1))

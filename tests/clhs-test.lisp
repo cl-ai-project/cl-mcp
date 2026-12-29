@@ -422,13 +422,33 @@ installed (e.g. minimal CI Quicklisp dists)."
     (ok (equal "count" (gethash "symbol" (clhs-lookup "count" :include-content nil)))
         "a standard symbol wins over the keyword")))
 
+(deftest clhs-lookup-colon-makes-any-loop-keyword-a-keyword
+  ;; Every keyword in the syntax of the macro LOOP.  Those that are also standard
+  ;; symbols (COUNT, WHEN) return the symbol's page without the colon.
+  (with-local-hyperspec
+    (dolist (keyword '("named" "with" "and" "=" "initially" "finally" "do" "doing" "return"
+                       "collect" "collecting" "append" "appending" "nconc" "nconcing" "into"
+                       "count" "counting" "sum" "summing" "maximize" "maximizing" "minimize"
+                       "minimizing" "if" "when" "unless" "else" "end" "it" "while" "until"
+                       "repeat" "always" "never" "thereis" "for" "as" "from" "upfrom" "downfrom"
+                       "to" "upto" "downto" "below" "above" "by" "in" "on" "then" "across"
+                       "being" "each" "the" "of" "using" "hash-key" "hash-keys" "hash-value"
+                       "hash-values" "symbol" "symbols" "present-symbol" "present-symbols"
+                       "external-symbol" "external-symbols" "of-type"))
+      (let ((result (ignore-errors (clhs-lookup (format nil ":~A" keyword) :brief t))))
+        (ok (and result (search "is a LOOP keyword" (%text result))) keyword)))
+    (loop for (query section) in '((":count" "6.1.3") (":append" "6.1.3") (":when" "6.1.6")
+                                   (":return" "6.1.5") (":=" "6.1.2.1.4"))
+          for result = (ignore-errors (clhs-lookup query :include-content nil))
+          do (ok (and result (equal section (gethash "section" result))) query))))
+
 (deftest clhs-loop-keyword-sections-mention-their-keywords
   (with-local-hyperspec
     (loop for (section . keywords) in cl-mcp/src/clhs::*loop-keyword-sections*
           for text = (cl-mcp/src/clhs::%extract-text-from-html
                       (cl-mcp/src/clhs::%section-local-path section))
           do (dolist (keyword keywords)
-               (ok (cl-ppcre:scan (format nil "(?i)\\b~A\\b" keyword) text)
+               (ok (cl-ppcre:scan (format nil "(?i)(?<![\\w-])~A(?![\\w-])" keyword) text)
                    (format nil "~A in ~A" keyword section))))))
 
 (deftest clhs-lookup-format-directive-returns-its-section
@@ -450,6 +470,9 @@ installed (e.g. minimal CI Quicklisp dists)."
                                    ("~<~A~>" "22.3.6.2") ("~10<foo~~:>~>" "22.3.6.2")
                                    ("~<~A~> ~<~A~:>" "22.3.6.2") ("~<~<a~:>~>" "22.3.6.2")
                                    ("~<a~':>" "22.3.6.2")
+                                   ;; A function's name may hold any character but a slash.
+                                   ("~<~/pr~>/~:>" "22.3.5.2") ("~<~/a~</~:>" "22.3.5.2")
+                                   ("~<~/a~:>/~>" "22.3.6.2")
                                    ("~> ~:>" "22.3.6.3"))
           do (ok (equal section (gethash "section" (clhs-lookup query :include-content nil)))
                  query))))

@@ -2170,7 +2170,7 @@ Input:
   - one entry of a name that has several (`"list (system class)"`)
   - a FORMAT directive (`"~A"`, `"~{"`) or a LOOP keyword (`"maximize"`), which returns the
     section that describes it; a keyword that is also a standard symbol, such as `count`,
-    returns the symbol's page
+    returns the symbol's page, and `":count"` the keyword's section
 - `include_content` (boolean, default `true`): include extracted text content from local HyperSpec
 - `brief` (boolean, default `false`): stop before the `Description:` heading, so only Syntax
   and Arguments come back; a page with no such heading (a section page) is cut to 1500
