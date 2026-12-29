@@ -91,14 +91,18 @@ If the HyperSpec is not installed locally, attempts to install it first."
   (%get-symbol-map)
   *clhs-root*)
 
+(defun %section-parts (section-string)
+  "Return the strings between the dots of SECTION-STRING, the empty ones included."
+  (uiop:split-string section-string :separator "."))
+
 (defun %section-to-filename (section-string)
   "Convert a section number like '22.3.1' to a filename like '22_ca.htm'.
 Each subsection letter corresponds to a=1, b=2, c=3, etc.
 Chapter numbers are zero-padded to 2 digits (e.g., 7 -> 07); appendix A is 27.
-Returns NIL for a number no section can have, such as '22.0' or '22..3'."
+Returns NIL for a number no section can have, such as '22.0', '22.' or '22..3'."
   (let ((parts (mapcar (lambda (part) (parse-integer part :junk-allowed t))
-                       (cl-ppcre:split "\\." (cl-ppcre:regex-replace
-                                              "^A(?=\\.|$)" section-string "27")))))
+                       (%section-parts (cl-ppcre:regex-replace
+                                        "^A(?=\\.|$)" section-string "27")))))
     (when (and parts
                (every #'identity parts)
                (<= 1 (first parts) 27)
@@ -151,7 +155,7 @@ Returns NIL for a number no section can have, such as '22.0' or '22..3'."
 
 (defun %section-not-found-message (section-string)
   "Say that SECTION-STRING does not exist and name the sections nearest to it."
-  (let* ((parts (cl-ppcre:split "\\." section-string))
+  (let* ((parts (%section-parts section-string))
          (parent (loop for count from (1- (length parts)) downto 1
                        for number = (format nil "~{~A~^.~}" (subseq parts 0 count))
                        when (%section-local-path number) return number))
@@ -168,13 +172,13 @@ Returns NIL for a number no section can have, such as '22.0' or '22..3'."
             (mapcar #'%describe-section children))))
 
 (defun %section-number-p (string)
-  "Return T if STRING looks like a section number (e.g., '22.3', 'A.1.3')."
-  (and (cl-ppcre:scan "^(?:[aA]\\.)?[0-9][0-9.]*\\z" string) t))
+  "Return T if STRING looks like a section number (e.g., '22.3', 'A', 'A.1.3')."
+  (and (cl-ppcre:scan "^(?:[aA](?:\\.[0-9.]*)?|[0-9][0-9.]*)\\z" string) t))
 
 (defun %canonical-section (section-string)
-  "Return SECTION-STRING with appendix A numbered as the HyperSpec prints it.
+  "Return SECTION-STRING without final dots and with appendix A numbered as printed.
 The appendix is in files numbered 27, so '27.1.3' and 'a.1.3' are both 'A.1.3'."
-  (cl-ppcre:regex-replace "^(?:27|[aA])(?=\\.|$)" section-string "A"))
+  (cl-ppcre:regex-replace "^(?:27|[aA])(?=\\.|$)" (string-right-trim "." section-string) "A"))
 
 (defun clhs-lookup-section (section-string &key (include-content t) brief offset note)
   "Look up a section number (e.g., '22.3') in the local HyperSpec.
@@ -404,7 +408,7 @@ notice and RESULT gets a next_offset.  A BRIEF text ignores OFFSET."
     ("6.1.2.1.3" "on")
     ("6.1.2.1.4" "then")
     ("6.1.2.1.5" "across")
-    ("6.1.2.1.6" "being" "each" "using" "hash-key" "hash-keys" "hash-value" "hash-values")
+    ("6.1.2.1.6" "being" "each" "of" "using" "hash-key" "hash-keys" "hash-value" "hash-values")
     ("6.1.2.1.7" "symbols" "present-symbol" "present-symbols"
      "external-symbol" "external-symbols")
     ("6.1.2.2" "with")
@@ -437,13 +441,45 @@ Keywords that also name a standard symbol with a page (COUNT, WHEN) find that pa
     (car (find-if (lambda (row) (member keyword (rest row) :test #'string-equal))
                   *loop-keyword-sections*))))
 
+(defun %next-format-directive (string start)
+  "Return the FORMAT directive at or after START in STRING, or NIL if none is left.
+The values are its character, whether it has a colon, and the position after it.
+Parameters are skipped, so the colon of '~':a' and the second tilde of '~~' do
+not count."
+  (multiple-value-bind (from end group-starts group-ends)
+      (cl-ppcre:scan "(?s)~((?:'.|[-+\\d,vV#:@])*)(.)" string :start start)
+    (when from
+      (let ((prefix (subseq string (aref group-starts 0) (aref group-ends 0))))
+        (values (char string (aref group-starts 1))
+                (and (find #\: (cl-ppcre:regex-replace-all "(?s)'." prefix "")) t)
+                end)))))
+
+(defun %logical-block-p (string start)
+  "Return T if the ~< that ends at START in STRING is closed by ~:>, not by ~>."
+  (let ((depth 1)
+        (position start))
+    (loop
+      (multiple-value-bind (name colon end) (%next-format-directive string position)
+        (case name
+          ((nil) (return nil))
+          (#\< (incf depth))
+          (#\> (when (zerop (decf depth))
+                 (return colon))))
+        (setf position end)))))
+
 (defun %format-directive-section (query)
-  "Return the section describing the first FORMAT directive in QUERY, or NIL."
-  (cl-ppcre:register-groups-bind (name)
-      ("(?s)^~(?:'.|[-+\\d,vV#:@])*(.)" (string-left-trim " " query))
-    (if (and (search name "<>") (cl-ppcre:scan "~(?::@?|@:)>" query))
-        "22.3.5.2"                      ; ~:> makes it a logical block
-        (cdr (assoc (char name 0) *format-directive-sections* :test #'char-equal)))))
+  "Return the section describing the FORMAT directive QUERY begins with, or NIL.
+'~Newline', as %FORMAT-DIRECTIVE-TABLE prints it, means a tilde and a newline."
+  (let ((text (cl-ppcre:regex-replace "(?i)^(~[:@]*)newline\\s*$"
+                                      (string-left-trim " " query)
+                                      (format nil "\\1~%"))))
+    (when (eql 0 (search "~" text))
+      (multiple-value-bind (name colon end) (%next-format-directive text 0)
+        (cond ((null name) nil)
+              ((or (and (char= name #\>) colon)
+                   (and (char= name #\<) (%logical-block-p text end)))
+               "22.3.5.2")
+              (t (cdr (assoc name *format-directive-sections* :test #'char-equal))))))))
 
 (defun %format-directive-table ()
   "Return the table of FORMAT directives that opens FORMAT's own page.

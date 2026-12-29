@@ -2166,7 +2166,7 @@ Input:
 - `query` (string, required): one of
   - a symbol name (`"loop"`, `"handler-case"`); a `cl:` prefix, a leading quote and missing
     earmuffs (`"print-pretty"`) are accepted
-  - a section number (`"22.3"`, `"3.1.2"`), or one in appendix A (`"A.1.3"`)
+  - a section number (`"22.3"`, `"3.1.2"`), or one in appendix A (`"A"`, `"A.1.3"`)
   - one entry of a name that has several (`"list (system class)"`)
   - a FORMAT directive (`"~A"`, `"~{"`) or a LOOP keyword (`"maximize"`), which returns the
     section that describes it; a keyword that is also a standard symbol, such as `count`,
@@ -2200,8 +2200,8 @@ names and by sections whose titles hold the same words; a section missing from t
 HyperSpec is `Section X not found in local HyperSpec index`, followed by the nearest existing
 section and its subsections — sections have no remote fallback.
 
-The tool auto-detects a section number: digits and dots only, starting with a digit or with `A.`
-and a digit.
+The tool auto-detects a section number: digits and dots only, starting with a digit or with the
+appendix's `A`.
 
 Example requests:
 ```json

@@ -414,7 +414,8 @@ installed (e.g. minimal CI Quicklisp dists)."
 (deftest clhs-lookup-loop-keyword-returns-its-section
   (with-local-hyperspec
     (loop for (query section) in '(("maximize" "6.1.3") ("summing" "6.1.3")
-                                   (":across" "6.1.2.1.5") ("thereis" "6.1.4"))
+                                   (":across" "6.1.2.1.5") ("thereis" "6.1.4")
+                                   ("of" "6.1.2.1.6"))
           for result = (clhs-lookup query)
           do (ok (equal section (gethash "section" result)) query)
              (ok (search "LOOP keyword" (%text result)) query))
@@ -439,6 +440,26 @@ installed (e.g. minimal CI Quicklisp dists)."
                                    ("~<~:>" "22.3.5.2"))
           do (ok (equal section (gethash "section" (clhs-lookup query :include-content nil)))
                  query))))
+
+(deftest clhs-lookup-tells-justification-from-a-logical-block
+  ;; Only the directive that closes the first ~< decides between the two.
+  (with-local-hyperspec
+    (loop for (query section) in '(("~<~A~:>" "22.3.5.2") ("~<~A~:@>" "22.3.5.2")
+                                   ("~<~A~@:>" "22.3.5.2") ("~<~<a~>~:>" "22.3.5.2")
+                                   ("~:>" "22.3.5.2")
+                                   ("~<~A~>" "22.3.6.2") ("~10<foo~~:>~>" "22.3.6.2")
+                                   ("~<~A~> ~<~A~:>" "22.3.6.2") ("~<~<a~:>~>" "22.3.6.2")
+                                   ("~<a~':>" "22.3.6.2")
+                                   ("~> ~:>" "22.3.6.3"))
+          do (ok (equal section (gethash "section" (clhs-lookup query :include-content nil)))
+                 query))))
+
+(deftest clhs-lookup-accepts-the-name-of-the-newline-directive
+  (with-local-hyperspec
+    (dolist (query (list "~Newline" "~newline" "~@Newline" (format nil "~~~%")))
+      (ok (equal "22.3.9.3" (ignore-errors
+                             (gethash "section" (clhs-lookup query :include-content nil))))
+          (prin1-to-string query)))))
 
 (deftest clhs-format-directive-sections-cover-chapter-22-3
   ;; The section headings are the check on the hand-written table.
@@ -472,10 +493,8 @@ installed (e.g. minimal CI Quicklisp dists)."
       (cl-ppcre:do-register-groups (directive section)
           ("(?m)^(~\\S+) (22\\.3\\.\\d+\\.\\d+) \\S" (%text (clhs-lookup "format")))
         (incf rows)
-        (unless (member directive '("~Newline" "~:>") :test #'string=)
-          (ok (equal section (gethash "section" (clhs-lookup directive
-                                                             :include-content nil)))
-              directive)))
+        (ok (equal section (gethash "section" (clhs-lookup directive :include-content nil)))
+            directive))
       (ok (= rows (1+ (length cl-mcp/src/clhs::*format-directive-sections*)))
           "every directive has a row, and ~:> has its own"))))
 
@@ -523,6 +542,40 @@ installed (e.g. minimal CI Quicklisp dists)."
   (with-local-hyperspec
     (dolist (query '("22..3" "22.0" "22.3.99999999" "0" "99"))
       (ok (gethash "isError" (clhs-lookup query)) query))))
+
+(deftest clhs-lookup-malformed-section-number-names-its-real-parent
+  (with-local-hyperspec
+    (loop for (query parent child)
+            in '(("22..3" "section: 22 Printer" "22.3 Formatted Output")
+                 ("22.3..1" "section: 22.3 Formatted Output" "22.3.1 FORMAT Basic Output")
+                 ("A..1" "section: A Appendix" "A.1 Removed Language Features"))
+          for text = (handler-case (%text (clhs-lookup query))
+                       (error (condition) (princ-to-string condition)))
+          do (ok (search parent text) (format nil "~A has parent ~A" query parent))
+             (ok (search child text) (format nil "~A lists ~A" query child)))))
+
+(deftest clhs-lookup-section-number-may-end-with-a-dot
+  ;; Chapter headings are printed so: "22. Printer", "A. Appendix".
+  (with-local-hyperspec
+    (loop for (query section) in '(("22." "22") ("22.3." "22.3") ("A." "A"))
+          do (ok (equal section (ignore-errors
+                                 (gethash "section" (clhs-lookup query :include-content nil))))
+                 query))))
+
+(deftest clhs-lookup-every-section-number-can-be-looked-up
+  ;; Suggestions and results print these numbers, so each must work as a query.
+  (with-local-hyperspec
+    (let ((numbers (mapcar #'car (cl-mcp/src/clhs::%section-titles))))
+      (ok (< 700 (length numbers)))
+      (ok (null (remove-if (lambda (number)
+                             (equal number
+                                    (ignore-errors
+                                     (gethash "section" (clhs-lookup number
+                                                                     :include-content nil)))))
+                           numbers))
+          "no number is refused")
+      (ok (equal "A" (ignore-errors (gethash "section" (clhs-lookup "a" :include-content nil))))
+          "the appendix letter may be in lower case"))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Appendix A, whose pages are the files 27_*.htm
