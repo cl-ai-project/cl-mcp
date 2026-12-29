@@ -87,7 +87,7 @@
     (require :sb-introspect)
     (ok (equal (uiop:symbol-call '#:sb-introspect '#:function-lambda-list #'cl-mcp:clhs-lookup)
                '(cl-mcp/src/clhs::query &key (cl-mcp/src/clhs::include-content t)
-                 cl-mcp/src/clhs::brief)))))
+                 cl-mcp/src/clhs::brief cl-mcp/src/clhs::offset)))))
 
 (deftest test-runner-layer-dependencies
   (let ((backends '("cl-mcp/src/test-runner/rove" "cl-mcp/src/test-runner/fiveam"

@@ -2252,29 +2252,51 @@ Enable the `clhs` group or start `cl-mcp/compat` to use this tool.
 Look up a symbol or section in the Common Lisp HyperSpec (ANSI standard documentation).
 
 Input:
-- `query` (string, required): either a symbol name (e.g., `"loop"`, `"handler-case"`) or a section number (e.g., `"22.3"`, `"3.1.2"`)
+- `query` (string, required): one of
+  - a symbol name (`"loop"`, `"handler-case"`); a `cl:` prefix, a leading quote and missing
+    earmuffs (`"print-pretty"`) are accepted
+  - a section number (`"22.3"`, `"3.1.2"`), or one in appendix A (`"A"`, `"A.1.3"`)
+  - one entry of a name that has several (`"list (system class)"`)
+  - a FORMAT directive (`"~A"`, `"~{"`) or a LOOP keyword (`"maximize"`), which returns the
+    section that describes it; a keyword that is also a standard symbol, such as `count`,
+    returns the symbol's page, and `":count"` the keyword's section
 - `include_content` (boolean, default `true`): include extracted text content from local HyperSpec
 - `brief` (boolean, default `false`): stop before the `Description:` heading, so only Syntax
   and Arguments come back; a page with no such heading (a section page) is cut to 1500
   characters
+- `offset` (integer, default 0): character of the page text to start from; ignored with `brief`.
+  0 is the same as leaving it out: a glossary entry still starts at its term
 
 Output:
 - `symbol` or `section`: the query identifier (depends on query type)
+- `entry`, `other_entries`: for a name with several entries (`list`, `setf`, `error`), the kind
+  of the entry returned and the queries that select the others. Without a kind in the query,
+  the operator's page comes first
 - `url`: HyperSpec URL (`file://` for local, `http://` for a symbol not installed locally)
 - `source`: `"local"` or `"remote"`
-- `content`: the extracted text, at most 8000 characters, as the MCP `content` text (when
-  `include_content` is true and source is local; a remote result has none)
+- `content`: the extracted text, at most 8000 characters of the page, as the MCP `content` text
+  (when `include_content` is true and source is local; a remote result has none). A page with
+  more text ends with a `[Showing characters …]` line that gives the offset to read on from and
+  the offsets of later parts, such as `Examples`
+- `next_offset`: that offset, present only when text is left
 
-Errors: a symbol that is not a standard Common Lisp symbol is `No HyperSpec entry found for
-'…'`; a section missing from the local HyperSpec is `Section X not found in local HyperSpec
-index` — sections have no remote fallback.
+The text for `format` opens with a table of the FORMAT directives, one row each with the section
+that describes it (`~{ 22.3.7.4 Iteration`), because the page itself names only section 22.3. A
+lookup that reads on from an `offset` leaves the table out.
 
-The tool auto-detects whether the query is a section number (digits and dots only, starting with a digit) or a symbol name.
+Errors: a query that names nothing is `No HyperSpec entry found for '…'`, followed by similar
+names and by sections whose titles hold the same words; a section missing from the local
+HyperSpec is `Section X not found in local HyperSpec index`, followed by the nearest existing
+section and its subsections — sections have no remote fallback.
+
+The tool auto-detects a section number: digits and dots only, starting with a digit or with the
+appendix's `A`.
 
 Example requests:
 ```json
 {"method":"tools/call","params":{"name":"clhs-lookup","arguments":{"query":"loop"}}}
 {"method":"tools/call","params":{"name":"clhs-lookup","arguments":{"query":"22.3"}}}
+{"method":"tools/call","params":{"name":"clhs-lookup","arguments":{"query":"define-method-combination","offset":14601}}}
 ```
 
 Notes:
