@@ -259,33 +259,32 @@ making manual intervention from SLIME or another REPL difficult.
 
 ### Codex
 
-Configure in either of these files. Both take the same `[mcp_servers.cl-mcp]` table.
+Configure in either of these files. Both take the same `[mcp_servers.<name>]` tables.
 
 | File | Applies to |
 |------|------------|
-| `~/.codex/config.toml` | Every project. `codex mcp add` always writes to this file. |
-| `.codex/config.toml` at the root of a project's repository | That project only. Commit it to share the setup. |
+| User file: `~/.codex/config.toml`, or `$CODEX_HOME/config.toml` if you set `CODEX_HOME` | Every project. `codex mcp add` always writes to this file. |
+| Project file: `.codex/config.toml` at the root of a project's repository | That project only. Commit it to share the setup. |
 
 Codex reads the project file only in a project that you trust, that is, one with
-`trust_level = "trusted"` under `[projects."/path/to/project"]` in
-`~/.codex/config.toml`. Run `codex mcp list` in the project to see which servers
-are in effect.
+`trust_level = "trusted"` under `[projects."/path/to/project"]` in the user file.
+Run `codex mcp list` in the project to see which servers are in effect.
 
-If both files have an entry named `cl-mcp`, Codex merges the two key by key, and the
+If both files have an entry of the same name, Codex merges the two key by key, and the
 project file wins where both set the same key. Do not give one name a `url` in one file
 and a `command` in the other: Codex then stops with `url is not supported for stdio`.
-A checkout of cl-mcp itself has a project file with a stdio entry named `cl-mcp`; to use
-HTTP there, register the server under another name, such as `cl-mcp-http`. Codex then has
-both servers in that checkout, each with its own Lisp image.
+The examples below therefore use `cl-mcp-http` for HTTP and `cl-mcp` for stdio, which is
+also the name in this repository's own project file. If both are in effect, Codex has two
+servers, each with its own Lisp image.
 
 #### HTTP transport
 
 Codex connects to an HTTP server by itself, without a bridge. Start the server as shown
 for [Claude Code](#http-transport-recommended), then register its address. To use the server
-in one project, write this in the project's `.codex/config.toml`:
+in one project, write this in the project file:
 
 ```toml
-[mcp_servers.cl-mcp]
+[mcp_servers.cl-mcp-http]
 url = "http://127.0.0.1:3000/mcp"
 ```
 
@@ -293,8 +292,11 @@ To register it for every project, run the command below. Codex then tries the se
 every project, even when you have not started it.
 
 ```bash
-codex mcp add cl-mcp --url http://127.0.0.1:3000/mcp
+codex mcp add cl-mcp-http --url http://127.0.0.1:3000/mcp
 ```
+
+`codex mcp add` replaces an entry of the same name in the user file without asking,
+including its `env` and timeouts.
 
 If you started the server with `:token`, put the token in an environment variable, such as
 `CL_MCP_TOKEN`, and name that variable with `bearer_token_env_var = "CL_MCP_TOKEN"` in the
