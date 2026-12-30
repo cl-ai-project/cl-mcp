@@ -14,7 +14,7 @@ system loading, file operations, code introspection, and structure-aware editing
 - **Code intelligence** — symbol lookup and description; callers with their exact call sites and the tests that exercise them; CLOS class hierarchies, slots and generic-function methods; macroexpansion of a form straight from its file; Lisp-aware search and file viewing with collapsed signatures; optional CLHS lookup
 - **Structured test runner** — run Rove, FiveAM and prove tests with pass/fail counts, failure details, and source locations
 - **Worker pool isolation** — eval-dependent tools run in isolated child SBCL processes with automatic crash recovery, circuit breaker, and per-session affinity; an optional init hook can start your app inside the worker
-- **Three transports** — stdio, TCP (multi-client), and Streamable HTTP (for Claude Code)
+- **Three transports** — stdio, TCP (multi-client), and Streamable HTTP (for Claude Code, Codex and other HTTP clients)
 - **Optional project scaffolding** — generate a throwaway package-inferred project with Rove or FiveAM tests
 - **Optional contract checking** — the `cl-spec` tool group (off by default) lists, reads and checks [cl-spec](https://github.com/masatoi/cl-spec) contracts; see [Optional tool groups](docs/tools.md#optional-tool-groups)
 
@@ -217,6 +217,11 @@ counts payload bytes across all chunks. An oversized body receives HTTP 413.
 Malformed UTF-8 receives HTTP 400 with JSON-RPC parse error `-32700`.
 The server closes the connection when it refuses a request with unread body data.
 
+A TCP request line that is not valid UTF-8 is answered with a parse error
+(`-32700`) and the connection goes on. Over stdio the same bytes are decoded with
+U+FFFD in place of each invalid sequence (SBCL reads stdin that way), and the
+request runs.
+
 Across transports, an unknown requested version negotiates the server’s preferred supported
 version. A session using 2025-03-26 accepts JSON-RPC batches after initialization. The
 other supported revisions use individual messages.
@@ -254,7 +259,50 @@ making manual intervention from SLIME or another REPL difficult.
 
 ### Codex
 
-Configure in `~/.codex/config.toml`.
+Configure in either of these files. Both take the same `[mcp_servers.<name>]` tables.
+
+| File | Applies to |
+|------|------------|
+| User file: `~/.codex/config.toml`, or `$CODEX_HOME/config.toml` if you set `CODEX_HOME` | Every project. `codex mcp add` always writes to this file. |
+| Project file: `.codex/config.toml` at the root of a project's repository | That project only. Commit it to share the setup. |
+
+Codex reads the project file only in a project that you trust, that is, one with
+`trust_level = "trusted"` under `[projects."/path/to/project"]` in the user file.
+Run `codex mcp list` in the project to see which servers are in effect.
+
+If both files have an entry of the same name, Codex merges the two key by key, and the
+project file wins where both set the same key. Do not give one name a `url` in one file
+and a `command` in the other: Codex then stops with `url is not supported for stdio`.
+The examples below therefore use `cl-mcp-http` for HTTP and `cl-mcp` for stdio, which is
+also the name in this repository's own project file. If both are in effect, Codex has two
+servers, each with its own Lisp image. To drop one from the user file, run
+`codex mcp remove <name>`.
+
+#### HTTP transport
+
+Codex connects to an HTTP server by itself, without a bridge. Start the server as shown
+for [Claude Code](#http-transport-recommended), then register its address. To use the server
+in one project, write this in the project file:
+
+```toml
+[mcp_servers.cl-mcp-http]
+url = "http://127.0.0.1:3000/mcp"
+```
+
+To register it for every project, run the command below. Codex then tries the server in
+every project, even when you have not started it.
+
+```bash
+codex mcp add cl-mcp-http --url http://127.0.0.1:3000/mcp
+```
+
+`codex mcp add` replaces the whole entry of the same name in the user file without asking.
+Settings that the new command does not give, such as `env`, timeouts or
+`bearer_token_env_var`, are lost.
+
+If you started the server with `:token`, put the token in an environment variable, such as
+`CL_MCP_TOKEN`, and name that variable with `bearer_token_env_var = "CL_MCP_TOKEN"` in the
+entry, or with `--bearer-token-env-var CL_MCP_TOKEN` on the command.
 
 #### Stdio transport
 
@@ -269,36 +317,41 @@ args = ["run", "-s", "cl-mcp", "-e", "(cl-mcp:run)"]
 As with Claude Code's stdio mode, the Lisp process is owned by Codex and
 not easily accessible from SLIME or another REPL.
 
+### Clients that support only stdio
+
+Usually, let the client start cl-mcp, with the same command and arguments as in the
+[stdio setup for Claude Code](#stdio-transport). The bridge below is for connecting such a
+client to a server that you started. Claude Code and Codex do not need it, because they
+support HTTP.
+
 #### TCP transport with stdio bridge
 
-Start a TCP server from your REPL, then point Codex at it via the bundled
+Start a TCP server from your REPL, then point the client at it via the bundled
 Python bridge that translates stdio ↔ TCP:
 
 ```lisp
-;; In your REPL: keep accepting clients, so Codex can reconnect after a restart
+;; In your REPL: keep accepting clients, so the client can reconnect after a restart
 (asdf:load-system :cl-mcp)
 (cl-mcp:ensure-tcp-server-thread :port 12345)
 ```
 
-```toml
-[mcp_servers.cl-mcp]
-command = "python3"
-# Codex starts the bridge from your project, not from the cl-mcp checkout,
-# so give the script's absolute path.
-args = ["/path/to/cl-mcp/scripts/stdio_tcp_bridge.py", "--host", "127.0.0.1", "--port", "12345"]
+```json
+{
+  "mcpServers": {
+    "cl-mcp": {
+      "command": "python3",
+      "args": ["/path/to/cl-mcp/scripts/stdio_tcp_bridge.py", "--host", "127.0.0.1", "--port", "12345"]
+    }
+  }
+}
 ```
 
+The client does not start the bridge from the cl-mcp checkout, so give the script's absolute path.
 `--host` and `--port` default to `127.0.0.1` and `12345`; the bridge also reads
 `LISP_MCP_HOST` and `LISP_MCP_PORT`. (`cl-mcp:start-tcp-server-thread` serves a single
 client and then stops unless given `:accept-once nil`.)
 
-This gives you the same shared-REPL workflow as Claude Code's HTTP mode —
-you keep your SLIME/Sly session while Codex works through the bridge.
-
-A TCP request line that is not valid UTF-8 is answered with a parse error
-(-32700) and the connection goes on. Over stdio the same bytes are decoded with
-U+FFFD in place of each invalid sequence (SBCL reads stdin that way), and the
-request runs.
+You keep your SLIME/Sly session while the client works through the bridge.
 
 ## Worker Pool Isolation
 
