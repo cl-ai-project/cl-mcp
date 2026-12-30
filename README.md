@@ -275,7 +275,8 @@ project file wins where both set the same key. Do not give one name a `url` in o
 and a `command` in the other: Codex then stops with `url is not supported for stdio`.
 The examples below therefore use `cl-mcp-http` for HTTP and `cl-mcp` for stdio, which is
 also the name in this repository's own project file. If both are in effect, Codex has two
-servers, each with its own Lisp image.
+servers, each with its own Lisp image. To drop one from the user file, run
+`codex mcp remove <name>`.
 
 #### HTTP transport
 
@@ -295,8 +296,9 @@ every project, even when you have not started it.
 codex mcp add cl-mcp-http --url http://127.0.0.1:3000/mcp
 ```
 
-`codex mcp add` replaces an entry of the same name in the user file without asking,
-including its `env` and timeouts.
+`codex mcp add` replaces the whole entry of the same name in the user file without asking.
+Settings that the new command does not give, such as `env`, timeouts or
+`bearer_token_env_var`, are lost.
 
 If you started the server with `:token`, put the token in an environment variable, such as
 `CL_MCP_TOKEN`, and name that variable with `bearer_token_env_var = "CL_MCP_TOKEN"` in the
