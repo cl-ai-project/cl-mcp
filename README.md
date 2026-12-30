@@ -254,7 +254,37 @@ making manual intervention from SLIME or another REPL difficult.
 
 ### Codex
 
-Configure in `~/.codex/config.toml`.
+Configure in either of these files. Both take the same `[mcp_servers.cl-mcp]` table.
+
+| File | Applies to |
+|------|------------|
+| `~/.codex/config.toml` | Every project. `codex mcp add` always writes to this file. |
+| `.codex/config.toml` in a project | That project only, where it overrides the user file. Commit it to share the setup. |
+
+Codex reads the project file only in a project that you trust, that is, one with
+`trust_level = "trusted"` under `[projects."/path/to/project"]` in
+`~/.codex/config.toml`. Run `codex mcp list` in the project to see which servers
+are in effect.
+
+#### HTTP transport
+
+Codex connects to an HTTP server by itself, without a bridge. Start the server as shown
+for [Claude Code](#http-transport-recommended), then register its address:
+
+```bash
+codex mcp add cl-mcp --url http://127.0.0.1:3000/mcp
+```
+
+or write the entry yourself:
+
+```toml
+[mcp_servers.cl-mcp]
+url = "http://127.0.0.1:3000/mcp"
+```
+
+If you started the server with `:token`, put the token in an environment variable, such as
+`CL_MCP_TOKEN`, and name that variable with `--bearer-token-env-var CL_MCP_TOKEN`, or with
+`bearer_token_env_var = "CL_MCP_TOKEN"` in the file.
 
 #### Stdio transport
 
@@ -269,31 +299,39 @@ args = ["run", "-s", "cl-mcp", "-e", "(cl-mcp:run)"]
 As with Claude Code's stdio mode, the Lisp process is owned by Codex and
 not easily accessible from SLIME or another REPL.
 
+### Clients that support only stdio
+
+If your client supports HTTP, as Claude Code and Codex do, you do not need this section.
+
 #### TCP transport with stdio bridge
 
-Start a TCP server from your REPL, then point Codex at it via the bundled
+A client that can only start a stdio server can still use a server that you started.
+Start a TCP server from your REPL, then point the client at it via the bundled
 Python bridge that translates stdio ↔ TCP:
 
 ```lisp
-;; In your REPL: keep accepting clients, so Codex can reconnect after a restart
+;; In your REPL: keep accepting clients, so the client can reconnect after a restart
 (asdf:load-system :cl-mcp)
 (cl-mcp:ensure-tcp-server-thread :port 12345)
 ```
 
-```toml
-[mcp_servers.cl-mcp]
-command = "python3"
-# Codex starts the bridge from your project, not from the cl-mcp checkout,
-# so give the script's absolute path.
-args = ["/path/to/cl-mcp/scripts/stdio_tcp_bridge.py", "--host", "127.0.0.1", "--port", "12345"]
+```json
+{
+  "mcpServers": {
+    "cl-mcp": {
+      "command": "python3",
+      "args": ["/path/to/cl-mcp/scripts/stdio_tcp_bridge.py", "--host", "127.0.0.1", "--port", "12345"]
+    }
+  }
+}
 ```
 
+The client does not start the bridge from the cl-mcp checkout, so give the script's absolute path.
 `--host` and `--port` default to `127.0.0.1` and `12345`; the bridge also reads
 `LISP_MCP_HOST` and `LISP_MCP_PORT`. (`cl-mcp:start-tcp-server-thread` serves a single
 client and then stops unless given `:accept-once nil`.)
 
-This gives you the same shared-REPL workflow as Claude Code's HTTP mode —
-you keep your SLIME/Sly session while Codex works through the bridge.
+You keep your SLIME/Sly session while the client works through the bridge.
 
 A TCP request line that is not valid UTF-8 is answered with a parse error
 (-32700) and the connection goes on. Over stdio the same bytes are decoded with
