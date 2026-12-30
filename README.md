@@ -275,7 +275,8 @@ If both files have an entry named `cl-mcp`, Codex merges the two key by key, and
 project file wins where both set the same key. Do not give one name a `url` in one file
 and a `command` in the other: Codex then stops with `url is not supported for stdio`.
 A checkout of cl-mcp itself has a project file with a stdio entry named `cl-mcp`; to use
-HTTP there, register the server under another name, such as `cl-mcp-http`.
+HTTP there, register the server under another name, such as `cl-mcp-http`. Codex then has
+both servers in that checkout, each with its own Lisp image.
 
 #### HTTP transport
 
@@ -289,15 +290,15 @@ url = "http://127.0.0.1:3000/mcp"
 ```
 
 To register it for every project, run the command below. Codex then tries the server in
-every project, also when you have not started it.
+every project, even when you have not started it.
 
 ```bash
 codex mcp add cl-mcp --url http://127.0.0.1:3000/mcp
 ```
 
 If you started the server with `:token`, put the token in an environment variable, such as
-`CL_MCP_TOKEN`, and name that variable with `--bearer-token-env-var CL_MCP_TOKEN`, or with
-`bearer_token_env_var = "CL_MCP_TOKEN"` in the file.
+`CL_MCP_TOKEN`, and name that variable with `bearer_token_env_var = "CL_MCP_TOKEN"` in the
+entry, or with `--bearer-token-env-var CL_MCP_TOKEN` on the command.
 
 #### Stdio transport
 
