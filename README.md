@@ -218,7 +218,7 @@ Malformed UTF-8 receives HTTP 400 with JSON-RPC parse error `-32700`.
 The server closes the connection when it refuses a request with unread body data.
 
 A TCP request line that is not valid UTF-8 is answered with a parse error
-(-32700) and the connection goes on. Over stdio the same bytes are decoded with
+(`-32700`) and the connection goes on. Over stdio the same bytes are decoded with
 U+FFFD in place of each invalid sequence (SBCL reads stdin that way), and the
 request runs.
 
@@ -274,23 +274,25 @@ are in effect.
 If both files have an entry named `cl-mcp`, Codex merges the two key by key, and the
 project file wins where both set the same key. Do not give one name a `url` in one file
 and a `command` in the other: Codex then stops with `url is not supported for stdio`.
-A checkout of cl-mcp itself has such a file, with a stdio entry named `cl-mcp`.
+A checkout of cl-mcp itself has a project file with a stdio entry named `cl-mcp`; to use
+HTTP there, register the server under another name, such as `cl-mcp-http`.
 
 #### HTTP transport
 
 Codex connects to an HTTP server by itself, without a bridge. Start the server as shown
-for [Claude Code](#http-transport-recommended), then register its address:
-
-```bash
-codex mcp add cl-mcp --url http://127.0.0.1:3000/mcp
-```
-
-or write the entry yourself. For a server that you start by hand, the project file is the
-better place: an entry in the user file makes Codex try the server in every project.
+for [Claude Code](#http-transport-recommended), then register its address. To use the server
+in one project, write this in the project's `.codex/config.toml`:
 
 ```toml
 [mcp_servers.cl-mcp]
 url = "http://127.0.0.1:3000/mcp"
+```
+
+To register it for every project, run the command below. Codex then tries the server in
+every project, also when you have not started it.
+
+```bash
+codex mcp add cl-mcp --url http://127.0.0.1:3000/mcp
 ```
 
 If you started the server with `:token`, put the token in an environment variable, such as
