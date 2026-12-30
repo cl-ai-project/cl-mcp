@@ -14,7 +14,7 @@ system loading, file operations, code introspection, and structure-aware editing
 - **Code intelligence** — symbol lookup and description; callers with their exact call sites and the tests that exercise them; CLOS class hierarchies, slots and generic-function methods; macroexpansion of a form straight from its file; Lisp-aware search and file viewing with collapsed signatures; optional CLHS lookup
 - **Structured test runner** — run Rove, FiveAM and prove tests with pass/fail counts, failure details, and source locations
 - **Worker pool isolation** — eval-dependent tools run in isolated child SBCL processes with automatic crash recovery, circuit breaker, and per-session affinity; an optional init hook can start your app inside the worker
-- **Three transports** — stdio, TCP (multi-client), and Streamable HTTP (for Claude Code)
+- **Three transports** — stdio, TCP (multi-client), and Streamable HTTP (for Claude Code, Codex and other HTTP clients)
 - **Optional project scaffolding** — generate a throwaway package-inferred project with Rove or FiveAM tests
 - **Optional contract checking** — the `cl-spec` tool group (off by default) lists, reads and checks [cl-spec](https://github.com/masatoi/cl-spec) contracts; see [Optional tool groups](docs/tools.md#optional-tool-groups)
 
@@ -217,6 +217,11 @@ counts payload bytes across all chunks. An oversized body receives HTTP 413.
 Malformed UTF-8 receives HTTP 400 with JSON-RPC parse error `-32700`.
 The server closes the connection when it refuses a request with unread body data.
 
+A TCP request line that is not valid UTF-8 is answered with a parse error
+(-32700) and the connection goes on. Over stdio the same bytes are decoded with
+U+FFFD in place of each invalid sequence (SBCL reads stdin that way), and the
+request runs.
+
 Across transports, an unknown requested version negotiates the server’s preferred supported
 version. A session using 2025-03-26 accepts JSON-RPC batches after initialization. The
 other supported revisions use individual messages.
@@ -259,12 +264,17 @@ Configure in either of these files. Both take the same `[mcp_servers.cl-mcp]` ta
 | File | Applies to |
 |------|------------|
 | `~/.codex/config.toml` | Every project. `codex mcp add` always writes to this file. |
-| `.codex/config.toml` in a project | That project only, where it overrides the user file. Commit it to share the setup. |
+| `.codex/config.toml` at the root of a project's repository | That project only. Commit it to share the setup. |
 
 Codex reads the project file only in a project that you trust, that is, one with
 `trust_level = "trusted"` under `[projects."/path/to/project"]` in
 `~/.codex/config.toml`. Run `codex mcp list` in the project to see which servers
 are in effect.
+
+If both files have an entry named `cl-mcp`, Codex merges the two key by key, and the
+project file wins where both set the same key. Do not give one name a `url` in one file
+and a `command` in the other: Codex then stops with `url is not supported for stdio`.
+A checkout of cl-mcp itself has such a file, with a stdio entry named `cl-mcp`.
 
 #### HTTP transport
 
@@ -275,7 +285,8 @@ for [Claude Code](#http-transport-recommended), then register its address:
 codex mcp add cl-mcp --url http://127.0.0.1:3000/mcp
 ```
 
-or write the entry yourself:
+or write the entry yourself. For a server that you start by hand, the project file is the
+better place: an entry in the user file makes Codex try the server in every project.
 
 ```toml
 [mcp_servers.cl-mcp]
@@ -301,11 +312,13 @@ not easily accessible from SLIME or another REPL.
 
 ### Clients that support only stdio
 
-If your client supports HTTP, as Claude Code and Codex do, you do not need this section.
+Usually, let the client start cl-mcp, with the same command and arguments as in the
+[stdio setup for Claude Code](#stdio-transport). The bridge below is for connecting such a
+client to a server that you started. Claude Code and Codex do not need it, because they
+support HTTP.
 
 #### TCP transport with stdio bridge
 
-A client that can only start a stdio server can still use a server that you started.
 Start a TCP server from your REPL, then point the client at it via the bundled
 Python bridge that translates stdio ↔ TCP:
 
@@ -332,11 +345,6 @@ The client does not start the bridge from the cl-mcp checkout, so give the scrip
 client and then stops unless given `:accept-once nil`.)
 
 You keep your SLIME/Sly session while the client works through the bridge.
-
-A TCP request line that is not valid UTF-8 is answered with a parse error
-(-32700) and the connection goes on. Over stdio the same bytes are decoded with
-U+FFFD in place of each invalid sequence (SBCL reads stdin that way), and the
-request runs.
 
 ## Worker Pool Isolation
 
