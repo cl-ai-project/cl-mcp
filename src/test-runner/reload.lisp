@@ -217,20 +217,19 @@ with DEFPACKAGE that exist in this image."
         (call-next-method))))
 
 (defun %prepare-plan-dependencies (system-name plan)
-  "Check files visited by PLAN, falling back when ASDF previsited a subtree."
+  "Check all files ASDF visited, including local subtrees visited before PLAN."
   (let ((sources (%plan-sources plan)))
-    ;; Checking a :defsystem-depends-on during FIND-SYSTEM can mark a
-    ;; dependency done without calling RECORD-DEPENDENCY on its files.
-    ;; A file visited only then may also be unrelated to the load. Ask
-    ;; ASDF for the exact closure rather than invalidating an unrelated file.
-    (if (loop for action being the hash-keys of
-                (asdf/session:visited-actions asdf/session:*asdf-session*)
-              for component = (asdf/action:action-component action)
-              thereis (and (typep component 'asdf:cl-source-file)
-                           (not (gethash component sources))))
-        (prepare-local-dependencies system-name)
-        (prepare-local-dependencies system-name (loop for file being the hash-keys of sources
-                                                     collect file)))))
+    ;; FIND-SYSTEM can load :defsystem-depends-on before RECORD-DEPENDENCY
+    ;; sees a file. Only a local candidate among those files needs a full walk.
+    (prepare-local-dependencies
+     system-name
+     (loop for file being the hash-keys of sources collect file)
+     (loop for action being the hash-keys of
+             (asdf/session:visited-actions asdf/session:*asdf-session*)
+           for component = (asdf/action:action-component action)
+           when (and (typep component 'asdf:cl-source-file)
+                     (not (gethash component sources)))
+             collect component))))
 
 (defun %load-test-system (system-name)
   "Check dependencies and forget tests before executing ASDF's load actions.

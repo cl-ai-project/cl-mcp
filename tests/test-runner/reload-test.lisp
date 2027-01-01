@@ -120,21 +120,68 @@
        (ok (= 1 (gethash "failed" (run-tests "clmcp-519-tests"))))
        (ok (= 2 (uiop:symbol-call :clmcp-519 :actual)))))))
 
+(defvar *dependency-walks* 0)
+
+;; REQUIRED-COMPONENTS can walk the graph inside the existing ASDF session.
+;; Count the generic it delegates to, restricted to the fixture system.
+(defmethod asdf/plan::collect-dependencies :before ((op asdf:load-op) (system observed-system)
+                                                   &key &allow-other-keys)
+  (incf *dependency-walks*))
+
+(defun %previsit-dependency ()
+  (%write-source (merge-pathnames "clmcp-519-tests.asd" *project-root*)
+                 "(asdf:defsystem \"clmcp-519-tests\"
+  :class cl-mcp/tests/test-runner/reload-test::observed-system
+  :defsystem-depends-on (\"clmcp-519\")
+  :depends-on (\"rove\" \"clmcp-519\") :components ((:file \"checks\")))"
+                 (- (get-universal-time) 60)))
+
+(deftest external-definition-dependency-does-not-require-another-walk
+  (let ((asdf/session:*asdf-session* nil))
+    (%call-with-app
+     (lambda (source fasl)
+       (declare (ignore source fasl))
+       (%previsit-dependency)
+       (ok (= 1 (gethash "passed" (run-tests "clmcp-519-tests"))))
+       (let ((*load-plans* 0)
+             (*dependency-walks* 0))
+         (cl-mcp/src/test-runner/reload:%ensure-system-loaded "clmcp-519-tests")
+         (ok (= 1 *load-plans*))
+         (ok (zerop *dependency-walks*))))
+     "external/")))
+
 (deftest reload-includes-files-visited-by-defsystem-depends-on
   (let ((asdf/session:*asdf-session* nil))
     (%call-with-app
      (lambda (source fasl)
        ;; During system lookup ASDF can already have marked the application
        ;; current before the test plan starts recording dependencies.
-       (%write-source (merge-pathnames "clmcp-519-tests.asd" *project-root*)
-                      "(asdf:defsystem \"clmcp-519-tests\"
-  :defsystem-depends-on (\"clmcp-519\")
-  :depends-on (\"rove\" \"clmcp-519\") :components ((:file \"checks\")))"
-                      (- (get-universal-time) 60))
+       (%previsit-dependency)
        (ok (= 1 (gethash "passed" (run-tests "clmcp-519-tests"))))
        (%write-source source (%implementation 2) (file-write-date fasl))
        (ok (= 1 (gethash "failed" (run-tests "clmcp-519-tests"))))
        (ok (= 2 (uiop:symbol-call :clmcp-519 :actual)))))))
+
+(deftest replanning-removes-tests-deleted-in-the-same-edit
+  (let ((asdf/session:*asdf-session* nil))
+    (%call-with-app
+     (lambda (source fasl)
+       (let ((checks (merge-pathnames "checks.lisp" *project-root*)))
+         (%write-source checks
+                        "(defpackage #:clmcp-519-tests (:use #:cl #:rove))
+(in-package #:clmcp-519-tests)
+(deftest removed (ok t))
+(deftest kept (ok (= 1 (clmcp-519:actual))))" (- (get-universal-time) 60))
+         (ok (= 2 (gethash "passed" (run-tests "clmcp-519-tests"))))
+         (%write-source source (%implementation 2) (file-write-date fasl))
+         (%write-source checks
+                        "(defpackage #:clmcp-519-tests (:use #:cl #:rove))
+(in-package #:clmcp-519-tests)
+(deftest kept (ok (= 2 (clmcp-519:actual))))" (get-universal-time))
+         (let ((result (run-tests "clmcp-519-tests")))
+           (ok (= 1 (gethash "test_bodies_entered" result)))
+           (ok (= 1 (gethash "passed" result)))
+           (ok (zerop (gethash "failed" result)))))))))
 
 (defun %compile-failure-count-line (invalidate)
   "Report SBCL's fatal error count with or without a stale file to invalidate."
