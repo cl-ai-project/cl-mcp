@@ -107,25 +107,25 @@ On MCP 2025-06-18 and later, structuredContent.outcome distinguishes 'returned',
 'condition', 'diagnostics-unavailable', 'timeout' and 'worker-error' even at zero
 output length. Check execution_status before retrying after a timeout or worker error.
 
-When an error occurs, 'error_context' includes stack frames with local variables,
-and the backtrace in the content text lists each displayed frame's locals as
-NAME = VALUE beneath it.
+When an error occurs, check the original backtrace first. SBCL can show locals
+at its default optimization settings. 'error_context' includes stack frames
+with the available locals. The backtrace in the content text lists them as
+NAME = VALUE beneath each displayed frame.
 Non-primitive locals can include 'object_id' for drill-down via 'inspect-object',
 shown on the same line. A local with stack-allocated data keeps its text with
 'object_id_omitted' because the data expires at unwind. The same flag marks
 a container too large for the bounded lifetime check. In either case a heap
 container can show immediate preview rows without IDs or continuations.
-Set 'locals_preview_frames' > 0 to auto-expand local variable previews in top N frames,
-providing immediate insight without extra inspect-object calls during debugging: a
-non-primitive local in one of those frames has its entries, elements or slots
-written out under it instead of only its printed form.
+'locals_preview_frames' expands only the locals SBCL can already show. Set it
+to N > 0 to see entries, elements or slots below non-primitive values in the
+top N frames.
 The backtrace holds the frames of the evaluated code, from the one that signalled
 down to the form itself; repl-eval's own frames are not on it. SBCL's own frames
 are named on one line without their locals, which 'error_context' keeps.
 The 'locals_preview_skip_internal' parameter (default: true) skips SBCL's own
 frames when counting frames for preview eligibility.
-NOTE: Local variable capture requires (declare (optimize (debug 3))) in the function.
-SBCL's default optimization does not preserve locals for inspection.
+If a needed local is missing and the failure is safe to reproduce, recompiling
+the function with (declare (optimize (debug 3))) may reveal it on the next run.
 
 NOTE: When evaluating multiple forms, all forms are read in the specified
 package before any evaluation begins. An (in-package ...) form only changes
