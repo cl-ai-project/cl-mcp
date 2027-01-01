@@ -12,6 +12,9 @@ When investigating a reported failure, use tool search if available to look for 
    shows it, use it. Otherwise pass the relevant frame local's `[object-id: ID]` to
    `inspect-object` as `id` in the same REPL. Follow only the fields you need. If the
    application still holds the object, you can query it with `repl-eval` instead.
+   Both lookups show the object's current state, which `unwind-protect` cleanup may
+   have changed. Prefer the value printed at failure or, if it omits the contents,
+   capture them with `locals_preview_frames` (e.g., 3) on a safe reproduction.
 3. **Test that explanation before editing.** Recreate the failing input in a small,
    repeatable `repl-eval` expression when safe. Compare the actual result with the
    expected one. Use `run-tests` for the closest relevant test or suite, if available.
