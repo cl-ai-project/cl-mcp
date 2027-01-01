@@ -63,6 +63,22 @@
   "Extract the summary text from a pool-status tool RESULT hash-table."
   (gethash "text" (aref (gethash "content" result) 0)))
 
+(deftest pool-status-distinguishes-ready-from-initializing
+  (loop for (state json text) in '((:initializing "initializing" "init=initializing")
+                                   (:running "running" "init=ready")
+                                   (:failed "failed" "init=failed (hook failed)"))
+        do (let* ((worker (cl-mcp/src/worker-client:make-worker
+                          :id 42 :state :bound :init-state state
+                          :init-error (when (eq state :failed) "hook failed")))
+                  (cl-mcp/src/pool::*pool-running* t)
+                  (cl-mcp/src/pool::*all-workers* (list worker))
+                  (cl-mcp/src/pool::*standby-workers* nil)
+                  (handler (get-tool-handler "pool-status"))
+                  (result (gethash "result" (funcall handler (make-state) 1 nil)))
+                  (row (aref (gethash "workers" result) 0)))
+             (ok (equal json (gethash "init_state" row)))
+             (ok (search text (%pool-status-text result))))))
+
 (deftest pool-status-text-omits-init-hook-line-when-inactive
   (testing "pool-status text has no Init hook line when the hook is not engaged"
     (cl-mcp/src/pool::%with-owner-reset

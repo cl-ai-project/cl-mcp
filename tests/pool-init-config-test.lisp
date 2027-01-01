@@ -96,7 +96,8 @@ restore.  A NIL value unsets the variable."
               (sb-ext:timeout () "stuck waiting for init")
               (error (c) (princ-to-string c)))))
       (ok (search "initializing" message))
-      (ok (search "451" message)))))
+      (ok (search "451" message))
+      (ok (search "init=ready" message)))))
 
 (defun %await-ready-worker (session)
   (loop repeat 600

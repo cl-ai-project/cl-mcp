@@ -31,10 +31,12 @@ worker's state in lower case: normally \"bound\" or \"standby\". A disposable
 and count towards bound_count),
 leaked_threads (integer): threads a deadline could not stop, as of that
 worker's last answer. Bound workers include idle_seconds since the last
-RPC response (zero during an exchange). Per-worker initialization adds init_state (initializing,
-running or failed) and last_init_error. A non-zero leaked_threads count means a run exceeded its timeout and
-could not be interrupted; the worker retires rather than serve its next
-request while one is still running, and the session's state is reset."
+RPC response (zero during an exchange). With per-worker initialization,
+init=initializing means the hook is in progress. Retry when you see init=ready.
+The JSON init_state values are initializing, running (ready) and failed.
+On failure, check last_init_error. A non-zero leaked_threads count means a
+run exceeded its timeout and could not be interrupted. The worker retires
+before the next request if a thread is still running, resetting the session."
   :args ()
   :body
   (let ((info (pool-status-info)))
@@ -73,9 +75,11 @@ request while one is still running, and the session's state is reset."
                                   (or (gethash "leaked_threads" w) 0))
                           (when (gethash "idle_seconds" w)
                             (format s " idle_seconds=~D" (gethash "idle_seconds" w)))
-                          (when (gethash "init_state" w)
-                            (format s " init=~A~@[ (~A)~]" (gethash "init_state" w)
-                                    (gethash "last_init_error" w)))))))))
+                          (let ((init (gethash "init_state" w)))
+                            (when init
+                              (format s " init=~A~@[ (~A)~]"
+                                      (if (equal init "running") "ready" init)
+                                      (gethash "last_init_error" w))))))))))
     ;; Keep the native flags until the text above has tested them.
     (dolist (key '("pool_running" "init_disabled"))
       (setf (gethash key info) (json-bool (gethash key info))))
