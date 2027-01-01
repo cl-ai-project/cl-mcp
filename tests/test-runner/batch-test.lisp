@@ -286,6 +286,23 @@
     (ok (search "compiler hint" text))
     (ok (search id text))))
 
+(deftest clipped-batch-text-points-to-every-failure
+  (let* ((failures
+           (coerce (loop for n from 1 to 5
+                         collect (cl-mcp/src/test-runner/result:make-failure-detail
+                                  :test-name (format nil "BROKEN-~D" n)
+                                  :reason (make-string 300 :initial-element #\x)))
+                   'vector))
+         (raw (make-ht "framework" "rove" "failed" 5 "failed_tests" failures))
+         (row (cl-mcp/src/test-runner/batch::%batch-row "broken" raw 2))
+         (id (gethash "report_object_id" row))
+         (text (%summary (cl-mcp/src/test-runner/batch::%batch-report
+                          (vector row) (get-internal-real-time) nil))))
+    (ok (search "BROKEN-3" (gethash "summary" row)))
+    (ok (not (search "BROKEN-3" text)))
+    (ok (and id (search id text)))
+    (ok (and id (equalp failures (gethash "failed_tests" (lookup-object id)))))))
+
 (deftest batch-structured-rows-limit-output-without-changing-the-wire-report
   (let* ((capture (concatenate 'string (make-string 5000 :initial-element #\x) "tail"))
          (row (make-ht "system" "one" "stdout" capture "stderr" capture

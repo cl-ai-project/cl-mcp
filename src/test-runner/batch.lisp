@@ -54,6 +54,10 @@
        (error 'arg-validation-error :arg-name "system"
               :message "system is required unless systems is provided.")))))
 
+(defun %clip-batch-summary-p (summary)
+  "Long diagnostics keep their first 400 and last 600 characters in text."
+  (> (length summary) 1000))
+
 (defun %batch-row (name raw count)
   "Render RAW once. Budget for JSON escaping, structuredContent and the summary.
 Keep counts and a handle even when every system produces a huge report."
@@ -63,8 +67,12 @@ Keep counts and a handle even when every system produces a huge report."
   ;; later reports can evict the very IDs this response is returning.
   (let* ((detail-ids (<= (* 64 count) +max-registry-size+))
          (report (build-run-tests-response raw :retain-objects detail-ids))
-         (row-id (unless detail-ids (register-object raw)))
          (summary (gethash "text" (aref (gethash "content" report) 0)))
+         (row-id (or (gethash "report_object_id" report)
+                     (when (or (not detail-ids)
+                               (and (not (equal "pass" (gethash "verdict" report)))
+                                    (%clip-batch-summary-p summary)))
+                       (register-object raw))))
          (budget (floor +max-json-line-bytes+ (* 24 count))))
     (remhash "content" report)
     (remhash "debug_output" report)
@@ -101,8 +109,8 @@ Keep counts and a handle even when every system produces a huge report."
                                   (gethash "pending" row))
                           (unless (equal "pass" (gethash "verdict" row))
                             (let ((summary (gethash "summary" row)))
-                              (if (> (length summary) 1000)
-                                  (format stream "~A~%[See results for the full row.]~%~A~%"
+                              (if (%clip-batch-summary-p summary)
+                                  (format stream "~A~%[See results or inspect the row ID.]~%~A~%"
                                           (subseq summary 0 400)
                                           (subseq summary (- (length summary) 600)))
                                   (write-line summary stream))))))))

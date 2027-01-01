@@ -2327,7 +2327,9 @@ Omit `system`, `test` and `tests`. Use a single `system` for `clean=true` or
 - `results` has one row per requested system, in order. Each row includes
   `system`, `verdict`, counts and `summary`. Check `failed_tests` for failure
   details. A large row keeps its verdict and counts, with `report_object_id`
-  for `inspect-object`. In a large batch the runner also uses one such ID
+  for `inspect-object`. When the text shortens a diagnostic, the system's
+  header gives this ID so text-only clients can retrieve the missing failures.
+  In a large batch the runner also uses one such ID
   per system for the raw test result to keep the inspection cache from
   evicting earlier failures while building the reply.
   Rows in `structuredContent` keep `failed_tests`, omit `passed_tests` and
