@@ -128,9 +128,11 @@ and otherwise without a root, and has to set its own again.
 The `prompts/` directory contains system prompts that teach AI agents how to
 use cl-mcp tools effectively:
 
-- **`repl-driven-development.md`** — Tool selection guide, REPL-driven workflow
-  (explore → experiment → persist → verify), editing patterns, and
-  troubleshooting recipes
+- [`repl-driven-development.md`](prompts/repl-driven-development.md) covers the
+  REPL workflow, tool selection, editing and troubleshooting. Its
+  [failure investigation steps](prompts/repl-driven-development.md#investigating-a-failure)
+  explain how to find a saved diagnostic, choose a value that distinguishes
+  possible causes and check the same input before and after a fix.
 - **`common-lisp-expert.md`** — Production-quality Common Lisp coding standards,
   CLOS/conditions/restarts conventions, and TDD with Rove
 - **`cl-spec-driven-development.md`** — Contract-driven workflow for the
@@ -150,6 +152,17 @@ the complete guide, or when your client ignores server instructions:
 @prompts/repl-driven-development.md
 @prompts/common-lisp-expert.md
 ```
+
+The `@` lines rely on the client to load the referenced files. If your client
+doesn't expand them, include the guide text in its project instructions or
+ask it to read the guide before investigating a failure. For an existing
+project, check which copy of the guide those instructions refer to.
+
+The full guide includes the reminder below. If your project uses an older
+copy and provides tools for earlier failures, you can also put this line
+at the top of the project instructions, before the guide reference.
+
+> When investigating a reported failure, use tool search if available to look for diagnostics, logs or a saved error report before concluding that the failing input is gone.
 
 If you enable the `cl-spec` tool group (see
 [Optional tool groups](docs/tools.md#optional-tool-groups)), add the third
