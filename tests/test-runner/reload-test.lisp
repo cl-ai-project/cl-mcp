@@ -256,6 +256,24 @@
        (ok *custom-plan-ran*)
        (ok (= 2 (uiop:symbol-call :clmcp-519 :actual)))))))
 
+(deftest replanning-forgets-deleted-definition-tests
+  (dolist (custom '(nil t))
+    (let ((asdf/session:*asdf-session* nil))
+      (%call-with-app
+       (lambda (source fasl)
+         (%previsit-dependency)
+         (%write-source source
+                        (format nil "~A~%(rove:deftest at-app (rove:ok t))" (%implementation 1))
+                        (- (get-universal-time) 60))
+         (flet ((select-test () (run-tests "clmcp-519-tests" :test "clmcp-519::at-app")))
+           (ok (= 1 (gethash "passed" (select-test))))
+           (%write-source source (%implementation 2) (file-write-date fasl))
+           (let ((result (if custom
+                             (let ((asdf/plan:*plan-class* 'custom-plan)) (select-test))
+                             (asdf/session:with-asdf-session () (select-test)))))
+             (ok (equal "unresolved" (gethash "framework" result)))
+             (ok (= 2 (uiop:symbol-call :clmcp-519 :actual))))))))))
+
 (deftest dependency-reload-keeps-external-and-vendored-fasls
   (dolist (location '("external/" "project/.qlot/" "project/vendor/"))
     (%call-with-app

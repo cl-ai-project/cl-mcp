@@ -246,11 +246,11 @@ have marked whole subtrees done, and a custom plan need not record visits.
 In those cases keep the independent dependency walk."
   (let ((after-load nil))
     (flet ((forget-tests (plan)
-             ;; From here the pending actions are handled together.
-             (when *preparing-test-reload* (setf *preparing-test-reload* nil))
              (let ((*reload-plan* (when plan (cons system-name plan))))
                (dolist (framework *test-backends*)
-                 (ignore-errors (backend-forget-after-asd-reload framework system-name)))))
+                 (ignore-errors (backend-forget-after-asd-reload framework system-name))))
+             ;; With no supplied plan, a backend can itself start a nested load.
+             (when *preparing-test-reload* (setf *preparing-test-reload* nil)))
            (load-with-hook (hook)
              (asdf:load-system system-name :plan-class '%test-system-load-plan
                                            :plan-options (list :before-load hook))))
@@ -258,7 +258,11 @@ In those cases keep the independent dependency walk."
               (not (eq asdf/plan:*plan-class* 'asdf/plan:sequential-plan)))
           (progn
             (multiple-value-bind (callbacks invalidated)
-                (prepare-local-dependencies system-name)
+                ;; Keep lookup's system definitions in the session cache so
+                ;; REQUIRED-COMPONENTS doesn't re-run a :defsystem-depends-on
+                ;; inside its walk and lose the files it marks as visited.
+                (asdf/session:with-asdf-session ()
+                  (prepare-local-dependencies system-name))
               (setf after-load callbacks)
               (when invalidated (setf asdf/session:*asdf-session* nil)))
             (forget-tests nil)
