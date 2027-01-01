@@ -119,7 +119,8 @@
   ((id :initarg :id :reader initializing-worker-id))
   (:documentation "An assigned worker is running its initialization hook.")
   (:report (lambda (condition stream)
-             (format stream "Assigned worker ~A is initializing. Check pool-status and retry when running."
+             (format stream "Assigned worker ~A is initializing. ~
+                             Check pool-status and retry when it shows init=ready."
                      (initializing-worker-id condition)))))
 
 (define-condition pool-worker-init-failed (error)

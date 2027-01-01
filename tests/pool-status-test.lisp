@@ -10,6 +10,7 @@
   (:import-from #:cl-mcp/src/proxy
                 #:*use-worker-pool*)
   (:import-from #:cl-mcp/src/tools/pool-status)
+  (:import-from #:cl-mcp/src/utils/sanitize #:encode-json-line)
   (:import-from #:cl-mcp/src/tools/registry
                 #:get-tool-handler)
   (:import-from #:cl-mcp/src/state
@@ -62,6 +63,34 @@
 (defun %pool-status-text (result)
   "Extract the summary text from a pool-status tool RESULT hash-table."
   (gethash "text" (aref (gethash "content" result) 0)))
+
+(deftest pool-status-distinguishes-ready-from-initializing
+  (loop for (state init json text) in
+        '((:bound :initializing "initializing" "init=initializing")
+          (:bound :running "running" "init=ready")
+          (:bound :failed "failed" "init=failed (hook failed)")
+          (:crashed :running "running" nil)
+          (:crashed :initializing "initializing" nil)
+          (:crashed :failed "failed" "init=failed (hook failed)")
+          (:standby nil nil nil))
+        do (let* ((worker (cl-mcp/src/worker-client:make-worker
+                          :id 42 :state state :init-state init
+                          :init-error (when (eq init :failed) "hook failed")))
+                  (cl-mcp/src/pool::*pool-running* t)
+                  (cl-mcp/src/pool::*all-workers* (list worker))
+                  (cl-mcp/src/pool::*standby-workers* (when (eq state :standby) (list worker)))
+                  (handler (get-tool-handler "pool-status"))
+                  (response (funcall handler (make-state) 1 nil))
+                  (wire (yason:parse (encode-json-line response) :json-arrays-as-vectors t))
+                  (result (gethash "result" wire))
+                  (row (aref (gethash "workers" result) 0)))
+             (ok (equal (string-downcase state) (gethash "state" row)))
+             (ok (equal json (gethash "init_state" row)))
+             (ok (equal (when (eq init :failed) "hook failed")
+                        (gethash "last_init_error" row)))
+             (if text
+                 (ok (search text (%pool-status-text result)))
+                 (ok (not (search " init=" (%pool-status-text result))))))))
 
 (deftest pool-status-text-omits-init-hook-line-when-inactive
   (testing "pool-status text has no Init hook line when the hook is not engaged"
