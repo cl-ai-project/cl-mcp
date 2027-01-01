@@ -109,11 +109,11 @@ restore.  A NIL value unsets the variable."
                        (:fail
                         (setf (worker-init-state worker) :failed
                               (worker-init-error worker) "hook failed"))
-                       ((:crash :kill)
+                       ((:crashed :timeout :retired :killed)
                         ;; Another call has the reset. The monitor may already
                         ;; have advanced the worker from :crashed to :dead.
                         (cl-mcp/src/worker-client:record-worker-termination
-                         worker (if (eq action :crash) :crashed :killed) :owed nil)
+                         worker action :owed nil)
                         (setf (worker-state worker) :dead))
                        (:replace
                         (setf (gethash session map) (make-worker :id 452 :state :bound)
@@ -196,8 +196,10 @@ restore.  A NIL value unsets the variable."
 
 (deftest a-failed-cancelled-or-replaced-worker-ends-the-wait
   (dolist (case '((:fail "hook failed") (:cancel "cancelled") (:replace "no longer assigned")
-                  (:crash "Lost contact with worker 451 during initialization")
-                  (:kill "no longer assigned")))
+                  (:crashed "Lost contact with worker 451 during initialization")
+                  (:timeout "No response from worker 451 during initialization")
+                  (:retired "Initialization ended when worker 451 retired")
+                  (:killed "no longer assigned")))
     (multiple-value-bind (result sends cancelled) (%init-request (first case))
       (ok (null sends))
       (ok (equal "not-executed" (gethash "execution_status" result)))
