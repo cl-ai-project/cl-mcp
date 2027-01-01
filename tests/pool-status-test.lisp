@@ -84,7 +84,10 @@
                   (wire (yason:parse (encode-json-line response) :json-arrays-as-vectors t))
                   (result (gethash "result" wire))
                   (row (aref (gethash "workers" result) 0)))
+             (ok (equal (string-downcase state) (gethash "state" row)))
              (ok (equal json (gethash "init_state" row)))
+             (ok (equal (when (eq init :failed) "hook failed")
+                        (gethash "last_init_error" row)))
              (if text
                  (ok (search text (%pool-status-text result)))
                  (ok (not (search " init=" (%pool-status-text result))))))))
