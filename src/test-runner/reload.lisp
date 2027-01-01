@@ -187,9 +187,12 @@ with DEFPACKAGE that exist in this image."
   (declare (ignore operation))
   (setf (gethash file (%plan-sources plan)) t))
 
-(defmethod asdf/plan:perform-plan :before ((plan %test-system-load-plan) &key)
+(defmethod asdf/plan:perform-plan :around ((plan %test-system-load-plan) &key)
+  ;; Discard invalid plans before ASDF opens its compilation unit. Unwinding
+  ;; through that unit would add a spurious fatal error to SBCL's diagnostics.
   (when (%before-load plan)
-    (funcall (%before-load plan) plan)))
+    (funcall (%before-load plan) plan))
+  (call-next-method))
 
 (defun %rove-main-load-action-p (action)
   (destructuring-bind (operation . component) action
@@ -212,6 +215,22 @@ with DEFPACKAGE that exist in this image."
                   (asdf/action:perform-with-restarts operation component))
               (asdf/plan:mark-as-done plan operation component))))
         (call-next-method))))
+
+(defun %prepare-plan-dependencies (system-name plan)
+  "Check files visited by PLAN, falling back when ASDF previsited a subtree."
+  (let ((sources (%plan-sources plan)))
+    ;; Checking a :defsystem-depends-on during FIND-SYSTEM can mark a
+    ;; dependency done without calling RECORD-DEPENDENCY on its files.
+    ;; A file visited only then may also be unrelated to the load. Ask
+    ;; ASDF for the exact closure rather than invalidating an unrelated file.
+    (if (loop for action being the hash-keys of
+                (asdf/session:visited-actions asdf/session:*asdf-session*)
+              for component = (asdf/action:action-component action)
+              thereis (and (typep component 'asdf:cl-source-file)
+                           (not (gethash component sources))))
+        (prepare-local-dependencies system-name)
+        (prepare-local-dependencies system-name (loop for file being the hash-keys of sources
+                                                     collect file)))))
 
 (defun %load-test-system (system-name)
   "Check dependencies and forget tests before executing ASDF's load actions.
@@ -241,9 +260,7 @@ In those cases keep the independent dependency walk."
                     (load-with-hook
                      (lambda (plan)
                        (multiple-value-bind (callbacks invalidated)
-                           (prepare-local-dependencies
-                            system-name (loop for file being the hash-keys of (%plan-sources plan)
-                                              collect file))
+                           (%prepare-plan-dependencies system-name plan)
                          (setf after-load callbacks)
                          ;; Unwind ASDF's session before replanning. No actions or
                          ;; registry deletions may use the discarded plan.

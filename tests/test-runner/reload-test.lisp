@@ -24,6 +24,15 @@
 
 (defclass observed-source (asdf:cl-source-file) ())
 
+(defvar *load-plans* 0)
+
+(defclass observed-system (asdf:system) ())
+
+(defmethod asdf:make-plan :before (plan-class (op asdf:load-op) (system observed-system)
+                                   &key &allow-other-keys)
+  (declare (ignore plan-class))
+  (incf *load-plans*))
+
 (defmethod asdf:component-depends-on :before ((op asdf:load-op) (file observed-source))
   ;; ASDF can ask for an edge several times within a single walk.
   (when *dependency-visits*
@@ -53,6 +62,7 @@
   :components ((cl-mcp/tests/test-runner/reload-test::observed-source \"app\")))" past)
              (%write-source (merge-pathnames "clmcp-519-tests.asd" dir)
                             "(asdf:defsystem \"clmcp-519-tests\"
+  :class cl-mcp/tests/test-runner/reload-test::observed-system
   :depends-on (\"rove\" \"clmcp-519\") :components ((:file \"checks\")))" past)
              (%write-source source (%implementation 1) past)
              (%write-source tests
@@ -99,14 +109,54 @@
     (%call-with-app
      (lambda (source fasl)
        (ok (= 1 (gethash "passed" (run-tests "clmcp-519-tests"))))
-       (let ((*dependency-visits* (make-hash-table :test 'eq)))
+       (let ((*dependency-visits* (make-hash-table :test 'eq))
+             (*load-plans* 0))
          (cl-mcp/src/test-runner/reload:%ensure-system-loaded "clmcp-519-tests")
+         (ok (= 1 *load-plans*) "the purge must not build a separate plan")
          (ok (= 1 (hash-table-count *dependency-visits*))
              "checking outputs, removing old tests and loading share a traversal"))
        ;; Even a file absent from the pending load actions needs a timestamp check.
        (%write-source source (%implementation 2) (file-write-date fasl))
        (ok (= 1 (gethash "failed" (run-tests "clmcp-519-tests"))))
        (ok (= 2 (uiop:symbol-call :clmcp-519 :actual)))))))
+
+(deftest reload-includes-files-visited-by-defsystem-depends-on
+  (let ((asdf/session:*asdf-session* nil))
+    (%call-with-app
+     (lambda (source fasl)
+       ;; During system lookup ASDF can already have marked the application
+       ;; current before the test plan starts recording dependencies.
+       (%write-source (merge-pathnames "clmcp-519-tests.asd" *project-root*)
+                      "(asdf:defsystem \"clmcp-519-tests\"
+  :defsystem-depends-on (\"clmcp-519\")
+  :depends-on (\"rove\" \"clmcp-519\") :components ((:file \"checks\")))"
+                      (- (get-universal-time) 60))
+       (ok (= 1 (gethash "passed" (run-tests "clmcp-519-tests"))))
+       (%write-source source (%implementation 2) (file-write-date fasl))
+       (ok (= 1 (gethash "failed" (run-tests "clmcp-519-tests"))))
+       (ok (= 2 (uiop:symbol-call :clmcp-519 :actual)))))))
+
+(defun %compile-failure-count-line (invalidate)
+  "Report SBCL's fatal error count with or without a stale file to invalidate."
+  (let ((asdf/session:*asdf-session* nil))
+    (%call-with-app
+     (lambda (source fasl)
+       (ok (= 1 (gethash "passed" (run-tests "clmcp-519-tests"))))
+       (%write-source source "(defun broken () (if))" (file-write-date fasl))
+       (unless invalidate (delete-file fasl))
+       (let* ((result (run-tests "clmcp-519-tests"))
+              (failure (elt (gethash "failed_tests" result) 0))
+              (lines (uiop:split-string (gethash "reason" failure) :separator '(#\Newline))))
+         (ok (equal "load-error" (gethash "framework" result)))
+         (find-if (lambda (line) (search "fatal ERROR" line)) lines))))))
+
+(deftest replanning-does-not-add-an-aborted-compilation
+  ;; Evaluations inside a compilation unit count each nested abort.
+  (with-compilation-unit (:override t)
+    (let ((without (%compile-failure-count-line nil))
+          (with (%compile-failure-count-line t)))
+      (ok without)
+      (ok (equal without with)))))
 
 (defvar *custom-plan-ran* nil)
 
