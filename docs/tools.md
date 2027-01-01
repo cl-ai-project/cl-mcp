@@ -2327,7 +2327,9 @@ Omit `system`, `test` and `tests`. Use a single `system` for `clean=true` or
 - `results` has one row per requested system, in order. Each row includes
   `system`, `verdict`, counts and `summary`. Check `failed_tests` for failure
   details. A large row keeps its verdict and counts, with `report_object_id`
-  for `inspect-object`.
+  for `inspect-object`. In a large batch the runner also uses one such ID
+  per system for the raw test result to keep the inspection cache from
+  evicting earlier failures while building the reply.
 - The overall `verdict` is `pass` only when every system reports `pass`.
   Otherwise it is `fail`, or `timeout` if the batch hit its deadline. A missing
   system, a failed load or a suite that ran no tests cannot pass the batch.
@@ -2337,6 +2339,8 @@ Omit `system`, `test` and `tests`. Use a single `system` for `clean=true` or
   all runs. Completed reports survive a timeout. The active system reports
   `timeout` and other unfinished systems report `not-run`. Check the timeout
   row for advice about replacing a worker that could not stop the run.
+  If the run thread exits without a result, the active system reports
+  `fail` or `load-failed` and the remaining systems report `not-run`.
 
 The sections below describe single-system calls.
 

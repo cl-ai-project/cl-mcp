@@ -241,7 +241,7 @@ with DEFPACKAGE that exist in this image."
                      (not (gethash component sources)))
              collect component))))
 
-(defun %load-test-system (system-name &optional shared-session-p)
+(defun %load-test-system (system-name &optional invalidate-session)
   "Check dependencies and forget tests before executing ASDF's load actions.
 Use the actual plan on an ordinary worker reload. A surrounding TEST-OP can
 have marked whole subtrees done, and a custom plan need not record visits.
@@ -257,7 +257,7 @@ In those cases keep the independent dependency walk."
            (load-with-hook (hook)
              (asdf:load-system system-name :plan-class '%test-system-load-plan
                                            :plan-options (list :before-load hook))))
-      (if (or (and asdf/session:*asdf-session* (not shared-session-p))
+      (if (or (and asdf/session:*asdf-session* (not invalidate-session))
               (not (eq asdf/plan:*plan-class* 'asdf/plan:sequential-plan)))
           (progn
             (multiple-value-bind (callbacks invalidated)
@@ -268,6 +268,7 @@ In those cases keep the independent dependency walk."
                   (prepare-local-dependencies system-name))
               (setf after-load callbacks)
               (when invalidated
+                (when invalidate-session (funcall invalidate-session))
                 (setf asdf/session:*asdf-session* nil)))
             (forget-tests nil)
             (if (eq asdf/plan:*plan-class* 'asdf/plan:sequential-plan)
@@ -285,12 +286,15 @@ In those cases keep the independent dependency walk."
                          ;; registry deletions may use the discarded plan.
                          (when invalidated (return-from first-plan nil)))
                        (forget-tests plan))))
+            ;; Signal before the second plan. Even if it fails, the old
+            ;; session can no longer vouch for any of its completed actions.
+            (when invalidate-session (funcall invalidate-session))
             (let ((asdf/session:*asdf-session* nil))
               (asdf/session:with-asdf-session ()
                 (load-with-hook #'forget-tests)
                 (setf session asdf/session:*asdf-session*))))))
     (mapc #'funcall after-load)
-    (if shared-session-p session t)))
+    (if invalidate-session session t)))
 
 (defstruct test-reload
   "The work to do before loading any of the requested systems."
@@ -340,7 +344,7 @@ A later sibling must never clear a suite that was just loaded."
             do (when starting (funcall starting name))
                (ignore-errors (asdf:load-asd source))))))
 
-(defun %ensure-system-loaded (system-name &key collect-into prepared-p)
+(defun %ensure-system-loaded (system-name &key collect-into invalidate-session)
   "Force-reload SYSTEM-NAME so tests always run against the latest source.
 Clears ASDF's loaded state for the system, then reloads.  This ensures
 that files edited on disk (e.g., via lisp-edit-form in the parent process)
@@ -350,8 +354,8 @@ That check has one-second resolution. Invalidate ambiguous FASLs in the test
 system's own tree and in local dependencies with a different primary name
 before asking the backends which files will reload.
 
-With COLLECT-INTO, only collect work for a shared reload. With PREPARED-P,
-execute just the load in that reload's ASDF session.
+With COLLECT-INTO, only collect work for a shared reload. With INVALIDATE-SESSION,
+load in the prepared session and call that function before replanning.
 
 Captures compile-time diagnostics during the load phase so that on
 failure the tail of the captured output is included in the error
@@ -407,7 +411,7 @@ COMPILE-FILE-ERROR."
                 (when (and (%redefinition-warning-p c) (find-restart 'muffle-warning c))
                   (invoke-restart 'muffle-warning)))))
           (progn
-            (unless prepared-p
+            (unless invalidate-session
               (let ((reload (or collect-into (make-test-reload))))
                 (%collect-test-system system-name reload)
                 (unless collect-into
@@ -416,7 +420,7 @@ COMPILE-FILE-ERROR."
               (setf loading t)
               (let ((*error-output* captured-stderr))
                 (call-with-own-compilation-unit
-                 (lambda () (%load-test-system system-name prepared-p)))))))
+                 (lambda () (%load-test-system system-name invalidate-session)))))))
       (error (c)
         (let* ((warnings-text (get-output-stream-string captured-warnings))
                (stderr-text (get-output-stream-string captured-stderr))
@@ -454,6 +458,13 @@ COMPILE-FILE-ERROR."
                           (%format-load-error system-name c combined
                                               (%erring-file-text erring-file))))))))))))
 
+(defun %forget-incomplete-actions ()
+  "Do not let a failed plan satisfy a later sibling's dependencies."
+  (let ((visited (asdf/session:visited-actions asdf/session:*asdf-session*)))
+    (loop for action being the hash-keys of visited using (hash-value status)
+          unless (asdf/plan:status-done-p status)
+            do (remhash action visited))))
+
 (defun load-test-systems (names starting loaded failed)
   "Prepare NAMES together, then load them in a shared ASDF session.
 Call STARTING with the active name, LOADED with the name and session
@@ -473,23 +484,20 @@ on success, or FAILED with the name and condition. The caller holds its load loc
     ;; successful dependencies but forget incomplete actions. ASDF otherwise
     ;; sees them as planned and skips them in a later dependent's plan.
     (loop while pending
-          do (asdf/session:with-asdf-session (:override t)
-               (loop for name = (pop pending)
-                     while name
-                     do (funcall starting name)
-                        (handler-case
-                            (let ((session (%ensure-system-loaded name :prepared-p t)))
-                              (funcall loaded name session)
-                              (unless (eq session asdf/session:*asdf-session*)
-                                (return)))
-                          (simple-error (e)
-                            (funcall failed name e)
-                            (let ((visited (asdf/session:visited-actions
-                                            asdf/session:*asdf-session*)))
-                              (loop for action being the hash-keys of visited
-                                      using (hash-value status)
-                                    unless (asdf/plan:status-done-p status)
-                                      do (remhash action visited))))))))))
+          do (asdf/session:with-asdf-session (:override t :override-cache t)
+               (let ((discard nil))
+                 (flet ((invalidate () (setf discard t)))
+                   (loop for name = (pop pending)
+                         while name
+                         do (funcall starting name)
+                            (handler-case
+                                (funcall loaded name
+                                         (%ensure-system-loaded
+                                          name :invalidate-session #'invalidate))
+                              (simple-error (e)
+                                (funcall failed name e)
+                                (unless discard (%forget-incomplete-actions))))
+                         until discard)))))))
 
 (defun %find-rove-test-sub-systems (system-name)
   "Return test sub-system names from SYSTEM-NAME's ASDF :depends-on.

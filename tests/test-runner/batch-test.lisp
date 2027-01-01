@@ -56,7 +56,7 @@
   (let ((past (- (get-universal-time) (encode-universal-time 0 0 0 1 1 1970 0) 60)))
     (uiop:symbol-call :sb-posix :utimes (namestring path) past past)))
 
-(defun %with-project (thunk)
+(defun %with-project (thunk &key local)
   "Exercise the tool in a real project with independent suites and a shared dependency."
   (let* ((dir (merge-pathnames (format nil "clmcp-batch-~D-~D/" (get-universal-time)
                                        (random 1000000))
@@ -66,6 +66,8 @@
          (asdf/session:*asdf-session* nil)
          (*project-root* dir)
          (asd (merge-pathnames "clmcp-batch.asd" dir))
+         (dep (merge-pathnames "dep/clmcp-other.asd" dir))
+         (src (merge-pathnames "dep/other.lisp" dir))
          (files '(("common" "(defvar *loads* 0)
 (incf *loads*)")
                   ("first" "(deftest a
@@ -74,11 +76,19 @@
                   ("second" "(deftest b (ok t))")
                   ("bad" "(deftest broken (ok nil))")
                   ("none" "")
+                  ("abort" "(deftest vanished (sb-thread:abort-thread))")
+                  ("abort-load" "(sb-thread:abort-thread)")
                   ("dependent" "(deftest needs-load (ok t))")
                   ("slow" "(deftest slow (sleep 60) (ok t))")
                   ("unloadable" "(error \"cannot load this suite\")"))))
     (unwind-protect
          (progn
+           (when local
+             (%write-file dep "(asdf:defsystem \"clmcp-other\" :components ((:file \"other\")))")
+             (%write-file src "(defpackage #:clmcp-other (:use #:cl))
+(in-package #:clmcp-other)
+(defun value () 1)")
+             (asdf:load-asd dep))
            (dolist (file files)
              (%write-file
               (merge-pathnames (format nil "~A.lisp" (first file)) dir)
@@ -89,11 +99,13 @@
                           (format stream "(asdf:defsystem \"clmcp-batch\")~%")
                           (loop for (name) in files
                                 do (format stream "(asdf:defsystem \"clmcp-batch/~A\"
-  :depends-on (\"rove\"~@[ \"clmcp-batch/~A\"~]) :components ((:file \"~A\")))~%"
+  :depends-on (\"rove\"~@[ ~S~]) :components ((:file \"~A\")))~%"
                                            name
-                                           (cond ((equal name "common") nil)
-                                                 ((equal name "dependent") "unloadable")
-                                                 (t "common"))
+                                           (cond ((equal name "common")
+                                                  (and local "clmcp-other"))
+                                                 ((equal name "dependent")
+                                                  "clmcp-batch/unloadable")
+                                                 (t "clmcp-batch/common"))
                                            name))))
            (asdf:load-asd asd)
            (funcall thunk))
@@ -108,6 +120,10 @@
             (delete-package package))
           (ignore-errors
             (delete-file (asdf:apply-output-translations (compile-file-pathname source))))))
+      (when local
+        (asdf:clear-system "clmcp-other")
+        (when (find-package :clmcp-other) (delete-package :clmcp-other))
+        (ignore-errors (delete-file (asdf:apply-output-translations (compile-file-pathname src)))))
       (asdf:clear-system "clmcp-batch")
       (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
 
@@ -142,6 +158,50 @@
        (ok (equal '("clmcp-batch/second" "clmcp-batch/first") (nreverse done)))
        (ok (equal '("clmcp-batch/unloadable" "clmcp-batch/dependent") (nreverse failed)))
        (ok (= 1 (symbol-value (uiop:find-symbol* :*loads* :clmcp-batch/common))))))))
+
+(deftest a-failed-replan-invalidates-the-session-for-later-roots
+  (%with-project
+   (lambda ()
+     (let* ((source (merge-pathnames "dep/other.lisp" *project-root*))
+            (fasl (asdf:apply-output-translations (compile-file-pathname source)))
+            (names #("clmcp-batch/first" "clmcp-batch/second")))
+       (flet ((run () (%verdicts (gethash "result" (%inline "systems" names))))
+              (edit (text)
+                (let ((stamp (- (file-write-date fasl)
+                                (encode-universal-time 0 0 0 1 1 1970 0))))
+                  (%write-file source text)
+                  (uiop:symbol-call :sb-posix :utimes (namestring source) stamp stamp))))
+         (ok (equal '("pass" "pass") (run)))
+         (edit "(in-package #:clmcp-other) (defun value () 2)")
+         (ok (equal '("pass" "pass") (run)))
+         (ok (= 2 (uiop:symbol-call :clmcp-other :value)))
+         (edit "(eval-when (:compile-toplevel) (error \"bad shared source\"))")
+         (ok (equal '("load-failed" "load-failed") (run))))))
+   :local t))
+
+(deftest a-vanished-thread-keeps-the-previous-reports
+  (%with-project
+   (lambda ()
+     (let* ((names #("clmcp-batch/second" "clmcp-batch/abort" "clmcp-batch/bad"))
+            (report (gethash "result" (%inline "systems" names))))
+       (ok (equal "fail" (gethash "verdict" report)))
+       (ok (equal '("pass" "fail" "not-run") (%verdicts report)))
+       (ok (= 1 (gethash "passed" report)))
+       (ok (search "without a result" (%summary report))))
+     (let* ((names #("clmcp-batch/unloadable" "clmcp-batch/abort-load" "clmcp-batch/bad"))
+            (report (gethash "result" (%inline "systems" names))))
+       (ok (equal '("load-failed" "load-failed" "not-run") (%verdicts report)))))))
+
+(deftest the-last-published-result-wins-the-deadline-race
+  (let ((complete (list (cons "first" (make-ht "framework" "rove" "passed" 1))))
+        (start (get-internal-real-time)))
+    (flet ((finish (names)
+             (cl-mcp/src/test-runner/batch::%finish-batch
+              names complete "first" :testing :timeout 3 nil start)))
+      (ok (equal "pass" (gethash "verdict" (finish '("first")))))
+      (let ((report (finish '("first" "second" "third"))))
+        (ok (equal "timeout" (gethash "verdict" report)))
+        (ok (equal '("pass" "timeout" "not-run") (%verdicts report)))))))
 
 (deftest a-batch-reports-every-outcome
   (%with-project
@@ -214,8 +274,14 @@
 (deftest large-rows-keep-their-verdict-and-an-inspectable-report
   (let* ((count 128)
          (output (make-string 50000 :initial-element (code-char 1)))
+         (cl-mcp/src/object-registry:*object-registry*
+           (cl-mcp/src/object-registry::%make-object-registry))
+         (failures (loop for i below 40
+                         collect (cl-mcp/src/test-runner/result:make-failure-detail
+                                  :test-name (format nil "FAIL-~D" i) :reason "bad")))
          (raw (make-ht "framework" "rove" "stdout" output "passed" 4
-                       "failed" 2 "pending" 1 "test_bodies_entered" 7))
+                       "failed" 40 "failed_tests" (coerce failures 'vector)
+                       "pending" 1 "test_bodies_entered" 44))
          (rows (map-into (make-array count)
                          (lambda ()
                            (cl-mcp/src/test-runner/batch::%batch-row "large" raw count))))
@@ -229,7 +295,7 @@
     (ok (< (length (sb-ext:string-to-octets wire :external-format :utf-8))
            +max-json-line-bytes+))
     (ok (equal "fail" (gethash "verdict" first)))
-    (ok (= 2 (gethash "failed" first)))
-    (ok (= 7 (gethash "test_bodies_entered" first)))
+    (ok (= 40 (gethash "failed" first)))
+    (ok (= 44 (gethash "test_bodies_entered" first)))
     (ok (and id (equal output (gethash "stdout" (lookup-object id)))))
-    (ok (= (* 2 count) (gethash "failed" report)))))
+    (ok (= (* 40 count) (gethash "failed" report)))))

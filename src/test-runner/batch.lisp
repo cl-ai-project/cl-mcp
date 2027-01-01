@@ -6,6 +6,8 @@
   (:import-from #:cl-mcp/src/test-runner-core
                 #:%resolve-framework #:%run-loaded-tests #:call-with-test-run-deadline
                 #:make-load-failure-result #:make-timeout-result)
+  (:import-from #:cl-mcp/src/test-runner/result #:make-test-result #:make-failure-detail)
+  (:import-from #:cl-mcp/src/utils/sanitize #:sanitize-error-message)
   (:import-from #:cl-mcp/src/test-runner/protocol #:%call-with-framework-hook)
   (:import-from #:cl-mcp/src/test-runner/reload #:load-test-systems)
   (:import-from #:cl-mcp/src/tools/helpers
@@ -13,7 +15,7 @@
   (:import-from #:cl-mcp/src/tools/response-builders
                 #:build-run-tests-response #:%test-budget-left
                 #:%clip-failure-field #:%copy-observation-counts)
-  (:import-from #:cl-mcp/src/object-registry #:register-object)
+  (:import-from #:cl-mcp/src/object-registry #:register-object #:+max-registry-size+)
   (:import-from #:cl-mcp/src/utils/project-files
                 #:registered-system-source #:add-system-source)
   (:import-from #:cl-mcp/src/utils/deadline #:elapsed-milliseconds)
@@ -55,15 +57,22 @@
 (defun %batch-row (name raw count)
   "Render RAW once. Budget for JSON escaping, structuredContent and the summary.
 Keep counts and a handle even when every system produces a huge report."
-  (let* ((report (build-run-tests-response raw))
+  ;; A regular report can register 30 indexed failures, ten cut details,
+  ;; the remaining failures, auxiliary lists and a report handle. Reserve
+  ;; 64 slots each, or keep one handle per row in a large batch. Otherwise
+  ;; later reports can evict the very IDs this response is returning.
+  (let* ((detail-ids (<= (* 64 count) +max-registry-size+))
+         (report (build-run-tests-response raw :retain-objects detail-ids))
+         (row-id (unless detail-ids (register-object raw)))
          (summary (gethash "text" (aref (gethash "content" report) 0)))
          (budget (floor +max-json-line-bytes+ (* 24 count))))
     (remhash "content" report)
     (remhash "debug_output" report)
     (setf (gethash "system" report) name
           (gethash "summary" report) summary)
+    (when row-id (setf (gethash "report_object_id" report) row-id))
     (if (minusp (%test-budget-left report budget))
-        (let* ((id (register-object report))
+        (let* ((id (or row-id (register-object report)))
                (small (make-ht "system" name "report_object_id" id
                                "summary" (format nil "~A~%Full report [object-id: ~A]"
                                                  (%clip-failure-field summary 1500) id))))
@@ -99,11 +108,44 @@ Keep counts and a handle even when every system produces a huge report."
                "passed" (total "passed") "failed" (total "failed") "pending" (total "pending")
                "duration_ms" (elapsed-milliseconds start)))))
 
-(defun %unfinished-row (name active seconds leaked count)
-  (if (equal name active)
-      (%batch-row name (make-timeout-result seconds :thread-leaked leaked) count)
-      (make-ht "system" name "verdict" "not-run" "passed" 0 "failed" 0 "pending" 0
-               "duration_ms" 0 "summary" "The batch timed out before this suite ran.")))
+(defun %runner-failure (condition)
+  "Describe a suite whose runner exited without a regular test report."
+  (make-test-result
+   :framework :runner-error :passed 0 :failed 1 :pending 0 :duration 0
+   :failed-tests
+   (vector (make-failure-detail :test-name "TEST-RUNNER"
+                                :reason (sanitize-error-message condition)))))
+
+(defun %finish-batch (names finished active phase status value leaked start)
+  "Deliver every published result, even after a nonlocal thread exit.
+An interrupt between suites belongs to the next unfinished system. If the
+last result was already published, the batch won the race with the timer."
+  (let* ((count (length names))
+         (current (and (< (length finished) count)
+                       (if (assoc active finished :test #'equal)
+                           (find-if-not (lambda (name) (assoc name finished :test #'equal))
+                                        names)
+                           active)))
+         (timed-out (and current (eq status :timeout))))
+    (labels ((interrupted (name)
+               (ecase status
+                 (:timeout (make-timeout-result value :thread-leaked leaked))
+                 (:error
+                  (if (eq phase :loading)
+                      (make-load-failure-result name value)
+                      (%runner-failure value)))))
+             (row (name)
+               (let ((raw (cdr (assoc name finished :test #'equal))))
+                 (cond (raw (%batch-row name raw count))
+                       ((equal name current)
+                        (%batch-row name (interrupted name) count))
+                       (t
+                        (make-ht "system" name "verdict" "not-run" "passed" 0 "failed" 0
+                                 "pending" 0 "duration_ms" 0
+                                 "summary" (if timed-out
+                                               "The batch timed out before this suite ran."
+                                               "The batch stopped before this suite ran.")))))))
+      (%batch-report (map 'vector #'row names) start timed-out))))
 
 (defun %run-prepared-system (name framework session)
   "Reuse the reload only for the framework's load, never for a Rove test
@@ -141,10 +183,10 @@ defines on disk. Preserve Rove's own dispatch and application methods."
 SECONDS covers all loads and suites. The caller can take the last complete
 reports even if the deadline cannot stop the thread running a suite."
   (let* ((names (coerce systems 'list))
-         (count (length names))
          (start (get-internal-real-time))
          (root *project-root*)
          (lock (sb-thread:make-mutex :name "test batch progress"))
+         (phase :loading)
          (active (first names))
          (completed nil)
          (stopped nil))
@@ -156,10 +198,10 @@ reports even if the deadline cannot stop the thread running a suite."
              (execute ()
                (let ((ready nil)
                      (entered nil))
-                 (flet ((starting (name)
+                 (flet ((starting (name &optional (stage :loading))
                           (sb-thread:with-mutex (lock)
                             (when stopped (return-from execute))
-                            (setf active name)))
+                            (setf active name phase stage)))
                         (loaded (name session)
                           (push (list name (registered-system-source name) session) ready)))
                    (handler-case
@@ -173,30 +215,23 @@ reports even if the deadline cannot stop the thread running a suite."
                        (dolist (name names) (failed name e))
                        (return-from execute)))
                    (loop for (name source session) in (nreverse ready)
-                         do (starting name)
+                         do (starting name :testing)
                             ;; Defer the deadline throw between the suite's
                             ;; return and publication, never during the suite.
                             (sb-sys:without-interrupts
                               (publish name
                                        (sb-sys:with-local-interrupts
-                                         (add-system-source
-                                          (%run-prepared-system name framework session)
-                                          source root)))))))))
+                                         (handler-case
+                                             (add-system-source
+                                              (%run-prepared-system name framework session)
+                                              source root)
+                                           (error (e) (%runner-failure e)))))))))))
       (multiple-value-bind (value status leaked)
           (call-with-test-run-deadline #'execute seconds)
-        (when (eq status :error) (error value))
-        ;; The list is only extended by PUSH. No test code or formatting runs
+        ;; The list grows only by PUSH. No test code or formatting runs
         ;; under the progress lock and a leaked thread cannot change these rows.
-        (multiple-value-bind (finished current)
+        (multiple-value-bind (finished current stage)
             (sb-thread:with-mutex (lock)
               (setf stopped t)
-              (values completed active))
-          (%batch-report
-           (map 'vector (lambda (name)
-                          (let ((raw (cdr (assoc name finished :test #'equal))))
-                            (cond (raw (%batch-row name raw count))
-                                  ((eq status :timeout)
-                                   (%unfinished-row name current seconds leaked count))
-                                  (t (error "Missing test result for ~A" name)))))
-                names)
-           start (eq status :timeout)))))))
+              (values completed active phase))
+          (%finish-batch names finished current stage status value leaked start))))))
