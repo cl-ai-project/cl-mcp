@@ -43,6 +43,7 @@
   (:import-from #:cl-mcp/src/test-runner/reload
                 #:%find-rove-test-sub-systems
                 #:%function-file
+                #:*preparing-test-reload*
                 #:%planned-loads
                 #:%reloaded-file-names
                 #:%reloaded-files)
@@ -119,7 +120,7 @@ package being in DEFINED.  ROVE is the package ROVE/CORE/SUITE/PACKAGE."
                               (slot-value suite slot)))))))
      suites)))
 
-(defun %rove-purge-ghost-suites (system-name)
+(defun %rove-purge-ghost-suites (system-name &optional component)
   "Remove from Rove's suites the tests and hooks that the files a load of
 SYSTEM-NAME is about to load again made, so a deftest deleted from its file
 since the last load does not stay behind as a `ghost test' and keep running
@@ -145,7 +146,8 @@ a deftest a helper function or a (block ...) emits falls to the package rule.
 A reloaded file's tests are pushed back onto the suite, so where several files
 share a package they now run after the tests of the files left alone.
 
-Call this after the .asd re-read, before any load action. An ordinary reload
+If system lookup or planning itself loads a file, COMPONENT names that file.
+Otherwise call this after the .asd re-read, before any load action. A reload
 supplies ASDF's actual plan. When called outside that plan, ask ASDF for the
 pending actions only if Rove has registrations. If planning fails, leave the
 registry intact. The DEFPACKAGE scan uses a temporary package so the symbols
@@ -155,7 +157,9 @@ it reads do not end up in CL-USER."
     (when (and pkgs-var (boundp pkgs-var)
                (hash-table-p (symbol-value pkgs-var))
                (plusp (hash-table-count (symbol-value pkgs-var))))
-      (let ((components (handler-case (%planned-loads system-name)
+      (let ((components (handler-case (if component
+                                          (list component)
+                                          (%planned-loads system-name))
                           (error (c)
                             (log-event :debug "test.runner.rove-purge.no-plan"
                                        "system" system-name "error" (princ-to-string c))
@@ -419,6 +423,10 @@ also changes GET-TEST in every other suite that already contained it."
   "Original registry for ASDF loads while ROVE:RUN sees private suite copies.")
 
 (defun %call-with-rove-registration (component thunk)
+  ;; A :defsystem-depends-on load precedes the final plan. Remove the
+  ;; previous registrations before this file can install new ones.
+  (when *preparing-test-reload*
+    (ignore-errors (%rove-purge-ghost-suites nil component)))
   ;; REPL compilation deliberately records "repl-eval" as the source name.
   ;; Record the component that actually registered a test while ASDF loads it.
   (let* ((memberships (make-hash-table :test 'eq))

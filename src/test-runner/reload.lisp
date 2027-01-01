@@ -43,7 +43,8 @@
            #:%reloaded-file-names
            #:%reloaded-files
            #:%removed-test-file-package-p
-           #:*load-lock-wrapper*))
+           #:*load-lock-wrapper*
+           #:*preparing-test-reload*))
 
 (in-package #:cl-mcp/src/test-runner/reload)
 
@@ -125,21 +126,28 @@ Never FIND-SYSTEM; see %TRANSITIVE-DEPENDENCY-NAMES."
   (or (ignore-errors (asdf:registered-system name))
       (system-left-by-root-change name)))
 
+(defvar *preparing-test-reload* nil
+  "True while reading definitions and planning a test reload. A build helper
+loaded during this phase needs its own cleanup before its load action.")
+
 (defvar *reload-plan* nil
   "Pair of system name and ASDF plan while the backends forget tests before a load.")
 
 (defun %planned-loads (system-name)
-  "Return the Lisp files ASDF will load, excluding files already current.
+  "Return the Lisp files ASDF still has to load.
 Use the actual plan when called from its pre-load hook. Outside a reload, ask
 ASDF for a plan without performing any of its actions."
-  (let ((plan (if (and *reload-plan* (equal system-name (car *reload-plan*)))
-                  (cdr *reload-plan*)
-                  (asdf/session:with-asdf-session ()
-                    (asdf:make-plan nil 'asdf:load-op (asdf:find-system system-name))))))
-    (loop for (operation . component) in (asdf/plan:plan-actions plan)
-          when (and (typep operation 'asdf:load-op)
-                    (typep component 'asdf:cl-source-file))
-            collect component)))
+  (asdf/session:with-asdf-session ()
+    (let ((plan (if (and *reload-plan* (equal system-name (car *reload-plan*)))
+                    (cdr *reload-plan*)
+                    (asdf:make-plan nil 'asdf:load-op (asdf:find-system system-name)))))
+      (loop for (operation . component) in (asdf/plan:plan-actions plan)
+            when (and (typep operation 'asdf:load-op)
+                      (typep component 'asdf:cl-source-file)
+                      ;; A :defsystem-depends-on encountered later in planning
+                      ;; can have loaded this file already. PERFORM-PLAN skips it.
+                      (not (asdf/plan:action-already-done-p plan operation component)))
+              collect component))))
 
 (defun %function-file (function)
   "Return the namestring of the file FUNCTION was compiled in, as SBCL names a
@@ -238,6 +246,8 @@ have marked whole subtrees done, and a custom plan need not record visits.
 In those cases keep the independent dependency walk."
   (let ((after-load nil))
     (flet ((forget-tests (plan)
+             ;; From here the pending actions are handled together.
+             (when *preparing-test-reload* (setf *preparing-test-reload* nil))
              (let ((*reload-plan* (when plan (cons system-name plan))))
                (dolist (framework *test-backends*)
                  (ignore-errors (backend-forget-after-asd-reload framework system-name)))))
@@ -293,7 +303,8 @@ message. Two complementary capture paths are used:
 Package-variance warnings and 'caught N ERROR condition' summaries
 surface to the caller instead of being swallowed into an opaque
 COMPILE-FILE-ERROR."
-  (let ((asdf/session:*asdf-session* asdf/session:*asdf-session*)
+  (let ((*preparing-test-reload* t)
+        (asdf/session:*asdf-session* asdf/session:*asdf-session*)
         (captured-warnings (make-string-output-stream))
         (captured-stderr (make-string-output-stream))
         ;; Full warnings signalled while a file compiled: what ASDF refuses a

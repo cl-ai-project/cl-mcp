@@ -147,7 +147,10 @@
              (*dependency-walks* 0))
          (cl-mcp/src/test-runner/reload:%ensure-system-loaded "clmcp-519-tests")
          (ok (= 1 *load-plans*))
-         (ok (zerop *dependency-walks*))))
+         (ok (zerop *dependency-walks*))
+         ;; Verify that this ASDF version reports a separately requested walk.
+         (asdf:required-components (asdf:find-system "clmcp-519-tests") :other-systems t)
+         (ok (plusp *dependency-walks*))))
      "external/")))
 
 (deftest reload-includes-files-visited-by-defsystem-depends-on
@@ -161,6 +164,36 @@
        (%write-source source (%implementation 2) (file-write-date fasl))
        (ok (= 1 (gethash "failed" (run-tests "clmcp-519-tests"))))
        (ok (= 2 (uiop:symbol-call :clmcp-519 :actual)))))))
+
+(deftest nested-definition-load-keeps-its-rove-tests
+  ;; A later dependency's definition loads the first one during planning.
+  ;; A load action marked done by that point will not reinstall its tests.
+  (let ((asdf/session:*asdf-session* nil))
+    (%call-with-app
+     (lambda (source fasl)
+       (let ((past (- (get-universal-time) 60)))
+         (unwind-protect
+              (progn
+                (%write-source (merge-pathnames "clmcp-519-tests.asd" *project-root*)
+                               "(asdf:defsystem \"clmcp-519-tests\"
+  :depends-on (\"rove\" \"clmcp-519\" \"clmcp-519-build\")
+  :components ((:file \"checks\")))" past)
+                (%write-source (merge-pathnames "clmcp-519-build.asd" *project-root*)
+                               "(asdf:defsystem \"clmcp-519-build\"
+  :defsystem-depends-on (\"clmcp-519\"))" past)
+                (dolist (value '(1 2 3))
+                  (%write-source source
+                                 (format nil "~A~%~@[~A~]" (%implementation value)
+                                         (when (< value 3) "(rove:deftest at-app (rove:ok t))"))
+                                 (+ past value))
+                  (when (probe-file fasl) (delete-file fasl))
+                  (asdf:clear-system "clmcp-519-build")
+                  (let ((run (run-tests "clmcp-519-tests" :test "clmcp-519::at-app")))
+                    (if (< value 3)
+                        (ok (= 1 (gethash "passed" run)))
+                        (ok (equal "unresolved" (gethash "framework" run))))
+                    (ok (= value (uiop:symbol-call :clmcp-519 :actual))))))
+           (asdf:clear-system "clmcp-519-build")))))))
 
 (deftest replanning-removes-tests-deleted-in-the-same-edit
   (let ((asdf/session:*asdf-session* nil))
