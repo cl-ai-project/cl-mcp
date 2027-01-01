@@ -12,6 +12,7 @@
                 #:system-left-by-root-change)
   (:import-from #:cl-mcp/src/utils/fasls
                 #:delete-same-second-fasls
+                #:fasl-source-directory
                 #:prepare-local-dependencies)
   (:import-from #:cl-mcp/src/utils/compilation-unit
                 #:call-with-own-compilation-unit)
@@ -33,7 +34,8 @@
                 #:*test-backends*
                 #:backend-forget-after-asd-reload
                 #:backend-forget-before-clear)
-  (:export #:%call-with-load-lock
+  (:export #:load-test-systems
+           #:%call-with-load-lock
            #:%ensure-system-loaded
            #:%find-rove-test-sub-systems
            #:%function-file
@@ -239,12 +241,13 @@ with DEFPACKAGE that exist in this image."
                      (not (gethash component sources)))
              collect component))))
 
-(defun %load-test-system (system-name)
+(defun %load-test-system (system-name &optional shared-session-p)
   "Check dependencies and forget tests before executing ASDF's load actions.
 Use the actual plan on an ordinary worker reload. A surrounding TEST-OP can
 have marked whole subtrees done, and a custom plan need not record visits.
 In those cases keep the independent dependency walk."
-  (let ((after-load nil))
+  (let ((after-load nil)
+        (session asdf/session:*asdf-session*))
     (flet ((forget-tests (plan)
              (let ((*reload-plan* (when plan (cons system-name plan))))
                (dolist (framework *test-backends*)
@@ -254,7 +257,7 @@ In those cases keep the independent dependency walk."
            (load-with-hook (hook)
              (asdf:load-system system-name :plan-class '%test-system-load-plan
                                            :plan-options (list :before-load hook))))
-      (if (or asdf/session:*asdf-session*
+      (if (or (and asdf/session:*asdf-session* (not shared-session-p))
               (not (eq asdf/plan:*plan-class* 'asdf/plan:sequential-plan)))
           (progn
             (multiple-value-bind (callbacks invalidated)
@@ -264,11 +267,14 @@ In those cases keep the independent dependency walk."
                 (asdf/session:with-asdf-session ()
                   (prepare-local-dependencies system-name))
               (setf after-load callbacks)
-              (when invalidated (setf asdf/session:*asdf-session* nil)))
+              (when invalidated
+                (setf asdf/session:*asdf-session* nil)))
             (forget-tests nil)
             (if (eq asdf/plan:*plan-class* 'asdf/plan:sequential-plan)
                 (load-with-hook nil)
-                (asdf:load-system system-name)))
+                (asdf/session:with-asdf-session ()
+                  (asdf:load-system system-name)
+                  (setf session asdf/session:*asdf-session*))))
           (unless (block first-plan
                     (load-with-hook
                      (lambda (plan)
@@ -279,11 +285,62 @@ In those cases keep the independent dependency walk."
                          ;; registry deletions may use the discarded plan.
                          (when invalidated (return-from first-plan nil)))
                        (forget-tests plan))))
-            (load-with-hook #'forget-tests))))
+            (let ((asdf/session:*asdf-session* nil))
+              (asdf/session:with-asdf-session ()
+                (load-with-hook #'forget-tests)
+                (setf session asdf/session:*asdf-session*))))))
     (mapc #'funcall after-load)
-    t))
+    (if shared-session-p session t)))
 
-(defun %ensure-system-loaded (system-name)
+(defstruct test-reload
+  "The work to do before loading any of the requested systems."
+  (scanned (make-hash-table :test 'equal))
+  (targets nil)
+  (definitions nil))
+
+(defun %collect-test-system (system-name reload)
+  "Read registered components before clearing any of them. Siblings in the
+same primary system and source directory share one FASL scan."
+  (unless (asdf:find-system system-name nil)
+    (let ((asd (discover-asd-in-project system-name)))
+      (when asd
+        (log-event :info "test.runner.discover"
+                   "system" system-name "asd_path" (namestring asd))
+        (asdf:load-asd asd))))
+  (let ((tree (cons (asdf:primary-system-name system-name)
+                    (fasl-source-directory system-name))))
+    (unless (gethash tree (test-reload-scanned reload))
+      ;; A file edited in the second its FASL was written looks current to ASDF.
+      (let ((stale (delete-same-second-fasls system-name)))
+        (setf (gethash tree (test-reload-scanned reload)) t)
+        (when (plusp stale)
+          (log-event :info "test.runner.same-second-fasls"
+                     "system" system-name "deleted" stale)))))
+  (let ((system (asdf:find-system system-name nil)))
+    (when system
+      (let ((source (ignore-errors (asdf:system-source-file system))))
+        (when source
+          (pushnew (cons source system-name) (test-reload-definitions reload)
+                   :key #'car :test #'equal)))
+      (dolist (name (cons system-name (%find-rove-test-sub-systems system-name)))
+        (pushnew name (test-reload-targets reload) :test #'equal)))))
+
+(defun %refresh-test-definitions (reload &optional starting)
+  "Forget the union of the targets once, then re-read each .asd once.
+A later sibling must never clear a suite that was just loaded."
+  (let ((targets (nreverse (test-reload-targets reload)))
+        (*preparing-test-reload* t))
+    (when targets
+      (dolist (framework *test-backends*)
+        (ignore-errors (backend-forget-before-clear framework targets)))
+      ;; Rove must see the sub-systems' DEFTEST forms again after purging.
+      (dolist (name targets)
+        (ignore-errors (asdf:clear-system name)))
+      (loop for (source . name) in (nreverse (test-reload-definitions reload))
+            do (when starting (funcall starting name))
+               (ignore-errors (asdf:load-asd source))))))
+
+(defun %ensure-system-loaded (system-name &key collect-into prepared-p)
   "Force-reload SYSTEM-NAME so tests always run against the latest source.
 Clears ASDF's loaded state for the system, then reloads.  This ensures
 that files edited on disk (e.g., via lisp-edit-form in the parent process)
@@ -292,6 +349,9 @@ have not changed are skipped by ASDF's timestamp check (negligible overhead).
 That check has one-second resolution. Invalidate ambiguous FASLs in the test
 system's own tree and in local dependencies with a different primary name
 before asking the backends which files will reload.
+
+With COLLECT-INTO, only collect work for a shared reload. With PREPARED-P,
+execute just the load in that reload's ASDF session.
 
 Captures compile-time diagnostics during the load phase so that on
 failure the tail of the captured output is included in the error
@@ -347,51 +407,16 @@ COMPILE-FILE-ERROR."
                 (when (and (%redefinition-warning-p c) (find-restart 'muffle-warning c))
                   (invoke-restart 'muffle-warning)))))
           (progn
-            ;; As load-system does: a system nobody has registered yet --
-            ;; its .asd freshly written under the project root -- is found
-            ;; there rather than refused as MISSING-COMPONENT.
-            (unless (asdf:find-system system-name nil)
-              (let ((asd (discover-asd-in-project system-name)))
-                (when asd
-                  (log-event :info "test.runner.discover"
-                             "system" system-name "asd_path" (namestring asd))
-                  (asdf:load-asd asd))))
-            ;; A file edited in the second its fasl was written looks
-            ;; current to ASDF; its fasl goes, so the edit is what runs.
-            ;; Before the clearing below: the project's registered
-            ;; components are half of what it reads.
-            (let ((stale (delete-same-second-fasls system-name)))
-              (when (plusp stale)
-                (log-event :info "test.runner.same-second-fasls"
-                           "system" system-name "deleted" stale)))
-            (when (asdf:find-system system-name nil)
-              (let ((asd-src
-                      (ignore-errors
-                        (asdf:system-source-file
-                         (asdf:find-system system-name nil))))
-                    ;; %find-rove-test-sub-systems already wraps its
-                    ;; ASDF lookups in IGNORE-ERRORS internally.
-                    (sub-systems (%find-rove-test-sub-systems system-name)))
-                ;; FiveAM's, for the files the clearing below reloads, read
-                ;; while those systems are still registered.
-                (dolist (framework *test-backends*)
-                  (ignore-errors
-                    (backend-forget-before-clear framework (cons system-name sub-systems))))
-                (asdf:clear-system system-name)
-                ;; Also clear test sub-systems so ASDF reloads them even
-                ;; when source files are unchanged.  Without this, deftest
-                ;; forms do not re-execute after ghost-suite purging and
-                ;; Rove reports zero counts for those packages.
-                (dolist (sub sub-systems)
-                  (ignore-errors (asdf:clear-system sub)))
-                ;; Always re-read the .asd so edits to :depends-on
-                ;; and other system metadata are picked up.
-                (when asd-src
-                  (ignore-errors (asdf:load-asd asd-src)))))
-            (setf loading t)
-            (let ((*error-output* captured-stderr))
-              (call-with-own-compilation-unit
-               (lambda () (%load-test-system system-name))))))
+            (unless prepared-p
+              (let ((reload (or collect-into (make-test-reload))))
+                (%collect-test-system system-name reload)
+                (unless collect-into
+                  (%refresh-test-definitions reload))))
+            (unless collect-into
+              (setf loading t)
+              (let ((*error-output* captured-stderr))
+                (call-with-own-compilation-unit
+                 (lambda () (%load-test-system system-name prepared-p)))))))
       (error (c)
         (let* ((warnings-text (get-output-stream-string captured-warnings))
                (stderr-text (get-output-stream-string captured-stderr))
@@ -428,6 +453,43 @@ COMPILE-FILE-ERROR."
                    (error "~A"
                           (%format-load-error system-name c combined
                                               (%erring-file-text erring-file))))))))))))
+
+(defun load-test-systems (names starting loaded failed)
+  "Prepare NAMES together, then load them in a shared ASDF session.
+Call STARTING with the active name, LOADED with the name and session
+on success, or FAILED with the name and condition. The caller holds its load lock."
+  (let ((reload (make-test-reload))
+        (pending nil))
+    (dolist (name names)
+      (funcall starting name)
+      (handler-case
+          (progn
+            (%ensure-system-loaded name :collect-into reload)
+            (push name pending))
+        (simple-error (e) (funcall failed name e))))
+    (%refresh-test-definitions reload starting)
+    (setf pending (nreverse pending))
+    ;; Invalidation needs a fresh session. On ordinary load failure keep
+    ;; successful dependencies but forget incomplete actions. ASDF otherwise
+    ;; sees them as planned and skips them in a later dependent's plan.
+    (loop while pending
+          do (asdf/session:with-asdf-session (:override t)
+               (loop for name = (pop pending)
+                     while name
+                     do (funcall starting name)
+                        (handler-case
+                            (let ((session (%ensure-system-loaded name :prepared-p t)))
+                              (funcall loaded name session)
+                              (unless (eq session asdf/session:*asdf-session*)
+                                (return)))
+                          (simple-error (e)
+                            (funcall failed name e)
+                            (let ((visited (asdf/session:visited-actions
+                                            asdf/session:*asdf-session*)))
+                              (loop for action being the hash-keys of visited
+                                      using (hash-value status)
+                                    unless (asdf/plan:status-done-p status)
+                                      do (remhash action visited))))))))))
 
 (defun %find-rove-test-sub-systems (system-name)
   "Return test sub-system names from SYSTEM-NAME's ASDF :depends-on.

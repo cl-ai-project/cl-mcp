@@ -25,6 +25,7 @@
   (:import-from #:cl-mcp/src/system-loader-core
                 #:load-system
                 #:*system-load-lock-wrapper*)
+  (:import-from #:cl-mcp/src/test-runner/batch #:validate-test-targets #:run-test-batch)
   (:import-from #:cl-mcp/src/test-runner/image #:test-image #:unavailable-drift)
   (:import-from #:cl-mcp/src/test-runner/saved #:call-with-saved-load #:attach-saved-report)
   (:import-from #:cl-mcp/src/test-runner-core
@@ -263,8 +264,15 @@ caller is answered at the deadline even while the suite is still blocked."
         (test (gethash "test" params))
         (tests (gethash "tests" params))
         (timeout (coerce-timeout-seconds (gethash "timeout_seconds" params))))
-    (unless system
-      (error "system is required"))
+    (validate-test-targets params)
+    (when (gethash "systems" params)
+      (let ((seconds (or timeout 300)))
+        (return-from %handle-run-tests
+          (run-test-batch
+           (gethash "systems" params) framework seconds
+           :load-wrapper (lambda (thunk)
+                           (let ((*asdf-load-lock-timeout* (* seconds 9/10)))
+                             (with-asdf-load-lock (funcall thunk))))))))
     ;; Always enforce a server-side deadline so the worker's connection
     ;; thread is never blocked indefinitely.  Use the documented default
     ;; (300 s) when the client omits timeout_seconds.

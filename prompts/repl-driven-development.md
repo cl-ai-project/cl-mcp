@@ -47,7 +47,7 @@ EXPLORE -> EXPERIMENT -> PERSIST -> VERIFY
 | Check syntax | `lisp-check-parens` | `path` or `code` (string) |
 | Expand macro | `lisp-macroexpand` | `path`+`form_type`+`form_name`, or `code`; `sub_form`, `level` |
 | Language spec (optional `clhs` group) | `clhs-lookup` | `query` (symbol or section) |
-| Run tests | `run-tests` | `system`, `test`/`tests` (optional) |
+| Run tests | `run-tests` | `system` with optional `test`/`tests`, or `systems` |
 | Diagnose pool | `pool-status`  | (no args) |
 | Kill worker   | `pool-kill-worker` | `reset` (optional) |
 
@@ -224,6 +224,7 @@ Use `repl-eval` for testing expressions, inspecting state, and verifying edits. 
 
 **Preferred: `run-tests` tool** for structured Rove/FiveAM/prove results (pass/fail counts, failure details).
 - Run system: `{"system": "my-system/tests"}`
+- After one edit, check several whole systems with one reload using `{"systems": ["my-system/tests/parser", "my-system/tests/printer"]}`. Check each verdict in `results`. The batch shares one timeout and keeps completed results.
 - Run single test: `{"system": "my-system/tests", "test": "my-system/tests::my-specific-test"}` (`run-tests` reloads `system` before resolving the name, so the test's package needs no separate loading)
 - Run selected tests: `{"system": "my-system/tests", "tests": ["my-system/tests::first-test", "my-system/tests::second-test"]}`
 - Framework is detected from the test system's own `:depends-on`; override with `{"system": "my-system/tests", "framework": "fiveam"}`

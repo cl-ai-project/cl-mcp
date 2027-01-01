@@ -92,9 +92,16 @@
                  (ok (search text (%pool-status-text result)))
                  (ok (not (search " init=" (%pool-status-text result))))))))
 
+(defun %with-init-state (thunk)
+  "Keep the simulated hook state local to this test, including on a repeated run."
+  (let ((cl-mcp/src/pool::*runtime-owner* nil)
+        (cl-mcp/src/pool::*runtime-init-failures* 0)
+        (cl-mcp/src/pool::*runtime-init-disabled* nil))
+    (funcall thunk)))
+
 (deftest pool-status-text-omits-init-hook-line-when-inactive
   (testing "pool-status text has no Init hook line when the hook is not engaged"
-    (cl-mcp/src/pool::%with-owner-reset
+    (%with-init-state
       (lambda ()
         (let* ((handler (get-tool-handler "pool-status"))
                (state (make-state))
@@ -106,7 +113,7 @@
 
 (deftest pool-status-text-includes-init-hook-line-when-owner-set
   (testing "pool-status text shows the Init hook line with owner/worker/failures when an owner is elected"
-    (cl-mcp/src/pool::%with-owner-reset
+    (%with-init-state
       (lambda ()
         (bt:with-lock-held (cl-mcp/src/pool::*pool-lock*)
           (setf cl-mcp/src/pool::*runtime-owner*
@@ -122,7 +129,7 @@
 
 (deftest pool-status-text-includes-init-hook-line-when-disabled-only
   (testing "pool-status text shows the Init hook line when disabled with no owner"
-    (cl-mcp/src/pool::%with-owner-reset
+    (%with-init-state
       (lambda ()
         (bt:with-lock-held (cl-mcp/src/pool::*pool-lock*)
           (setf cl-mcp/src/pool::*runtime-init-disabled* t))
