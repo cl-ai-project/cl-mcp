@@ -2722,7 +2722,8 @@ Output fields:
   For a bound worker the text changes from `init=initializing` to `init=ready`
   when the hook finishes successfully. You can then retry the call. In JSON,
   check for both `state="bound"` and `init_state="running"`. A crashed worker can
-  retain its last `init_state`.
+  retain its last `init_state`. Its text still shows an initialization failure
+  and its reason, but omits stale ready or in-progress labels.
 - `init_owner_session` identifies the init hook's owner using the same eight-character prefix
   shown for workers. It is null when the hook has no owner. `init_owner_worker`,
   `init_disabled`, and `init_failures` report the worker ID, disabled state, and failure count.

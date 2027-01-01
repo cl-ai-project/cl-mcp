@@ -77,8 +77,10 @@ before the next request if a thread is still running, resetting the session."
                           (when (gethash "idle_seconds" w)
                             (format s " idle_seconds=~D" (gethash "idle_seconds" w)))
                           (let ((init (gethash "init_state" w)))
-                            ;; A crashed worker can retain its last init_state.
-                            (when (and init (equal "bound" (gethash "state" w)))
+                            ;; Keep failure diagnostics after a crash, but never
+                            ;; suggest the worker is ready or will become ready.
+                            (when (and init (or (equal init "failed")
+                                                (equal "bound" (gethash "state" w))))
                               (format s " init=~A~@[ (~A)~]"
                                       (if (equal init "running") "ready" init)
                                       (gethash "last_init_error" w))))))))))

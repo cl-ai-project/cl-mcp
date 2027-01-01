@@ -70,6 +70,8 @@
           (:bound :running "running" "init=ready")
           (:bound :failed "failed" "init=failed (hook failed)")
           (:crashed :running "running" nil)
+          (:crashed :initializing "initializing" nil)
+          (:crashed :failed "failed" "init=failed (hook failed)")
           (:standby nil nil nil))
         do (let* ((worker (cl-mcp/src/worker-client:make-worker
                           :id 42 :state state :init-state init
