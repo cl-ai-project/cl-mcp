@@ -545,7 +545,18 @@ worker's setup hook. The default limit is 45 seconds per call. Set
 reports `init_wait_ms` in addition to a text note. The field also appears in
 `structuredContent` when the tool supplies it. Neither `queue_timeout_seconds`
 nor `timeout_seconds` includes this wait. A client-side deadline still covers
-the whole call.
+worker startup, setup, queue time, execution and delivery of the reply.
+
+Calls that wait for the same hook can start in any order. For example, wait
+for `load-system` to succeed before sending a `repl-eval` that uses the new
+package. A call that needs to report lost session state skips the setup wait
+and returns the reset notice without running. Restore the state before retrying.
+
+Over HTTP, you can check `pool-status`, cancel a request or close the session
+while a call waits. Cancelling a waiting call leaves the hook and other calls
+alone. The server processes stdio and each TCP connection one message at a
+time. A cancellation sent on the same stream is read only after the current
+call returns.
 
 When you supply `queue_timeout_seconds`, the result reports `queue_wait_ms`
 for a call that joined the queue (zero for inline evaluation). An evaluator

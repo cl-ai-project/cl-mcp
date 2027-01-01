@@ -10,6 +10,7 @@
                 #:call-with-late-warning-project #:spawn-available-p #:with-pool)
   (:import-from #:cl-mcp/src/project-root)
   (:import-from #:cl-mcp/src/proxy)
+  (:import-from #:cl-mcp/src/reset-events)
   (:import-from #:cl-mcp/src/state)
   (:import-from #:cl-mcp/src/protocol
                 #:make-state #:initialized-p #:protocol-version #:process-json-message)
@@ -99,34 +100,41 @@ restore.  A NIL value unsets the variable."
     (setf (gethash session map) worker
           (protocol-version state) "2025-06-18"
           (initialized-p state) t)
-    (flet ((transition ()
-             (sleep 0.1)
-             (if (eq action :cancel)
-                 (setf cancelled (cl-mcp/src/proxy:cancel-request 451 transport))
-                 (bt:with-lock-held (cl-mcp/src/pool::*pool-lock*)
-                   (ecase action
-                     (:fail
-                      (setf (worker-init-state worker) :failed
-                            (worker-init-error worker) "hook failed"))
-                     (:replace
-                      (setf (gethash session map) (make-worker :id 452 :state :bound)
-                            (worker-init-state worker) :running))
-                     (:ready (setf (worker-init-state worker) :running))))))
-           (rpc (target method params &key before-encode before-send after-receive
-                       lock-timeout &allow-other-keys)
-             (funcall before-encode)
-             (when (eq :send (funcall before-send))
-               (push (list (worker-id target) method (gethash "timeout_seconds" params)
-                           lock-timeout) sends)
-               (funcall after-receive))
-             (make-ht "content" (text-content "17")
-                      "structuredContent" (make-ht "outcome" "returned"))))
-      (let* ((cl-mcp/src/proxy::%cached-worker-rpc% #'rpc)
-             (cl-mcp/src/proxy::%cached-get-or-assign%
-               (lambda (key)
-                 (unless (member action '(:pending :warm))
-                   (setf thread (bt:make-thread #'transition)))
+    (labels ((transition ()
+               (sleep 0.1)
+               (if (eq action :cancel)
+                   (setf cancelled (cl-mcp/src/proxy:cancel-request 451 transport))
+                   (bt:with-lock-held (cl-mcp/src/pool::*pool-lock*)
+                     (ecase action
+                       (:fail
+                        (setf (worker-init-state worker) :failed
+                              (worker-init-error worker) "hook failed"))
+                       (:replace
+                        (setf (gethash session map) (make-worker :id 452 :state :bound)
+                              (worker-init-state worker) :running))
+                       (:ready (setf (worker-init-state worker) :running))))))
+             (poll (ready-p)
+               ;; Start the transition only once the wait clock is running.
+               (unless (or thread (member action '(:pending :warm)))
+                 (setf thread (bt:make-thread #'transition)))
+               (funcall ready-p))
+             (acquire (key)
+               (let* ((wait cl-mcp/src/proxy::*wait-for-worker-init*)
+                      (cl-mcp/src/proxy::*wait-for-worker-init*
+                        (lambda (ready-p seconds)
+                          (funcall wait (lambda () (poll ready-p)) seconds))))
                  (cl-mcp/src/pool:get-or-assign-worker key)))
+             (rpc (target method params &key before-encode before-send after-receive
+                         lock-timeout &allow-other-keys)
+               (funcall before-encode)
+               (when (eq :send (funcall before-send))
+                 (push (list (worker-id target) method (gethash "timeout_seconds" params)
+                             lock-timeout) sends)
+                 (funcall after-receive))
+               (make-ht "content" (text-content "17")
+                        "structuredContent" (make-ht "outcome" "returned"))))
+      (let* ((cl-mcp/src/proxy::%cached-worker-rpc% #'rpc)
+             (cl-mcp/src/proxy::%cached-get-or-assign% #'acquire)
              (args (make-ht "code" "17" "timeout_seconds" 0.05d0 "queue_timeout_seconds" 0.01d0))
              (params (make-ht "name" "repl-eval" "arguments" args))
              (call (make-ht "jsonrpc" "2.0" "id" 451 "method" "tools/call" "params" params))
@@ -162,6 +170,23 @@ restore.  A NIL value unsets the variable."
       (ok (search "init=ready" (gethash "text" (elt (gethash "content" result) 0))))
       (let ((wait (gethash "init_wait_ms" result)))
         (ok (if (zerop limit) (null wait) (and wait (<= 950 wait 4000))))))))
+
+(deftest an-owed-reset-does-not-wait-for-its-replacement
+  (let ((old (make-worker :id 450 :state :bound :session-id "waiting-repl")))
+    (unwind-protect
+         (progn
+           (cl-mcp/src/worker-client:record-worker-termination old :crashed :reason "eof")
+           (multiple-value-bind (result sends) (%init-request :pending 1)
+             (let ((text (gethash "text" (elt (gethash "content" result) 0))))
+               (ok (null sends))
+               (ok (equal "not-executed" (gethash "execution_status" result)))
+               (ok (search "Worker 450 stopped unexpectedly" text))
+               (ok (search "451 is initializing" text))
+               (ok (not (gethash "init_wait_ms" result)))))
+           (multiple-value-bind (result sends) (%init-request :warm)
+             (ok (= 1 (length sends)))
+             (ok (equal "17" (gethash "text" (elt (gethash "content" result) 0))))))
+      (cl-mcp/src/reset-events:discard-session-resets "waiting-repl"))))
 
 (deftest a-failed-cancelled-or-replaced-worker-ends-the-wait
   (dolist (case '((:fail "hook failed") (:cancel "cancelled") (:replace "no longer assigned")))

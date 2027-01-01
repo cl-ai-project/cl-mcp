@@ -36,7 +36,7 @@
                 #:request-worker
                 #:request-outcome)
   (:import-from #:cl-mcp/src/reset-events
-                #:claim-session-resets
+                #:pending-session-resets #:claim-session-resets
                 #:worker-termination
                 #:reset-event-worker-id
                 #:reset-event-cause
@@ -63,7 +63,7 @@
 
 (defvar *wait-for-worker-init* nil
   "Bound by a proxied request to wait for a readiness predicate for up to N seconds.
-A NIL return means the deadline expired. Pool management and background
+Return NIL at expiry or when a reset is due. Pool management and background
 recovery never wait for the application hook.")
 
 (defvar *record-init-wait* nil
@@ -674,12 +674,15 @@ it from the reset ledger (src/reset-events.lisp)."
            (wait-ms nil)
            (*wait-for-worker-init*
              (lambda (ready-p seconds)
-               (let ((start (get-internal-real-time)))
-                 (unwind-protect
-                      (wait-until (lambda ()
-                                    (or (cancellation-requested-p record) (funcall ready-p)))
-                                  :timeout seconds)
-                   (setf wait-ms (elapsed-milliseconds start)))))))
+               ;; A reset is delivered in place of this call. Don't wait for
+               ;; the replacement to run it. Leave the claim to the reply.
+               (unless (pending-session-resets session-id)
+                 (let ((start (get-internal-real-time)))
+                   (unwind-protect
+                        (wait-until (lambda ()
+                                      (or (cancellation-requested-p record) (funcall ready-p)))
+                                    :timeout seconds)
+                     (setf wait-ms (elapsed-milliseconds start))))))))
       (unwind-protect
            (let ((answer (%run-proxied-request record session-id method params
                                                 preserve-json-types)))

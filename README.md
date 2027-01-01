@@ -495,7 +495,8 @@ replacements. Standbys wait for assignment. An application call waits up to
 45 seconds for setup and runs as soon as the worker is ready. Use
 `MCP_WORKER_INIT_WAIT_SECONDS` to change the limit. Set it to `0` to skip the wait.
 The result reports time spent waiting as `init_wait_ms`. The queue and
-execution timeouts start separately. Allow for setup in the client's timeout.
+execution timeouts start separately. Allow for worker startup, setup, queue
+time and execution in the client's timeout.
 
 If the limit expires, setup continues and the call returns the worker ID and
 `execution_status="not-executed"`. Retry when `pool-status` shows `init=ready`
@@ -503,6 +504,11 @@ for that worker. In JSON, check for `state="bound"` and `init_state="running"`.
 If setup fails, waiting calls return the failure immediately. Other sessions
 remain available. Check `last_init_error` in `pool-status`, correct the setup
 and use `pool-kill-worker` to replace the worker.
+
+Concurrent calls can start in either order once setup finishes. If one call
+depends on another, wait for the first reply before sending the second.
+See [waiting for a busy REPL](docs/tools.md#limiting-the-wait-for-a-busy-repl)
+for cancellation and session reset behavior.
 
 Singleton limitations:
 
