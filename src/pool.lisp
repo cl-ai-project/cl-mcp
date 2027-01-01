@@ -857,11 +857,12 @@ implementations, falls back to condition-notify (wakes at least one)."
              (unless (and *pool-running* (eq :bound (worker-state worker))
                           (eq worker (gethash session-id *affinity-map*)))
                ;; A concurrent caller may have claimed the reset already.
-               ;; Keep its details there, but tell all waiters why setup ended.
+               ;; Keep its details there. Even an already initialized worker
+               ;; can disappear between lookup and this check.
                (error (case (termination-cause worker)
-                        (:crashed "Lost contact with worker ~A during initialization.")
-                        (:timeout "No response from worker ~A during initialization.")
-                        (:retired "Initialization ended when worker ~A retired.")
+                        (:crashed "Lost contact with worker ~A.")
+                        (:timeout "No response from worker ~A.")
+                        (:retired "The original worker ~A retired.")
                         (otherwise "The original worker ~A is no longer assigned to this session."))
                       (worker-id worker))))
            (ready-under-lock-p ()

@@ -88,7 +88,11 @@ recovery never wait for the application hook.")
 Some tools consume worker replies internally or publish only selected fields."
   (let* ((total nil)
          (*record-init-wait* (lambda (ms) (setf total (+ (or total 0) ms))))
-         (reply (funcall thunk)))
+         ;; A handler can unwind to a JSON-RPC error with no result to annotate.
+         (reply (unwind-protect (funcall thunk)
+                  (when total
+                    (ignore-errors
+                      (log-event :debug "proxy.init-wait" "init_wait_ms" total))))))
     (when (and total (hash-table-p reply))
       (%report-init-wait (gethash "result" reply) total))
     reply))

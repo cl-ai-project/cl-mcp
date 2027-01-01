@@ -196,9 +196,9 @@ restore.  A NIL value unsets the variable."
 
 (deftest a-failed-cancelled-or-replaced-worker-ends-the-wait
   (dolist (case '((:fail "hook failed") (:cancel "cancelled") (:replace "no longer assigned")
-                  (:crashed "Lost contact with worker 451 during initialization")
-                  (:timeout "No response from worker 451 during initialization")
-                  (:retired "Initialization ended when worker 451 retired")
+                  (:crashed "Lost contact with worker 451.")
+                  (:timeout "No response from worker 451.")
+                  (:retired "The original worker 451 retired.")
                   (:killed "no longer assigned")))
     (multiple-value-bind (result sends cancelled) (%init-request (first case))
       (ok (null sends))
@@ -209,6 +209,19 @@ restore.  A NIL value unsets the variable."
       (let ((wait (gethash "init_wait_ms" result)))
         (ok (and wait (< wait 4000))))
       (when (eq (first case) :cancel) (ok (eq :marked cancelled))))))
+
+(deftest losing-a-ready-worker-does-not-blame-initialization
+  ;; It can die after the first lookup but before the assignment check.
+  (dolist (cause '(:crashed :timeout :retired))
+    (let ((worker (make-worker :id 453 :state :dead :init-state :running)))
+      (cl-mcp/src/worker-client:record-worker-termination worker cause :owed nil)
+      (let ((message
+              (handler-case
+                  (cl-mcp/src/pool::%ensure-assigned-worker-init
+                   worker "ready-worker" :require-ready t)
+                (error (condition) (princ-to-string condition)))))
+        (ok (and message (search "453" message)))
+        (ok (not (search "initialization" message :test #'char-equal)))))))
 
 (deftest pool-off-guard-warns
   (testing "%warn-if-init-without-pool warns only when INIT set AND pool disabled"
