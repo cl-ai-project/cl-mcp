@@ -10,6 +10,8 @@
   (:import-from #:cl-mcp/src/proxy
                 #:*use-worker-pool*)
   (:import-from #:cl-mcp/src/tools/pool-status)
+  (:import-from #:cl-mcp/src/pool)
+  (:import-from #:cl-mcp/src/worker-client)
   (:import-from #:cl-mcp/src/utils/sanitize #:encode-json-line)
   (:import-from #:cl-mcp/src/tools/registry
                 #:get-tool-handler)
