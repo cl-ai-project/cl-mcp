@@ -2330,6 +2330,8 @@ Omit `system`, `test` and `tests`. Use a single `system` for `clean=true` or
   for `inspect-object`. In a large batch the runner also uses one such ID
   per system for the raw test result to keep the inspection cache from
   evicting earlier failures while building the reply.
+  Rows in `structuredContent` keep `failed_tests`, omit `passed_tests` and
+  keep the last 4,000 characters each of `stdout` and `stderr`.
 - The overall `verdict` is `pass` only when every system reports `pass`.
   Otherwise it is `fail`, or `timeout` if the batch hit its deadline. A missing
   system, a failed load or a suite that ran no tests cannot pass the batch.

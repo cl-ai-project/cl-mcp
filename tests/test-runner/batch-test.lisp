@@ -76,6 +76,9 @@
                   ("second" "(deftest b (ok t))")
                   ("bad" "(deftest broken (ok nil))")
                   ("none" "")
+                  ("nested" "(deftest nested
+  (ok (= 1 (gethash \"passed\"
+                    (cl-mcp/src/test-runner-core:run-tests \"clmcp-batch/second\")))))")
                   ("abort" "(deftest vanished (sb-thread:abort-thread))")
                   ("abort-load" "(sb-thread:abort-thread)")
                   ("dependent" "(deftest needs-load (ok t))")
@@ -250,6 +253,55 @@
     (ok (equal "timeout" (gethash "verdict" report)))
     (ok (equal '("timeout" "not-run") (%verdicts report)))
     (ok (= 1 (gethash "failed" report)))))
+
+(deftest a-nested-run-still-locks-its-reload
+  (%with-project
+   (lambda ()
+     (let* ((locks 0)
+            (report (run-test-batch #("clmcp-batch/nested") "rove" 15
+                                    :load-wrapper (lambda (thunk)
+                                                    (incf locks)
+                                                    (funcall thunk)))))
+       (ok (equal "pass" (gethash "verdict" report)))
+       (ok (= 2 locks))))))
+
+(deftest a-load-lock-timeout-reports-every-target
+  (let ((report
+          (cl-mcp/src/worker/init-hook:with-asdf-load-lock
+            (cl-mcp/src/worker/handlers::%handle-run-tests
+             (make-ht "systems" #("alpha" "beta") "timeout_seconds" 2)))))
+    (ok (equal '("load-failed" "load-failed") (%verdicts report)))
+    (ok (every (lambda (row) (search "ASDF load lock" (gethash "summary" row)))
+               (gethash "results" report)))))
+
+(deftest batch-text-keeps-the-failure-tail-and-the-handle
+  (let* ((id "o-fixture-1")
+         (summary (concatenate 'string "load failed" (make-string 1800 :initial-element #\x)
+                               "compiler hint"))
+         (row (make-ht "system" "one" "verdict" "load-failed" "report_object_id" id
+                       "summary" summary "passed" 0 "failed" 1 "pending" 0))
+         (text (%summary (cl-mcp/src/test-runner/batch::%batch-report
+                          (vector row) (get-internal-real-time) nil))))
+    (ok (search "load failed" text))
+    (ok (search "compiler hint" text))
+    (ok (search id text))))
+
+(deftest batch-structured-rows-limit-output-without-changing-the-wire-report
+  (let* ((capture (concatenate 'string (make-string 5000 :initial-element #\x) "tail"))
+         (row (make-ht "system" "one" "stdout" capture "stderr" capture
+                       "failed_tests" #("failed") "passed_tests" #("passed")))
+         (report (make-ht "passed" 1 "results" (vector row)))
+         (reply (cl-mcp/src/test-runner::%publish-test-report
+                 (make-ht "result" report) "2025-06-18"))
+         (data (gethash "structuredContent" (gethash "result" reply)))
+         (visible (aref (gethash "results" data) 0)))
+    (dolist (key '("stdout" "stderr"))
+      (ok (search "tail" (gethash key visible)))
+      (ok (< (length (gethash key visible)) (length capture)))
+      (ok (equal capture (gethash key row))))
+    (ok (gethash "passed_tests" row))
+    (ok (not (gethash "passed_tests" visible)))
+    (ok (equalp #("failed") (gethash "failed_tests" visible)))))
 
 (deftest an-edited-suite-runs-its-new-tests
   (%with-project

@@ -44,6 +44,15 @@ line saying how many were left out."
         (format nil "[... ~D earlier character~:P omitted]~%~A"
                 omitted (subseq text omitted)))))
 
+(defun %trim-test-output (data)
+  "Trim a private copy for structured output. Keep failed_tests in batch rows."
+  (remhash "passed_tests" data)
+  (dolist (field '("stdout" "stderr"))
+    (multiple-value-bind (value presentp) (gethash field data)
+      (when presentp
+        (setf (gethash field data) (%clip-output-for-structured value)))))
+  data)
+
 (defun %publish-test-report (reply version)
   "Attach the test report as structured content for clients that negotiated it.
 Some clients -- Claude Code -- show structuredContent in place of content[].text,
@@ -71,11 +80,11 @@ summary. The count in passed stands for passed_tests."
           (setf (gethash "summary" data) text)
           (remhash "debug_output" data))
         (remhash "failed_tests" data)
-        (remhash "passed_tests" data)
-        (dolist (field '("stdout" "stderr"))
-          (multiple-value-bind (value presentp) (gethash field data)
-            (when presentp
-              (setf (gethash field data) (%clip-output-for-structured value)))))
+        (%trim-test-output data)
+        (when (gethash "results" data)
+          (setf (gethash "results" data)
+                (map 'vector (lambda (row) (%trim-test-output (copy-hash-table row)))
+                     (gethash "results" data))))
         (setf (gethash "structuredContent" report) data))))
   reply)
 
@@ -89,6 +98,8 @@ per system, including its name, verdict, counts, summary and failures.
 timeout_seconds covers the entire batch including loading. A timeout preserves
 completed reports and marks the remaining suites timeout or not-run.
 Large rows keep the counts and a report_object_id for inspect-object.
+Structured batch rows keep failed_tests, omit passed_tests and limit stdout
+and stderr to the last 4000 characters each. The details below describe system.
 
 Set discover_only=true to list selectable Rove or FiveAM test names. Loading
 still runs top-level code. Use a returned name in test or an array in tests.

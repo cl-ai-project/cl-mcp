@@ -9,7 +9,7 @@
   (:import-from #:cl-mcp/src/test-runner/result #:make-test-result #:make-failure-detail)
   (:import-from #:cl-mcp/src/utils/sanitize #:sanitize-error-message)
   (:import-from #:cl-mcp/src/test-runner/protocol #:%call-with-framework-hook)
-  (:import-from #:cl-mcp/src/test-runner/reload #:load-test-systems)
+  (:import-from #:cl-mcp/src/test-runner/reload #:load-test-systems #:*load-lock-wrapper*)
   (:import-from #:cl-mcp/src/tools/helpers
                 #:arg-validation-error #:make-ht #:text-content)
   (:import-from #:cl-mcp/src/tools/response-builders
@@ -93,15 +93,18 @@ Keep counts and a handle even when every system produces a huge report."
          (text (with-output-to-string (stream)
                  (format stream "~:@(~A~) (~D system~:P)~%" verdict (length rows))
                  (loop for row across rows
-                       do (format stream "~A  ~A  (~D passed, ~D failed, ~D pending)~%"
+                       do (format stream "~A  ~A~@[ [object-id: ~A]~]  ~
+                                   (~D passed, ~D failed, ~D pending)~%"
                                   (gethash "system" row) (gethash "verdict" row)
+                                  (gethash "report_object_id" row)
                                   (gethash "passed" row) (gethash "failed" row)
                                   (gethash "pending" row))
                           (unless (equal "pass" (gethash "verdict" row))
                             (let ((summary (gethash "summary" row)))
                               (if (> (length summary) 1000)
-                                  (format stream "~A~%[See results for the full row.]~%"
-                                          (subseq summary 0 1000))
+                                  (format stream "~A~%[See results for the full row.]~%~A~%"
+                                          (subseq summary 0 400)
+                                          (subseq summary (- (length summary) 600)))
                                   (write-line summary stream))))))))
     (flet ((total (key) (loop for row across rows sum (gethash key row))))
       (make-ht "content" (text-content text) "results" rows "verdict" verdict
@@ -214,18 +217,21 @@ reports even if the deadline cannot stop the thread running a suite."
                        (when entered (error e))
                        (dolist (name names) (failed name e))
                        (return-from execute)))
-                   (loop for (name source session) in (nreverse ready)
-                         do (starting name :testing)
-                            ;; Defer the deadline throw between the suite's
-                            ;; return and publication, never during the suite.
-                            (sb-sys:without-interrupts
-                              (publish name
-                                       (sb-sys:with-local-interrupts
-                                         (handler-case
-                                             (add-system-source
-                                              (%run-prepared-system name framework session)
-                                              source root)
-                                           (error (e) (%runner-failure e)))))))))))
+                   ;; A suite can itself call RUN-TESTS. Serialize that load
+                   ;; too, without holding the lock across test execution.
+                   (let ((*load-lock-wrapper* load-wrapper))
+                     (loop for (name source session) in (nreverse ready)
+                           do (starting name :testing)
+                              ;; Defer the deadline throw between the suite's
+                              ;; return and publication, never during the suite.
+                              (sb-sys:without-interrupts
+                                (publish name
+                                         (sb-sys:with-local-interrupts
+                                           (handler-case
+                                               (add-system-source
+                                                (%run-prepared-system name framework session)
+                                                source root)
+                                             (error (e) (%runner-failure e))))))))))))
       (multiple-value-bind (value status leaked)
           (call-with-test-run-deadline #'execute seconds)
         ;; The list grows only by PUSH. No test code or formatting runs
