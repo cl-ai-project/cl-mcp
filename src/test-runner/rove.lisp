@@ -145,13 +145,11 @@ a deftest a helper function or a (block ...) emits falls to the package rule.
 A reloaded file's tests are pushed back onto the suite, so where several files
 share a package they now run after the tests of the files left alone.
 
-Call it after the clearing and the .asd re-read RUN-TESTS does, and before the
-load.  Making the plan finds every system the load reaches, loading a .asd not
-yet read exactly as the load right after it would, inside one ASDF session so
-the source registry is searched once.  Nothing is planned when Rove's registry
-is empty, and nothing is removed when the plan cannot be made: the load that
-follows fails the same way.  The DEFPACKAGE scan interns into one throwaway
-package, deleted afterwards, rather than into CL-USER."
+Call this after the .asd re-read, before any load action. An ordinary reload
+supplies ASDF's actual plan. When called outside that plan, ask ASDF for the
+pending actions only if Rove has registrations. If planning fails, leave the
+registry intact. The DEFPACKAGE scan uses a temporary package so the symbols
+it reads do not end up in CL-USER."
   (let* ((rove (find-package :rove/core/suite/package))
          (pkgs-var (and rove (find-symbol "*PACKAGE-SUITES*" rove))))
     (when (and pkgs-var (boundp pkgs-var)

@@ -266,12 +266,13 @@ is of the fasls ASDF would have kept."
                     (lambda () (%remember-dependency file fasl source-date digest)))
                   (not (null fasl-date))))))))
 
-(defun prepare-local-dependencies (system-name)
+(defun prepare-local-dependencies (system-name &optional (components nil supplied-p))
   "Invalidate suspect outputs of local dependencies of the test system.
 Return callbacks to run after a successful load and whether an existing output
 was deleted. Keep a dependency's output if it is strictly newer than the source
 or if both files match a known equal-date build. Only check ASDF components
-required by this load and owned by systems inside the project."
+required by this load and owned by systems inside the project. When supplied,
+COMPONENTS includes even files that ASDF considers current."
   (let* ((system (asdf:find-system system-name))
          (directory (fasl-source-directory system-name))
          (root (if (and directory *project-root* (uiop:subpathp directory *project-root*))
@@ -282,7 +283,9 @@ required by this load and owned by systems inside the project."
          (after-load nil)
          (invalidated nil))
     (when local-p
-      (dolist (file (asdf:required-components system :other-systems t))
+      (dolist (file (if supplied-p
+                        components
+                        (asdf:required-components system :other-systems t)))
         (when (typep file 'asdf:cl-source-file)
           (let ((owner (asdf:component-system file)))
             (when (and (string/= primary (asdf:primary-system-name owner))

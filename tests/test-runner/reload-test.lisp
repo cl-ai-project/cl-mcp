@@ -20,6 +20,15 @@
 (in-package #:clmcp-519)
 (defun actual () ~D)" value))
 
+(defvar *dependency-visits* nil)
+
+(defclass observed-source (asdf:cl-source-file) ())
+
+(defmethod asdf:component-depends-on :before ((op asdf:load-op) (file observed-source))
+  ;; ASDF can ask for an edge several times within a single walk.
+  (when *dependency-visits*
+    (setf (gethash asdf/session:*asdf-session* *dependency-visits*) t)))
+
 (defun %call-with-app (thunk &optional (location "project/"))
   "Run THUNK with the source and compiled paths of a separate dependency."
   (let* ((base (merge-pathnames (format nil "cl-mcp-519-~A-~A/" (get-universal-time)
@@ -40,7 +49,8 @@
              (ensure-directories-exist tests)
              (%write-source (merge-pathnames ".gitignore" dir) "vendor/" past)
              (%write-source (merge-pathnames "clmcp-519.asd" app)
-                            "(asdf:defsystem \"clmcp-519\" :components ((:file \"app\")))" past)
+                            "(asdf:defsystem \"clmcp-519\"
+  :components ((cl-mcp/tests/test-runner/reload-test::observed-source \"app\")))" past)
              (%write-source (merge-pathnames "clmcp-519-tests.asd" dir)
                             "(asdf:defsystem \"clmcp-519-tests\"
   :depends-on (\"rove\" \"clmcp-519\") :components ((:file \"checks\")))" past)
@@ -82,6 +92,39 @@
          (let ((updated (symbol-function actual)))
            (ok (= 1 (gethash "failed" (run-tests "clmcp-519-tests"))))
            (ok (eq updated (symbol-function actual)) "a further run keeps the new code")))))))
+
+(deftest unchanged-rove-reload-walks-the-dependency-once
+  ;; The ordinary worker is outside TEST-OP, even when the suite itself is not.
+  (let ((asdf/session:*asdf-session* nil))
+    (%call-with-app
+     (lambda (source fasl)
+       (ok (= 1 (gethash "passed" (run-tests "clmcp-519-tests"))))
+       (let ((*dependency-visits* (make-hash-table :test 'eq)))
+         (cl-mcp/src/test-runner/reload:%ensure-system-loaded "clmcp-519-tests")
+         (ok (= 1 (hash-table-count *dependency-visits*))
+             "checking outputs, removing old tests and loading share a traversal"))
+       ;; Even a file absent from the pending load actions needs a timestamp check.
+       (%write-source source (%implementation 2) (file-write-date fasl))
+       (ok (= 1 (gethash "failed" (run-tests "clmcp-519-tests"))))
+       (ok (= 2 (uiop:symbol-call :clmcp-519 :actual)))))))
+
+(defvar *custom-plan-ran* nil)
+
+(defclass custom-plan (asdf/plan:sequential-plan) ())
+
+(defmethod asdf/plan:perform-plan :before ((plan custom-plan) &key)
+  (setf *custom-plan-ran* t))
+
+(deftest reload-respects-a-custom-plan
+  (%call-with-app
+   (lambda (source fasl)
+     (ok (= 1 (gethash "passed" (run-tests "clmcp-519-tests"))))
+     (%write-source source (%implementation 2) (file-write-date fasl))
+     (let ((asdf/plan:*plan-class* 'custom-plan)
+           (*custom-plan-ran* nil))
+       (ok (= 1 (gethash "failed" (run-tests "clmcp-519-tests"))))
+       (ok *custom-plan-ran*)
+       (ok (= 2 (uiop:symbol-call :clmcp-519 :actual)))))))
 
 (deftest dependency-reload-keeps-external-and-vendored-fasls
   (dolist (location '("external/" "project/.qlot/" "project/vendor/"))
