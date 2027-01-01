@@ -55,7 +55,7 @@
   (:import-from #:cl-mcp/src/request-lifecycle
                 #:clear-requests)
   (:import-from #:cl-mcp/src/reset-events
-                #:amend-termination-exit
+                #:amend-termination-exit #:termination-cause
                 #:claim-session-resets
                 #:record-breaker-trip #:claim-breaker-trip
                 #:discard-session-resets
@@ -856,6 +856,10 @@ implementations, falls back to condition-notify (wakes at least one)."
   (labels ((check-assignment ()
              (unless (and *pool-running* (eq :bound (worker-state worker))
                           (eq worker (gethash session-id *affinity-map*)))
+               ;; A concurrent caller may have claimed the reset already.
+               ;; Keep its details there, but tell all waiters why setup ended.
+               (when (eq :crashed (termination-cause worker))
+                 (error "Lost contact with worker ~A during initialization." (worker-id worker)))
                (error "Worker ~A is no longer assigned to this session." (worker-id worker))))
            (ready-under-lock-p ()
              (case (worker-init-state worker)
