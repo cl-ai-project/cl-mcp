@@ -4,6 +4,7 @@
   (:use #:cl)
   (:import-from #:alexandria #:copy-hash-table)
   (:import-from #:cl-mcp/src/state #:protocol-version)
+  (:import-from #:cl-mcp/src/test-runner/batch #:validate-test-targets #:run-test-batch)
   (:import-from #:cl-mcp/src/test-runner/clean #:run-clean-tests)
   (:import-from #:cl-mcp/src/test-runner-core
                 #:run-tests
@@ -43,6 +44,15 @@ line saying how many were left out."
         (format nil "[... ~D earlier character~:P omitted]~%~A"
                 omitted (subseq text omitted)))))
 
+(defun %trim-test-output (data)
+  "Trim a private copy for structured output. Keep failed_tests in batch rows."
+  (remhash "passed_tests" data)
+  (dolist (field '("stdout" "stderr"))
+    (multiple-value-bind (value presentp) (gethash field data)
+      (when presentp
+        (setf (gethash field data) (%clip-output-for-structured value)))))
+  data)
+
 (defun %publish-test-report (reply version)
   "Attach the test report as structured content for clients that negotiated it.
 Some clients -- Claude Code -- show structuredContent in place of content[].text,
@@ -70,16 +80,27 @@ summary. The count in passed stands for passed_tests."
           (setf (gethash "summary" data) text)
           (remhash "debug_output" data))
         (remhash "failed_tests" data)
-        (remhash "passed_tests" data)
-        (dolist (field '("stdout" "stderr"))
-          (multiple-value-bind (value presentp) (gethash field data)
-            (when presentp
-              (setf (gethash field data) (%clip-output-for-structured value)))))
+        (%trim-test-output data)
+        (when (gethash "results" data)
+          (setf (gethash "results" data)
+                (map 'vector (lambda (row) (%trim-test-output (copy-hash-table row)))
+                     (gethash "results" data))))
         (setf (gethash "structuredContent" report) data))))
   reply)
 
 (define-tool "run-tests"
-  :description "Run tests for a system and return structured results.
+  :description "Run tests for a system or a batch of systems and return structured results.
+Use system for one target. After one edit, use systems for several whole
+systems. They share one reload phase, then run in order in the same image.
+Do not combine systems with system, test, tests, clean=true or discover_only=true.
+The batch verdict is pass only if every system passes. results has one report
+per system, including its name, verdict, counts, summary and failures.
+timeout_seconds covers the entire batch including loading. A timeout preserves
+completed reports and marks the remaining suites timeout or not-run.
+Large rows keep the counts and a report_object_id for inspect-object.
+Structured batch rows keep failed_tests, omit passed_tests and limit stdout
+and stderr to the last 4000 characters each. The details below describe system.
+
 Set discover_only=true to list selectable Rove or FiveAM test names. Loading
 still runs top-level code. Use a returned name in test or an array in tests.
 Check resolved_asd and asd_location to confirm which copy of the test system ran.
@@ -220,8 +241,11 @@ Examples:
   Run all tests: system='cl-mcp/tests/clhs-test'
   Run single test: system='cl-mcp/tests/clhs-test' test='cl-mcp/tests/clhs-test::clhs-lookup-symbol-returns-hash-table'
   Run selected tests: system='cl-mcp/tests/clhs-test' tests=['cl-mcp/tests/clhs-test::clhs-lookup-symbol-returns-hash-table']"
-  :args ((system :type :string :required t
-                 :description "System name to test (e.g., 'my-project/tests')")
+  :args ((system :type :string :required nil
+                 :description "System name to test (e.g., 'my-project/tests'). Omit for systems.")
+         (systems :type :array :item-type :string :required nil
+                  :description "1 to 128 distinct test systems (65536 characters total) to
+reload together and run in order. Use instead of system.")
          (framework :type :string :required nil
                     :description "Force framework: 'rove', 'fiveam', 'prove', 'asdf', or 'auto'
 (default: auto-detect from the system's :depends-on). Any other value runs the ASDF fallback")
@@ -241,33 +265,44 @@ and FiveAM only; exclusive with test")
                           :description "Positive seconds to wait for the test run to complete
 (default: 300). Increase for large test suites."))
   :body
-  (let ((params (make-ht "system" system
-                         "framework" framework
-                         "discover_only" discover-only
-                         "test" test
-                         "tests" tests
-                         "timeout_seconds" timeout-seconds)))
-    (%publish-test-report
-     (if clean
-         (result id (run-clean-tests state id params))
-         (with-proxy-dispatch (id "worker/run-tests" params)
-           (let ((effective-timeout (or (coerce-timeout-seconds timeout-seconds) 300)))
-             (multiple-value-bind (test-result status thread-leaked)
-                 (call-with-test-run-deadline
-                  (lambda ()
-                    (run-tests system
-                               :framework framework
-                               :discover-only discover-only
-                               :test test
-                               :tests tests))
-                  effective-timeout)
-               (result id
-                       (build-run-tests-response
-                        (ecase status
-                          (:ok test-result)
-                          (:timeout (make-timeout-result test-result
-                                                         :thread-leaked thread-leaked))
-                          ;; Re-signal so real failures stay visible instead of
-                          ;; being reported as a bogus test result.
-                          (:error (error test-result)))))))))
-     (protocol-version state))))
+  (progn
+    (validate-test-targets args)
+    (when systems
+      (let ((params (make-ht "systems" (coerce systems 'vector) "framework" framework
+                             "timeout_seconds" timeout-seconds)))
+        (return-from run-tests-handler
+          (%publish-test-report
+           (with-proxy-dispatch (id "worker/run-tests" params)
+             (result id (run-test-batch systems framework
+                                        (or (coerce-timeout-seconds timeout-seconds) 300))))
+           (protocol-version state)))))
+    (let ((params (make-ht "system" system
+                           "framework" framework
+                           "discover_only" discover-only
+                           "test" test
+                           "tests" tests
+                           "timeout_seconds" timeout-seconds)))
+      (%publish-test-report
+       (if clean
+           (result id (run-clean-tests state id params))
+           (with-proxy-dispatch (id "worker/run-tests" params)
+             (let ((effective-timeout (or (coerce-timeout-seconds timeout-seconds) 300)))
+               (multiple-value-bind (test-result status thread-leaked)
+                   (call-with-test-run-deadline
+                    (lambda ()
+                      (run-tests system
+                                 :framework framework
+                                 :discover-only discover-only
+                                 :test test
+                                 :tests tests))
+                    effective-timeout)
+                 (result id
+                         (build-run-tests-response
+                          (ecase status
+                            (:ok test-result)
+                            (:timeout (make-timeout-result test-result
+                                                           :thread-leaked thread-leaked))
+                            ;; Re-signal so real failures stay visible instead of
+                            ;; being reported as a bogus test result.
+                            (:error (error test-result)))))))))
+       (protocol-version state)))))

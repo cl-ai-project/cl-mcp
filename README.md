@@ -34,7 +34,7 @@ system loading, file operations, code introspection, and structure-aware editing
 | REPL | `repl-eval` | Evaluate forms, with backtraces and locals on error | worker |
 | | `inspect-object` | Drill into a result object | worker |
 | | `load-system` | Load or reload an ASDF system | worker |
-| | `run-tests` | Run Rove/FiveAM/prove tests with structured results | worker |
+| | `run-tests` | Run one system or [several with one reload](docs/tools.md#run-several-test-systems) and get per-system results | worker |
 | Introspection | `code-find` / `code-describe` | Definition location; signature and documentation | worker |
 | | `code-find-references` | Callers, call sites and affected tests | worker (xref) + parent (source scan) |
 | | `clos-describe` | Classes, slots and generic-function methods | worker, verified against source by the parent |

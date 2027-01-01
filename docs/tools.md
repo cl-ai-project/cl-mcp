@@ -2304,7 +2304,49 @@ Notes:
 - Section numbers map to filenames: `22.3` → `22_c.htm`, `22.3.1` → `22_ca.htm` (a=1, b=2, c=3, etc.)
 
 ## `run-tests`
-Run tests for a system and return structured results with pass/fail counts and failure details.
+Run tests for one or more systems and get counts and failure details.
+
+### Run several test systems
+
+After an edit that affects several suites, pass their names together.
+
+```json
+{"systems":["my-project/tests/parser","my-project/tests/printer"],"timeout_seconds":60}
+```
+
+The runner prepares and reloads the targets together, then runs the systems
+in order in one image. It shares ASDF's completed load actions, so common
+dependencies need only load once. Changes made by one suite can affect the
+next. A test included in two targets can run twice. Without a `framework`
+override, each system chooses its own framework.
+
+Pass 1 to 128 distinct nonblank names, at most 65,536 characters in total.
+Omit `system`, `test` and `tests`. Use a single `system` for `clean=true` or
+`discover_only=true`.
+
+- `results` has one row per requested system, in order. Each row includes
+  `system`, `verdict`, counts and `summary`. Check `failed_tests` for failure
+  details. A large row keeps its verdict and counts, with `report_object_id`
+  for `inspect-object`. When the text shortens a diagnostic, the system's
+  header gives this ID so text-only clients can retrieve the missing failures.
+  In a large batch the runner also uses one such ID
+  per system for the raw test result to keep the inspection cache from
+  evicting earlier failures while building the reply.
+  Rows in `structuredContent` keep `failed_tests`, omit `passed_tests` and
+  keep the last 4,000 characters each of `stdout` and `stderr`.
+- The overall `verdict` is `pass` only when every system reports `pass`.
+  Otherwise it is `fail`, or `timeout` if the batch hit its deadline. A missing
+  system, a failed load or a suite that ran no tests cannot pass the batch.
+  `passed`, `failed` and `pending` sum the row counts. The overall `duration_ms`
+  includes loading.
+- One `timeout_seconds` budget (default 300) covers preparation, loading and
+  all runs. Completed reports survive a timeout. The active system reports
+  `timeout` and other unfinished systems report `not-run`. Check the timeout
+  row for advice about replacing a worker that could not stop the run.
+  If the run thread exits without a result, the active system reports
+  `fail` or `load-failed` and the remaining systems report `not-run`.
+
+The sections below describe single-system calls.
 
 ### Check the saved source
 
