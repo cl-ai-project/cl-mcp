@@ -20,6 +20,7 @@
   (:import-from #:cl-mcp/specs/spec-response-fixtures
                 #:response-json #:parse-response #:json-at #:json-array-p
                 #:json-true-p #:json-false-p #:json-text)
+  (:import-from #:cl-mcp/src/repl) ; Register repl-eval when running this suite alone.
   (:import-from #:cl-mcp/src/tools/registry
                 #:get-tool-handler)
   (:import-from #:cl-mcp/src/state
