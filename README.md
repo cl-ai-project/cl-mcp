@@ -492,8 +492,8 @@ For projects that need a test runner or other setup in each worker, set
 worker under its session's project root, including dedicated REPLs and
 replacements. Standbys wait for assignment. Application calls during
 initialization return the worker ID and a retry message. Retry when
-`pool-status` shows `init=ready` for that worker. In JSON, the corresponding
-`init_state` is `"running"`. A soft failure blocks that worker and leaves
+`pool-status` shows `init=ready` for that worker. In JSON, check for
+`state="bound"` and `init_state="running"`. A soft failure blocks that worker and leaves
 other sessions available. Check `last_init_error` in `pool-status`, correct
 the setup and use `pool-kill-worker` to replace the worker.
 

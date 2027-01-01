@@ -2719,9 +2719,10 @@ Output fields:
   by the parent can keep a session active without resetting this RPC age.
 - With per-worker initialization, each assigned worker reports `init_state`
   (`initializing`, `running`, or `failed`) and `last_init_error` (an error message on failure).
-  The text changes from `init=initializing` to `init=ready` when the hook finishes
-  successfully. You can then retry the call. In JSON, `init_state` is `"running"`
-  when the worker is ready.
+  For a bound worker the text changes from `init=initializing` to `init=ready`
+  when the hook finishes successfully. You can then retry the call. In JSON,
+  check for both `state="bound"` and `init_state="running"`. A crashed worker can
+  retain its last `init_state`.
 - `init_owner_session` identifies the init hook's owner using the same eight-character prefix
   shown for workers. It is null when the hook has no owner. `init_owner_worker`,
   `init_disabled`, and `init_failures` report the worker ID, disabled state, and failure count.

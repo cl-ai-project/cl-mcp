@@ -32,7 +32,8 @@ and count towards bound_count),
 leaked_threads (integer): threads a deadline could not stop, as of that
 worker's last answer. Bound workers include idle_seconds since the last
 RPC response (zero during an exchange). With per-worker initialization,
-init=initializing means the hook is in progress. Retry when you see init=ready.
+init=initializing means the hook is in progress. Retry when the bound
+worker shows init=ready.
 The JSON init_state values are initializing, running (ready) and failed.
 On failure, check last_init_error. A non-zero leaked_threads count means a
 run exceeded its timeout and could not be interrupted. The worker retires
@@ -76,7 +77,8 @@ before the next request if a thread is still running, resetting the session."
                           (when (gethash "idle_seconds" w)
                             (format s " idle_seconds=~D" (gethash "idle_seconds" w)))
                           (let ((init (gethash "init_state" w)))
-                            (when init
+                            ;; A crashed worker can retain its last init_state.
+                            (when (and init (equal "bound" (gethash "state" w)))
                               (format s " init=~A~@[ (~A)~]"
                                       (if (equal init "running") "ready" init)
                                       (gethash "last_init_error" w))))))))))
