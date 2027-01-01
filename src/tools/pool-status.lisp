@@ -32,7 +32,9 @@ and count towards bound_count),
 leaked_threads (integer): threads a deadline could not stop, as of that
 worker's last answer. Bound workers include idle_seconds since the last
 RPC response (zero during an exchange). With per-worker initialization,
-init=initializing means the hook is in progress. Retry at init=ready.
+init=initializing means the hook is in progress. Pending calls proceed
+automatically at init=ready. Retry a call only if its setup wait expired
+with execution_status=not-executed.
 In JSON, check for both state=bound and init_state=running. A crashed
 worker can retain its last init_state (initializing, running or failed).
 On failure, check last_init_error. A non-zero leaked_threads count means a

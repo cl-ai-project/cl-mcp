@@ -38,7 +38,7 @@
   (:import-from #:cl-mcp/src/pool
                 #:send-root-to-session-worker #:session-source-directories)
   (:import-from #:cl-mcp/src/proxy
-                #:cancel-request #:*use-worker-pool*)
+                #:cancel-request #:*use-worker-pool* #:call-with-init-wait-report)
   (:import-from #:cl-mcp/src/inline-cancel
                 #:cancel-inline-request)
   (:import-from #:cl-mcp/src/utils/sanitize
@@ -373,7 +373,8 @@ Dispatches notifications/initialized and notifications/cancelled."
              ;; Select the source roots after agent_id selects its own session.
              (let ((*session-source-directories*
                      (and *use-worker-pool* (session-source-directories *current-session-id*))))
-               (%dispatch-tool handler state id local args)))))
+               (call-with-init-wait-report
+                (lambda () (%dispatch-tool handler state id local args)))))))
         ;; A tool that exists but is switched off is a setting to change, not
         ;; a name to correct, and saying "not found" sends the caller looking
         ;; for a spelling mistake that is not there.

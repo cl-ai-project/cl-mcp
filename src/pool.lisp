@@ -49,6 +49,7 @@
   (:import-from #:cl-mcp/src/utils/deadline
                 #:*retired-leaked-thread-reason*)
   (:import-from #:cl-mcp/src/proxy
+                #:*wait-for-worker-init*
                 #:verify-proxy-bindings
                 #:%invalidate-proxy-cache)
   (:import-from #:cl-mcp/src/request-lifecycle
@@ -200,7 +201,7 @@ be a positive integer).  Must be >= *worker-pool-warmup*.")
 
 (defvar *worker-init-config* nil
   "Parsed worker-init-hook config, or NIL when the feature is off.
-A plist: (:system S :entry E :eval EV :package P :max-failures N :mode M).")
+Includes the per-worker :WAIT-SECONDS limit for application calls.")
 
 (defun %parse-worker-init-config ()
   "Read MCP_WORKER_INIT_* from the environment into a config plist, or NIL
@@ -214,6 +215,7 @@ is the master gate, mirroring MCP_WORKER_SWANK."
             :eval (%env-string "MCP_WORKER_INIT_EVAL")
             :package (or (%env-string "MCP_WORKER_INIT_PACKAGE") "CL-USER")
             :max-failures (%env-int "MCP_WORKER_INIT_MAX_FAILURES" 1 :min 1)
+            :wait-seconds (%env-int "MCP_WORKER_INIT_WAIT_SECONDS" 45 :min 0)
             :mode (or (%env-string "MCP_WORKER_INIT_MODE") "singleton")))))
 
 (defun %warn-if-init-without-pool (pool-enabled-p)
@@ -850,23 +852,41 @@ implementations, falls back to condition-notify (wakes at least one)."
               (worker-init-state worker) (if failure :failed :running))))))
 
 (defun %ensure-assigned-worker-init (worker session-id &key require-ready)
-  "Start the assigned worker's hook once. With REQUIRE-READY, report pending or failed setup."
-  (with-lock-held (*pool-lock*)
-    (unless (and *pool-running* (eq :bound (worker-state worker))
-                 (eq worker (gethash session-id *affinity-map*)))
-      (error "Worker ~A is no longer assigned to session ~A" (worker-id worker) session-id))
-    (unless (worker-init-state worker)
-      (let ((config *worker-init-config*) (root *project-root*))
-        (bt:make-thread
-         (lambda () (%initialize-assigned-worker worker session-id config root))
-         :name (format nil "pool-worker-init-~A" (worker-id worker)))
-        (setf (worker-init-state worker) :initializing)))
-    (when require-ready
-      (when (eq (worker-init-state worker) :initializing)
-        (error 'pool-worker-initializing :id (worker-id worker)))
-      (when (eq (worker-init-state worker) :failed)
-        (error 'pool-worker-init-failed :id (worker-id worker)
-               :reason (worker-init-error worker))))))
+  "Start setup once. Only application calls wait for an initializing worker."
+  (labels ((check-assignment ()
+             (unless (and *pool-running* (eq :bound (worker-state worker))
+                          (eq worker (gethash session-id *affinity-map*)))
+               (error "Worker ~A is no longer assigned to this session." (worker-id worker))))
+           (ready-under-lock-p ()
+             (case (worker-init-state worker)
+               (:running t)
+               (:failed
+                (error 'pool-worker-init-failed :id (worker-id worker)
+                       :reason (worker-init-error worker)))))
+           (ready-p ()
+             (with-lock-held (*pool-lock*)
+               (check-assignment)
+               (ready-under-lock-p))))
+    (let (seconds)
+      (with-lock-held (*pool-lock*)
+        (check-assignment)
+        (unless (worker-init-state worker)
+          (let ((config *worker-init-config*) (root *project-root*))
+            (bt:make-thread
+             (lambda () (%initialize-assigned-worker worker session-id config root))
+             :name (format nil "pool-worker-init-~A" (worker-id worker)))
+            (setf (worker-init-state worker) :initializing)))
+        (when (or (not require-ready) (ready-under-lock-p))
+          (return-from %ensure-assigned-worker-init))
+        (when *wait-for-worker-init*
+          (setf seconds (getf *worker-init-config* :wait-seconds 45))))
+      ;; Neither sleep nor consult the request registry under the pool lock.
+      ;; Recheck the binding on success. A worker that becomes ready after
+      ;; the final poll cannot revive an expired request.
+      (unless (and seconds (plusp seconds)
+                   (funcall *wait-for-worker-init* #'ready-p seconds)
+                   (ready-p))
+        (error 'pool-worker-initializing :id (worker-id worker))))))
 
 (defstruct worker-placeholder
   "Placeholder inserted into the affinity map while a worker is being
@@ -1794,7 +1814,8 @@ slot and belongs to shutdown, but is never lent, initialized or recovered."
 If a standby worker is available, it is assigned immediately.
 Otherwise a new worker is spawned.  Multiple threads requesting
 the same new session will coordinate via a placeholder so only
-one spawn occurs.
+one spawn occurs. In per-worker mode a proxied call may wait for
+setup. Direct callers get POOL-WORKER-INITIALIZING while it runs.
 
 Uses %effective-pool-size (which counts in-flight placeholders)
 for the cap check so concurrent on-demand spawns cannot both

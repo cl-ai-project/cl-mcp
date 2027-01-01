@@ -435,6 +435,7 @@ survives a failure and how to select a restart within the evaluation.
 | `MCP_WORKER_INIT_PACKAGE` | Package used to read/eval `MCP_WORKER_INIT_EVAL` | `CL-USER` |
 | `MCP_WORKER_INIT_MAX_FAILURES` | Soft singleton init failures before init auto-retry latches off | `1` |
 | `MCP_WORKER_INIT_MODE` | `singleton` elects one runtime owner. `per-worker` prepares every assigned worker before its first application call | `singleton` |
+| `MCP_WORKER_INIT_WAIT_SECONDS` | Seconds an application call waits for per-worker setup. Use a non-negative integer. Set `0` to return immediately if setup is pending | `45` |
 | `MCP_WORKER_INIT_DEPENDENCY_WARNINGS` | Set to `warn` to allow dependency compiler warnings during init | `strict` |
 
 ### Tuning warmup for cold-start handshakes
@@ -490,12 +491,18 @@ and `MCP_WORKER_INIT_ENTRY=recurya/dev:start-dev-runtime!`.
 For projects that need a test runner or other setup in each worker, set
 `MCP_WORKER_INIT_MODE=per-worker`. The pool initializes each newly assigned
 worker under its session's project root, including dedicated REPLs and
-replacements. Standbys wait for assignment. Application calls during
-initialization return the worker ID and a retry message. Retry when
-`pool-status` shows `init=ready` for that worker. In JSON, check for
-`state="bound"` and `init_state="running"`. A soft failure blocks that worker and leaves
-other sessions available. Check `last_init_error` in `pool-status`, correct
-the setup and use `pool-kill-worker` to replace the worker.
+replacements. Standbys wait for assignment. An application call waits up to
+45 seconds for setup and runs as soon as the worker is ready. Use
+`MCP_WORKER_INIT_WAIT_SECONDS` to change the limit. Set it to `0` to skip the wait.
+The result reports time spent waiting as `init_wait_ms`. The queue and
+execution timeouts start separately. Allow for setup in the client's timeout.
+
+If the limit expires, setup continues and the call returns the worker ID and
+`execution_status="not-executed"`. Retry when `pool-status` shows `init=ready`
+for that worker. In JSON, check for `state="bound"` and `init_state="running"`.
+If setup fails, waiting calls return the failure immediately. Other sessions
+remain available. Check `last_init_error` in `pool-status`, correct the setup
+and use `pool-kill-worker` to replace the worker.
 
 Singleton limitations:
 

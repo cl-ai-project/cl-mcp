@@ -266,6 +266,7 @@ units, or NIL while an exchange is in progress. It is for diagnostics only."
     "MCP_WORKER_INIT_SYSTEM" "MCP_WORKER_INIT_ENTRY" "MCP_WORKER_INIT_EVAL"
     "MCP_WORKER_INIT_PACKAGE" "MCP_WORKER_INIT_MAX_FAILURES"
     "MCP_WORKER_INIT_MODE" "MCP_WORKER_INIT_DEPENDENCY_WARNINGS"
+    "MCP_WORKER_INIT_WAIT_SECONDS"
     ;; Read only where the parent builds a worker's command line.
     "MCP_WORKER_DYNAMIC_SPACE_SIZE")
   "Environment variables that must NOT be inherited from the parent.

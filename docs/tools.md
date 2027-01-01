@@ -532,11 +532,20 @@ five seconds for the evaluation once it starts.
 {"code":"(incf *counter*)","queue_timeout_seconds":0.25,"timeout_seconds":5}
 ```
 
-The queue timer starts after worker assignment and ends when the request
-gets the worker's stream. It excludes worker startup, sending the request
-and returning the answer. The proxy adds no margin to an explicit queue
+The queue timer starts once the assigned worker has finished setup. It stops
+when the request gets the worker's stream. It excludes worker startup, sending
+the request and returning the answer. The proxy adds no margin to an explicit queue
 limit and caps it at one day. Waiting consumes none of `timeout_seconds`.
 If you omit the queue limit, the default wait in this example is 35 seconds.
+
+With `MCP_WORKER_INIT_MODE=per-worker`, a call can also wait for its assigned
+worker's setup hook. The default limit is 45 seconds per call. Set
+`MCP_WORKER_INIT_WAIT_SECONDS` to a non-negative integer to change it, or to
+`0` to return immediately while setup is pending. When a call waits, the result
+reports `init_wait_ms` in addition to a text note. The field also appears in
+`structuredContent` when the tool supplies it. Neither `queue_timeout_seconds`
+nor `timeout_seconds` includes this wait. A client-side deadline still covers
+the whole call.
 
 When you supply `queue_timeout_seconds`, the result reports `queue_wait_ms`
 for a call that joined the queue (zero for inline evaluation). An evaluator
@@ -2762,10 +2771,13 @@ Output fields:
 - With per-worker initialization, each assigned worker reports `init_state`
   (`initializing`, `running`, or `failed`) and `last_init_error` (an error message on failure).
   For a bound worker the text changes from `init=initializing` to `init=ready`
-  when the hook finishes successfully. You can then retry the call. In JSON,
-  check for both `state="bound"` and `init_state="running"`. A crashed worker can
-  retain its last `init_state`. Its text still shows an initialization failure
-  and its reason, but omits stale ready or in-progress labels.
+  when the hook finishes successfully. Waiting calls proceed automatically.
+  Retry only a call that returned `not-executed` because its wait expired.
+  Setup continues after that timeout. A failed hook ends the wait immediately.
+  In JSON, check for both `state="bound"` and `init_state="running"`.
+  A crashed worker can retain its last `init_state`. Its text still shows
+  an initialization failure and its reason, but omits stale ready or
+  in-progress labels.
 - `init_owner_session` identifies the init hook's owner using the same eight-character prefix
   shown for workers. It is null when the hook has no owner. `init_owner_worker`,
   `init_disabled`, and `init_failures` report the worker ID, disabled state, and failure count.
