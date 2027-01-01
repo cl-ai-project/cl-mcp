@@ -19,7 +19,7 @@
                 #:make-ht #:text-content #:result)
   (:import-from #:cl-mcp/src/log #:log-event)
   (:import-from #:cl-mcp/src/utils/deadline
-                #:coerce-timeout-seconds #:elapsed-milliseconds)
+                #:coerce-timeout-seconds #:elapsed-milliseconds #:wait-until)
   (:import-from #:cl-mcp/src/utils/sanitize
                 #:sanitize-error-message #:condition-type-name)
   (:import-from #:cl-mcp/src/request-lifecycle
@@ -46,6 +46,7 @@
                 #:reset-event-diagnostic)
   (:export #:proxy-to-worker
            #:with-proxy-dispatch
+           #:call-with-init-wait-report
            #:*use-worker-pool*
            #:*worker-generation-check*
            #:*proxy-rpc-timeout*
@@ -59,6 +60,42 @@
            #:reset-notice))
 
 (in-package #:cl-mcp/src/proxy)
+
+(defvar *wait-for-worker-init* nil
+  "Bound by a proxied request to wait for a readiness predicate for up to N seconds.
+Return NIL at expiry or when a reset is due. Pool management and background
+recovery never wait for the application hook.")
+
+(defvar *record-init-wait* nil
+  "When a tool combines several worker replies, collect their waits for its final result.")
+
+(defun %report-init-wait (report ms)
+  "Leave the primary text (e.g. a printed Lisp value) intact."
+  (when (and ms (hash-table-p report))
+    (setf (gethash "init_wait_ms" report) ms)
+    (let ((data (gethash "structuredContent" report))
+          (content (gethash "content" report)))
+      (when (hash-table-p data)
+        (setf (gethash "init_wait_ms" data) ms))
+      (when content
+        (setf (gethash "content" report)
+              (concatenate 'vector content
+                           (text-content
+                            (format nil "Waited ~D ms for worker initialization." ms))))))))
+
+(defun call-with-init-wait-report (thunk)
+  "Report setup time after the tool has assembled its final text and structured response.
+Some tools consume worker replies internally or publish only selected fields."
+  (let* ((total nil)
+         (*record-init-wait* (lambda (ms) (setf total (+ (or total 0) ms))))
+         ;; A handler can unwind to a JSON-RPC error with no result to annotate.
+         (reply (unwind-protect (funcall thunk)
+                  (when total
+                    (ignore-errors
+                      (log-event :debug "proxy.init-wait" "init_wait_ms" total))))))
+    (when (and total (hash-table-p reply))
+      (%report-init-wait (gethash "result" reply) total))
+    reply))
 
 (defvar *worker-generation-check* nil
   "Optional transport callback on the worker selected for this RPC.
@@ -561,7 +598,7 @@ application's data: the log names the worker, and pool-status has the report."
                  "method" method
                  "error" (sanitize-error-message condition))))
 
-(defun %run-proxied-request (record session-id method params preserve-json-types)
+(defun %run-proxied-request (record session-id method params preserve-json-types wait-for-init)
   "Run the registered request RECORD: find its worker, and send it -- unless
 it was cancelled first, which is checked at every boundary before the send
 and, at the send itself, by WORKER-RPC's BEFORE-SEND hook.
@@ -573,21 +610,28 @@ sent, because it was written against state the session no longer has."
     (return-from %run-proxied-request
       (%cancelled-before-run-result (claim-session-resets session-id))))
   (note-request-phase record :acquiring)
-  (let ((worker
-          (handler-case (funcall %cached-get-or-assign% session-id)
-            (error (e)
-              (let* ((events (claim-session-resets session-id))
-                     ;; A pending or failed hook can leave a replacement bound.
-                     (bound (and events (funcall %cached-find-session-worker% session-id))))
-                (when (cancellation-requested-p record)
-                  (return-from %run-proxied-request
-                    (%cancelled-before-run-result events bound)))
-                (%log-pool-error session-id method e)
-                (return-from %run-proxied-request
-                  (%proxy-error-result
-                   (format nil "Pool error: ~A"
-                           (sanitize-error-message e))
-                   :not-executed :events events :worker-in-place bound)))))))
+  (let* ((setup-resets nil)
+         (*wait-for-worker-init*
+           (lambda (ready-p seconds)
+             ;; Only the caller claiming the notice can skip the wait. A
+             ;; separate peek would let concurrent callers all skip it.
+             (unless (setf setup-resets (claim-session-resets session-id))
+               (funcall wait-for-init ready-p seconds))))
+         (worker
+           (handler-case (funcall %cached-get-or-assign% session-id)
+             (error (e)
+               (let* ((events (append setup-resets (claim-session-resets session-id)))
+                      ;; A pending or failed hook can leave a replacement bound.
+                      (bound (and events (funcall %cached-find-session-worker% session-id))))
+                 (when (cancellation-requested-p record)
+                   (return-from %run-proxied-request
+                     (%cancelled-before-run-result events bound)))
+                 (%log-pool-error session-id method e)
+                 (return-from %run-proxied-request
+                   (%proxy-error-result
+                    (format nil "Pool error: ~A"
+                            (sanitize-error-message e))
+                    :not-executed :events events :worker-in-place bound)))))))
     ;; A cancellation that arrived while the worker was being found or
     ;; started: the worker stays the session's, the request does not run.
     ;; That worker was acquired, so the notice may say the session has one.
@@ -637,10 +681,24 @@ it from the reset ledger (src/reset-events.lisp)."
     (unless (and (stringp session-id) (plusp (length session-id)))
       (error "Cannot proxy tool call: no session ID bound."))
     (%ensure-cached-bindings)
-    (let ((record (register-request (or *transport-session-id* session-id) id)))
+    (let* ((record (register-request (or *transport-session-id* session-id) id))
+           (wait-ms nil)
+           (wait-for-init
+             (lambda (ready-p seconds)
+               (let ((start (get-internal-real-time)))
+                 (unwind-protect
+                      (wait-until (lambda ()
+                                    (or (cancellation-requested-p record) (funcall ready-p)))
+                                  :timeout seconds)
+                   (setf wait-ms (elapsed-milliseconds start)))))))
       (unwind-protect
-           (%run-proxied-request record session-id method params
-                                 preserve-json-types)
+           (let ((answer (%run-proxied-request record session-id method params
+                                                preserve-json-types wait-for-init)))
+             (when wait-ms
+               (if *record-init-wait*
+                   (funcall *record-init-wait* wait-ms)
+                   (%report-init-wait answer wait-ms)))
+             answer)
         (unregister-request record)))))
 
 (defun cancel-registered-request (record)

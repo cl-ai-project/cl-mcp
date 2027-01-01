@@ -106,6 +106,8 @@ preview handles. This leaves definitions, prior handles and debugger locals alon
 On MCP 2025-06-18 and later, structuredContent.outcome distinguishes 'returned',
 'condition', 'diagnostics-unavailable', 'timeout' and 'worker-error' even at zero
 output length. Check execution_status before retrying after a timeout or worker error.
+If a per-worker setup hook delays this call, init_wait_ms reports that wait separately.
+It consumes neither the queue nor the evaluation timeout.
 
 When an error occurs, check the original backtrace first. SBCL can show locals
 at its default optimization settings. 'error_context' includes stack frames

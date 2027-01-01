@@ -8,10 +8,18 @@
   (:import-from #:rove #:deftest #:testing #:ok)
   (:import-from #:cl-mcp/tests/test-helpers
                 #:call-with-late-warning-project #:spawn-available-p #:with-pool)
+  (:import-from #:cl-mcp/src/project-root)
+  (:import-from #:cl-mcp/src/proxy)
+  (:import-from #:cl-mcp/src/reset-events)
+  (:import-from #:cl-mcp/src/state)
+  (:import-from #:cl-mcp/src/protocol
+                #:make-state #:initialized-p #:protocol-version #:process-json-message)
+  (:import-from #:cl-mcp/src/tools/helpers #:make-ht #:text-content)
   (:import-from #:cl-mcp/src/pool
                 #:*worker-init-config*)
   (:import-from #:cl-mcp/src/worker-client
                 #:make-worker #:spawn-worker #:kill-worker
+                #:worker-init-state #:worker-init-error
                 #:worker-session-id #:worker-state #:worker-rpc #:worker-id))
 
 (in-package #:cl-mcp/tests/pool-init-config-test)
@@ -58,7 +66,162 @@ restore.  A NIL value unsets the variable."
       (ok (member "MCP_WORKER_INIT_ENTRY" denylist :test #'string=)
           "ENTRY denylisted")
       (ok (member "MCP_WORKER_INIT_EVAL" denylist :test #'string=)
-          "EVAL denylisted"))))
+          "EVAL denylisted")
+      (ok (member "MCP_WORKER_INIT_WAIT_SECONDS" denylist :test #'string=)
+          "the wait limit is for the parent"))))
+
+(deftest per-worker-init-wait-config
+  (dolist (case '((nil 45) ("0" 0) ("2" 2) ("-1" 45) ("bad" 45)))
+    (%with-env `(("MCP_WORKER_INIT_SYSTEM" . "asdf")
+                 ("MCP_WORKER_INIT_MODE" . "per-worker")
+                 ("MCP_WORKER_INIT_WAIT_SECONDS" . ,(first case)))
+      (lambda ()
+        (let ((config (handler-bind ((warning #'muffle-warning))
+                        (cl-mcp/src/pool::%parse-worker-init-config))))
+          (ok (eql (second case) (getf config :wait-seconds))))))))
+
+(defun %init-request (action &optional (seconds 5))
+  "Call repl-eval through the proxy with a worker in setup. Only its RPC is fake."
+  (cl-mcp/src/proxy::%ensure-cached-bindings)
+  (let* ((session "waiting-repl")
+         (transport "init-transport")
+         (state (make-state))
+         (map (make-hash-table :test 'equal))
+         (worker (make-worker :id 451 :session-id session :state :bound
+                              :init-state (if (eq action :warm) :running :initializing)))
+         (cl-mcp/src/state:*current-session-id* session)
+         (cl-mcp/src/state:*transport-session-id* transport)
+         (cl-mcp/src/proxy:*use-worker-pool* t)
+         (cl-mcp/src/pool::*pool-running* t)
+         (cl-mcp/src/pool::*affinity-map* map)
+         (cl-mcp/src/pool::*worker-alive-function* (constantly t))
+         (*worker-init-config* (list :mode "per-worker" :wait-seconds seconds))
+         (sends nil) (thread nil) (cancelled nil))
+    (setf (gethash session map) worker
+          (protocol-version state) "2025-06-18"
+          (initialized-p state) t)
+    (labels ((transition ()
+               (sleep 0.1)
+               (if (eq action :cancel)
+                   (setf cancelled (cl-mcp/src/proxy:cancel-request 451 transport))
+                   (bt:with-lock-held (cl-mcp/src/pool::*pool-lock*)
+                     (ecase action
+                       (:fail
+                        (setf (worker-init-state worker) :failed
+                              (worker-init-error worker) "hook failed"))
+                       ((:crashed :timeout :retired :killed)
+                        ;; Another call has the reset. The monitor may already
+                        ;; have advanced the worker from :crashed to :dead.
+                        (cl-mcp/src/worker-client:record-worker-termination
+                         worker action :owed nil)
+                        (setf (worker-state worker) :dead))
+                       (:replace
+                        (setf (gethash session map) (make-worker :id 452 :state :bound)
+                              (worker-init-state worker) :running))
+                       (:ready (setf (worker-init-state worker) :running))))))
+             (poll (ready-p)
+               ;; Start the transition only once the wait clock is running.
+               (unless (or thread (member action '(:pending :warm)))
+                 (setf thread (bt:make-thread #'transition)))
+               (funcall ready-p))
+             (acquire (key)
+               (let* ((wait cl-mcp/src/proxy::*wait-for-worker-init*)
+                      (cl-mcp/src/proxy::*wait-for-worker-init*
+                        (lambda (ready-p seconds)
+                          (funcall wait (lambda () (poll ready-p)) seconds))))
+                 (cl-mcp/src/pool:get-or-assign-worker key)))
+             (rpc (target method params &key before-encode before-send after-receive
+                         lock-timeout &allow-other-keys)
+               (funcall before-encode)
+               (when (eq :send (funcall before-send))
+                 (push (list (worker-id target) method (gethash "timeout_seconds" params)
+                             lock-timeout) sends)
+                 (funcall after-receive))
+               (make-ht "content" (text-content "17")
+                        "structuredContent" (make-ht "outcome" "returned"))))
+      (let* ((cl-mcp/src/proxy::%cached-worker-rpc% #'rpc)
+             (cl-mcp/src/proxy::%cached-get-or-assign% #'acquire)
+             (args (make-ht "code" "17" "timeout_seconds" 0.05d0 "queue_timeout_seconds" 0.01d0))
+             (params (make-ht "name" "repl-eval" "arguments" args))
+             (call (make-ht "jsonrpc" "2.0" "id" 451 "method" "tools/call" "params" params))
+             (reply (unwind-protect
+                        (nth-value 1 (process-json-message call state))
+                      (when thread (bt:join-thread thread)))))
+        (declare (ignorable cl-mcp/src/proxy::%cached-worker-rpc%
+                            cl-mcp/src/proxy::%cached-get-or-assign%))
+        (values (gethash "result" reply) sends cancelled)))))
+
+(deftest a-first-call-waits-outside-the-queue-and-evaluation-budgets
+  (multiple-value-bind (result sends) (%init-request :ready)
+    (let ((wait (gethash "init_wait_ms" result))
+          (data (gethash "structuredContent" result))
+          (content (gethash "content" result)))
+      (ok (equal '((451 "worker/eval" 0.05d0 0.01d0)) sends))
+      (ok (equal "17" (gethash "text" (elt content 0))))
+      (ok (and wait (<= 50 wait 4000)))
+      (ok (and wait (eql wait (gethash "init_wait_ms" data))))
+      (ok (and (= 2 (length content))
+               (search "initialization" (gethash "text" (elt content 1)))))
+      (ok (integerp (gethash "queue_wait_ms" data)))))
+  (multiple-value-bind (result sends) (%init-request :warm)
+    (ok (= 1 (length sends)))
+    (ok (not (gethash "init_wait_ms" result)))
+    (ok (= 1 (length (gethash "content" result))))))
+
+(deftest an-init-timeout-does-not-run-the-call
+  (dolist (limit '(0 1))
+    (multiple-value-bind (result sends) (%init-request :pending limit)
+      (ok (null sends))
+      (ok (equal "not-executed" (gethash "execution_status" result)))
+      (ok (search "init=ready" (gethash "text" (elt (gethash "content" result) 0))))
+      (let ((wait (gethash "init_wait_ms" result)))
+        (ok (if (zerop limit) (null wait) (and wait (<= 950 wait 4000))))))))
+
+(deftest an-owed-reset-does-not-wait-for-its-replacement
+  (let ((old (make-worker :id 450 :state :bound :session-id "waiting-repl")))
+    (unwind-protect
+         (progn
+           (cl-mcp/src/worker-client:record-worker-termination old :crashed :reason "eof")
+           (multiple-value-bind (result sends) (%init-request :pending 1)
+             (let ((text (gethash "text" (elt (gethash "content" result) 0))))
+               (ok (null sends))
+               (ok (equal "not-executed" (gethash "execution_status" result)))
+               (ok (search "Worker 450 stopped unexpectedly" text))
+               (ok (search "451 is initializing" text))
+               (ok (not (gethash "init_wait_ms" result)))))
+           (multiple-value-bind (result sends) (%init-request :warm)
+             (ok (= 1 (length sends)))
+             (ok (equal "17" (gethash "text" (elt (gethash "content" result) 0))))))
+      (cl-mcp/src/reset-events:discard-session-resets "waiting-repl"))))
+
+(deftest a-failed-cancelled-or-replaced-worker-ends-the-wait
+  (dolist (case '((:fail "hook failed") (:cancel "cancelled") (:replace "no longer assigned")
+                  (:crashed "Lost contact with worker 451.")
+                  (:timeout "No response from worker 451.")
+                  (:retired "The original worker 451 retired.")
+                  (:killed "no longer assigned")))
+    (multiple-value-bind (result sends cancelled) (%init-request (first case))
+      (ok (null sends))
+      (ok (equal "not-executed" (gethash "execution_status" result)))
+      (let ((text (gethash "text" (elt (gethash "content" result) 0))))
+        (ok (search (second case) text))
+        (ok (not (search "waiting-repl" text))))
+      (let ((wait (gethash "init_wait_ms" result)))
+        (ok (and wait (< wait 4000))))
+      (when (eq (first case) :cancel) (ok (eq :marked cancelled))))))
+
+(deftest losing-a-ready-worker-does-not-blame-initialization
+  ;; It can die after the first lookup but before the assignment check.
+  (dolist (cause '(:crashed :timeout :retired))
+    (let ((worker (make-worker :id 453 :state :dead :init-state :running)))
+      (cl-mcp/src/worker-client:record-worker-termination worker cause :owed nil)
+      (let ((message
+              (handler-case
+                  (cl-mcp/src/pool::%ensure-assigned-worker-init
+                   worker "ready-worker" :require-ready t)
+                (error (condition) (princ-to-string condition)))))
+        (ok (and message (search "453" message)))
+        (ok (not (search "initialization" message :test #'char-equal)))))))
 
 (deftest pool-off-guard-warns
   (testing "%warn-if-init-without-pool warns only when INIT set AND pool disabled"
@@ -97,7 +260,18 @@ restore.  A NIL value unsets the variable."
               (error (c) (princ-to-string c)))))
       (ok (search "initializing" message))
       (ok (search "451" message))
-      (ok (search "init=ready" message)))))
+      (ok (search "init=ready" message)))
+    ;; Finish between the last deadline poll and the waiter's return.
+    ;; A ready worker may admit the next request, never the expired one.
+    (let ((cl-mcp/src/proxy::*wait-for-worker-init*
+            (lambda (ready-p seconds)
+              (declare (ignore seconds))
+              (prog1 (funcall ready-p)
+                (setf (worker-init-state worker) :running)))))
+      (declare (ignorable cl-mcp/src/proxy::*wait-for-worker-init*))
+      (ok (handler-case (progn (cl-mcp/src/pool:get-or-assign-worker session) nil)
+            (cl-mcp/src/pool:pool-worker-initializing () t)))
+      (ok (eq worker (cl-mcp/src/pool:get-or-assign-worker session))))))
 
 (defun %await-ready-worker (session)
   (loop repeat 600
@@ -112,6 +286,7 @@ restore.  A NIL value unsets the variable."
        '(("MCP_WORKER_INIT_MODE" . "per-worker")
          ("MCP_WORKER_INIT_SYSTEM" . "asdf")
          ("MCP_WORKER_INIT_ENTRY" . nil)
+         ("MCP_WORKER_INIT_WAIT_SECONDS" . nil)
          ("MCP_WORKER_INIT_EVAL" .
           "(progn (sleep 0.4) (defvar *init-count* 0) (incf *init-count*))"))
        (lambda ()
@@ -133,9 +308,15 @@ restore.  A NIL value unsets the variable."
                          (joined nil)
                          (raced (unwind-protect (acquire "worker-a")
                                   (setf joined (bt:join-thread first))))
+                         (reply
+                           (let ((cl-mcp/src/state:*current-session-id* "worker-b"))
+                             (cl-mcp/src/proxy:proxy-to-worker
+                              452 "worker/eval" (make-ht "code" "*init-count*"))))
                          (second (acquire "worker-b")))
                     (ok (equal joined raced))
                     (ok (equal "1" (second raced)))
+                    (ok (equal "1" (gethash "text" (elt (gethash "content" reply) 0))))
+                    (ok (plusp (gethash "init_wait_ms" reply 0)))
                     (ok (equal "1" (second second)))
                     (cl-mcp/src/pool:kill-session-worker "worker-a")
                     (let ((replacement (acquire "worker-a")))

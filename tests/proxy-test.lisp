@@ -11,7 +11,10 @@
   (:import-from #:rove
                 #:deftest #:testing #:ok)
   (:import-from #:cl-mcp/src/proxy
-                #:verify-proxy-bindings)
+                #:verify-proxy-bindings #:call-with-init-wait-report)
+  (:import-from #:cl-mcp/src/log)
+  (:import-from #:cl-mcp/src/tools/helpers #:make-ht #:text-content)
+  (:import-from #:cl-mcp/src/utils/sanitize #:decode-json-text)
   (:import-from #:cl-mcp/src/reset-events)
   (:import-from #:cl-mcp/src/pool))
 
@@ -22,6 +25,39 @@
   (let ((content (gethash "content" response)))
     (when (and (vectorp content) (plusp (length content)))
       (gethash "text" (aref content 0)))))
+
+(deftest init-waits-are-added-once-for-the-whole-tool
+  (let* ((data (make-ht "queue_wait_ms" 6))
+         (result (make-ht "content" (text-content "original") "structuredContent" data))
+         (reply (make-ht "result" result)))
+    (ok (eq reply
+            (call-with-init-wait-report
+             (lambda ()
+               (dolist (ms '(170 0 52)) (funcall cl-mcp/src/proxy::*record-init-wait* ms))
+               reply))))
+    (ok (eql 222 (gethash "init_wait_ms" result)))
+    (ok (eql 222 (gethash "init_wait_ms" data)))
+    (ok (eql 6 (gethash "queue_wait_ms" data)))
+    (ok (equal "original" (first-text result)))
+    (let ((content (gethash "content" result)))
+      (ok (and (= 2 (length content))
+               (search "222 ms" (gethash "text" (aref content 1))))))))
+
+(deftest a-handler-error-keeps-the-wait-in-the-log
+  (let* ((cl-mcp/src/log:*log-stream* (make-string-output-stream))
+         (cl-mcp/src/log:*log-level* :debug)
+         (message
+           (handler-case
+               (call-with-init-wait-report
+                (lambda ()
+                  (funcall cl-mcp/src/proxy::*record-init-wait* 47)
+                  (error "handler failed")))
+             (error (condition) (princ-to-string condition))))
+         (line (get-output-stream-string cl-mcp/src/log:*log-stream*))
+         (entry (and (plusp (length line)) (decode-json-text line))))
+    (ok (equal "handler failed" message))
+    (ok (and entry (equal "proxy.init-wait" (gethash "event" entry))))
+    (ok (and entry (eql 47 (gethash "init_wait_ms" entry))))))
 
 (deftest verify-proxy-bindings-passes-when-symbols-exist
  (testing "verify-proxy-bindings returns T when worker pool packages are loaded"
