@@ -43,6 +43,9 @@
                 #:await-phase
                 #:received-p
                 #:fake-server-dropped-p)
+  (:import-from #:cl-mcp/src/log)
+  (:import-from #:cl-mcp/src/tools/pool-kill-worker)
+  (:import-from #:cl-mcp/src/pool)
   (:import-from #:cl-mcp/src/proxy
                 #:cancel-request)
   (:import-from #:cl-mcp/src/object-registry))
@@ -393,6 +396,39 @@ return it: a reset the session is owed and has not been told."
          (ok (equal '((-452 . :crashed)) (told-in text)))
          (ok (search "now using another worker" text))
          (ok (equal "not-executed" (execution-status result))))
+    (discard-session-resets "owner")))
+
+(deftest only-the-request-delivering-a-reset-skips-the-wait
+  (%owe-owner-a-crash -452)
+  (unwind-protect
+       (with-fake-worker (server worker)
+         (let ((cl-mcp/src/proxy:*current-session-id* "owner")
+               (first-p t) (other nil))
+           (labels ((call (id method)
+                      (cl-mcp/src/proxy:proxy-to-worker id method (make-hash-table)))
+                    (acquire (session)
+                      (declare (ignore session))
+                      (let ((ready (funcall cl-mcp/src/proxy::*wait-for-worker-init*
+                                            (constantly t) 1)))
+                        ;; Interleave the second caller after the first decides
+                        ;; whether to wait, before its acquisition returns.
+                        (when (shiftf first-p nil)
+                          (setf other (call 8 "worker/q")))
+                        (unless ready
+                          (error 'cl-mcp/src/pool:pool-worker-initializing :id 453))
+                        worker)))
+             (let ((cl-mcp/src/proxy::%cached-get-or-assign% #'acquire)
+                   (cl-mcp/src/proxy::%cached-find-session-worker% (constantly worker)))
+               (declare (ignorable cl-mcp/src/proxy::%cached-get-or-assign%
+                                   cl-mcp/src/proxy::%cached-find-session-worker%))
+               (let ((first (call 7 "worker/r")))
+                 (ok (equal '((-452 . :crashed)) (told-in (result-text first))))
+                 (ok (equal "not-executed" (execution-status first)))
+                 (ok (not (gethash "init_wait_ms" first)))
+                 (ok (not (received-p server "worker/r")))
+                 (ok (received-p server "worker/q"))
+                 (ok (integerp (gethash "init_wait_ms" other)))
+                 (ok (null (told-in (result-text other)))))))))
     (discard-session-resets "owner")))
 
 ;;; ------------------------------------------------------------------------
