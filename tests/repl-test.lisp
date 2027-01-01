@@ -682,7 +682,7 @@ lies above this one, the first frame of the backtrace."
         (ok (and frame (> (getf frame :index) 0))
             "so the test function is not the first frame")
         (let ((locals (getf frame :locals)))
-          (ok locals "frame should have locals (requires debug 3)")
+          (ok locals "the test function compiled with DEBUG 3 should have a visible local")
           (let ((local (first locals)))
             (ok (getf local :object-id) "should have object-id")
             (ok (null (getf local :preview))
@@ -704,7 +704,7 @@ lies above this one, the first frame of the backtrace."
         (ok frame "should find test function frame")
         ;; With skip-internal=true (default), user frame should get preview
         (let ((locals (getf frame :locals)))
-          (ok locals "frame should have locals (requires debug 3)")
+          (ok locals "the test function compiled with DEBUG 3 should have a visible local")
           (let ((local (first locals)))
             (ok (getf local :object-id) "should have object-id")
             (ok (getf local :preview)
